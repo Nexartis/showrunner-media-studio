@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 export const MAX_REFERENCE_IMAGE_BYTES = 20_000_000;
 export const MAX_REFERENCE_IMAGES_PER_PROJECT = 30;
 

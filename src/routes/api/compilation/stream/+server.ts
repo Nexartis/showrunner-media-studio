@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 import { createReadStream, statSync } from 'node:fs';
 import { extname, isAbsolute, join, resolve } from 'node:path';
 import { Readable } from 'node:stream';

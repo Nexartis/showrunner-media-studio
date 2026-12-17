@@ -1,8 +1,8 @@
-<!-- SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary -->
+<!-- SPDX-License-Identifier: MIT -->
 <script lang="ts">
 	import { onDestroy, onMount } from 'svelte';
 	import { SvelteMap } from 'svelte/reactivity';
-	import { goto, pushState } from '$app/navigation';
+	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import { resolve } from '$app/paths';
 	import {
@@ -110,7 +110,7 @@
 		const url = new URL(window.location.href);
 		if (tab === 'submissions') url.searchParams.delete('tab');
 		else url.searchParams.set('tab', tab);
-		pushState(resolve(`/${url.search}` as '/'), { tab });
+		void goto(resolve(`/${url.search}` as '/'), { state: { tab }, shallow: true });
 	}
 
 	let contentItems = $state<ShowrunnerContentItem[]>([]);
@@ -192,7 +192,7 @@
 			const res = await fetch('/api/local/showrunner/connection', {
 				method: 'POST',
 				headers: { 'content-type': 'application/json' },
-				body: JSON.stringify({ action: 'discover_sources', autoEnableAccessible: true })
+				body: JSON.stringify({ action: 'discover_sources', autoEnableAccessible: false })
 			});
 			const body = (await res.json()) as {
 				ok?: boolean;

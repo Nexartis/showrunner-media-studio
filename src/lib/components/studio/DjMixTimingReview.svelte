@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary -->
+<!-- SPDX-License-Identifier: MIT -->
 <script lang="ts">
 	import { type DjMixProduction, type ProductionVideoClip } from '$lib/dj-mix/production';
 	import {

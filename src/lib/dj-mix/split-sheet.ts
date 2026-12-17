@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 import {
 	DJ_MIX_SPLIT_SHEET_SCHEMA,
 	djMixDuration,

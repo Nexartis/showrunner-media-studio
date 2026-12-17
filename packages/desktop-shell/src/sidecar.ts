@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 // Supervised local sidecar contract shared by StudioRuntime (App 1) and the
 // Python MIR + Ardour mastering worker sidecar (App 2).
 

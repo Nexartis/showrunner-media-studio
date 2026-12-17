@@ -3,7 +3,7 @@ name: aimvs-dj-mix
 description: Operate recorded DJ mix videos in AIMVS Media Studio through MCP or its editor, with reviewed musical timing, source context, continuity, provenance and verified exports.
 ---
 
-<!-- SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary -->
+<!-- SPDX-License-Identifier: MIT -->
 
 # AIMVS DJ mix
 

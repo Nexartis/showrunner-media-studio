@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+ * SPDX-License-Identifier: MIT
  *
  * design-token-gate — the debt ratchet for palette and shape drift.
  *
@@ -82,6 +82,7 @@ export const PINNED = {
 	"src/lib/components/studio/auth/EnvironmentBadge.svelte": { hex: 0, colorFunctions: 0, namedColors: 0, rawBorderRadius: 0, rawBoxShadow: 0, total: 0 },
 	"src/lib/components/studio/auth/EnvironmentSwitcher.svelte": { hex: 0, colorFunctions: 0, namedColors: 0, rawBorderRadius: 0, rawBoxShadow: 0, total: 0 },
 	"src/lib/components/studio/auth/ShowrunnerBadge.svelte": { hex: 0, colorFunctions: 0, namedColors: 0, rawBorderRadius: 0, rawBoxShadow: 0, total: 0 },
+	"src/lib/components/studio/auth/ShowrunnerPairingModal.svelte": { hex: 0, colorFunctions: 0, namedColors: 0, rawBorderRadius: 0, rawBoxShadow: 0, total: 0 },
 	"src/lib/components/studio/auth/ShowrunnerPicker.svelte": { hex: 0, colorFunctions: 0, namedColors: 0, rawBorderRadius: 0, rawBoxShadow: 0, total: 0 },
 	"src/lib/components/studio/auth/SignInPanel.svelte": { hex: 0, colorFunctions: 0, namedColors: 0, rawBorderRadius: 0, rawBoxShadow: 0, total: 0 },
 	"src/lib/components/studio/BrandingReview.svelte": { hex: 0, colorFunctions: 0, namedColors: 0, rawBorderRadius: 0, rawBoxShadow: 0, total: 0 },
@@ -149,7 +150,6 @@ export const PINNED = {
 	"src/lib/components/studio/TimelineRuler.svelte": { hex: 0, colorFunctions: 0, namedColors: 0, rawBorderRadius: 0, rawBoxShadow: 0, total: 0 },
 	"src/lib/components/studio/TopNavigationDock.svelte": { hex: 0, colorFunctions: 0, namedColors: 0, rawBorderRadius: 0, rawBoxShadow: 0, total: 0 },
 	"src/lib/components/studio/TrackVisualRecipePanel.svelte": { hex: 0, colorFunctions: 0, namedColors: 0, rawBorderRadius: 0, rawBoxShadow: 0, total: 0 },
-	"src/lib/components/studio/WorkspaceLayoutPopover.svelte": { hex: 0, colorFunctions: 0, namedColors: 0, rawBorderRadius: 0, rawBoxShadow: 0, total: 0 },
 	"src/lib/components/ui/Badge.svelte": { hex: 0, colorFunctions: 0, namedColors: 0, rawBorderRadius: 0, rawBoxShadow: 0, total: 0 },
 	"src/lib/components/ui/Button.svelte": { hex: 0, colorFunctions: 0, namedColors: 0, rawBorderRadius: 0, rawBoxShadow: 0, total: 0 },
 	"src/lib/components/ui/StudioIcon.svelte": { hex: 0, colorFunctions: 0, namedColors: 0, rawBorderRadius: 0, rawBoxShadow: 0, total: 0 },

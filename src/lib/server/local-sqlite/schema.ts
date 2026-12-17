@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 export interface SqliteMigration {
 	version: number;
 	name: string;

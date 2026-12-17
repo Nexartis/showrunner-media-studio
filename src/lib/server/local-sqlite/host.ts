@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import type { ControlPlaneStore } from './contracts.ts';
 
 const HOST_KEY = '__musicVideoShowMediaStudioLocalControlPlane';

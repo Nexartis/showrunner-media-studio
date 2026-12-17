@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 import { execFile } from 'node:child_process';
 import { z } from 'zod';
 import { parseTechnicalReport, type TechnicalReport } from './contracts.ts';

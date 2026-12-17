@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 export interface AbiOptionChoiceRequest {
 	id: string;
 	kind: 'option';

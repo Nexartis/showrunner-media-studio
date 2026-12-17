@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Nexartis, LLC. All rights reserved.
 //
 // Live Streamable HTTP MCP Endpoint (JSON-RPC 2.0).

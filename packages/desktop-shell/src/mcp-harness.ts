@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 // Typed MCP tool result and refusal envelope builders shared by aimvs-media-studio
 // and dj-video-studio MCP servers.
 

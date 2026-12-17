@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 type LogFields = Record<string, string | number | boolean | null | undefined>;
 
 function emit(

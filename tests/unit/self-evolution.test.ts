@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -48,7 +48,7 @@ function makeFixtureRepo() {
 	writeFileSync(join(repo, 'package.json'), JSON.stringify({ name: 'showrunner-media-studio', version: '1.0.0' }));
 	writeFileSync(
 		join(repo, 'src', 'hello.ts'),
-		'// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary\nexport const greeting = "hello";\n'
+		'// SPDX-License-Identifier: MIT\nexport const greeting = "hello";\n'
 	);
 	execFileSync('git', ['init', '-b', 'dev'], { cwd: repo });
 	execFileSync('git', ['config', 'user.email', 'codrive-test@nexartis.local'], { cwd: repo });

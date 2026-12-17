@@ -1,4 +1,5 @@
-import { KrakenClient, type KrakenRoom } from '@nexartis/kraken-sdk/core';
+// SPDX-License-Identifier: MIT
+import { KrakenClient, type KrakenRoom } from './kraken-client';
 import * as Y from 'yjs';
 
 import { parseMediaStudioRoomId } from './kraken-room';

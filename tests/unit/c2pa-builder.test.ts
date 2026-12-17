@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /**
  * REQ-M3.1 / M3.2 — C2PA 2.4 dual-binding manifest + MERT 256-dim fingerprint
  * contracts (ADR-043).

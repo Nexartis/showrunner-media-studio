@@ -1,4 +1,9 @@
-import { cloudEventType, parseTrustEventV1, type TrustEventV1 } from '@nexartis/trust-contracts';
+// SPDX-License-Identifier: MIT
+import {
+	cloudEventType,
+	parseTrustEventV1,
+	type TrustEventV1
+} from './contracts/trust-contracts';
 
 export function createGenerationAdmissionTrustEvent(input: {
 	receiptId: string;

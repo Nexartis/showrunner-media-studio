@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import type { D1Database, D1PreparedStatement, D1Result } from '@cloudflare/workers-types';
 import { describe, expect, it } from 'vitest';
 

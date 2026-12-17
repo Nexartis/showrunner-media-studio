@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary -->
+<!-- SPDX-License-Identifier: MIT -->
 
 # Media Studio API surface (current state)
 
@@ -117,8 +117,5 @@ route.
 
 G7 (streamed intake skipped the platform authority decision) is **resolved**:
 all three intake routes now authorize `media-studio.ingest-source` before
-custody, and a denied decision writes zero bytes in the route test. The
-remaining gaps — UI draft creation (G1), caller-declared broadcast receipts
-(G3), the unresolvable `media-studio://` artifact URIs (G5), and the
-unprovisioned production D1 (G6) — are tracked with severity and owner in
-`docs/delivery/studio-independent-audit-2026-11-14.md`.
+custody, and a denied decision writes zero bytes in the route test. The historical November 2026 independent audit record is archived in
+`nexartis-product-portfolio/_ARCHIVE/musicvideoshow-media-studio/studio-independent-audit-2026-11-14.md`.

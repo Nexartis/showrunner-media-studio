@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { POST as switchEnv } from '../../src/routes/api/studio-env/+server';
 import {
@@ -278,10 +278,16 @@ describe('GET /api/showrunner/command', () => {
 				] });
 			}
 			expect(url.pathname).toBe('/api/showrunner/branded/stream');
-			expect(url.searchParams.get('mediaDid')).toBe(mediaDid);
+			const contentKey = url.searchParams.get('contentDid');
+			if (contentKey) {
+				expect(contentKey).toBe(content.did);
+				expect(url.searchParams.has('mediaDid')).toBe(false);
+			} else {
+				expect(url.searchParams.get('mediaDid')).toBe(mediaDid);
+			}
 			expect(url.searchParams.get('download')).toBe('1');
-			return new Response(new Uint8Array([0, 1, 2, 3]), {
-				headers: { 'content-type': 'video/mp4', 'content-disposition': 'attachment', 'content-length': '4' }
+			return new Response('branded fixture bytes', {
+				headers: { 'content-type': 'video/mp4', 'content-disposition': contentKey ? 'inline' : 'attachment' }
 			});
 		});
 		const get = (query: URLSearchParams) => getCommand(cloudEvent({
@@ -290,10 +296,18 @@ describe('GET /api/showrunner/command', () => {
 		const list = await get(new URLSearchParams({ view: 'branded-library', q: 'station', kind: 'bumper' }));
 		expect(list.status).toBe(200);
 		expect(await list.json()).toMatchObject({ ok: true, items: [{ mediaDid, title: content.title, kind: 'bumper' }] });
-		const download = await get(new URLSearchParams({ view: 'branded-file', mediaDid }));
-		expect(download.status).toBe(200);
-		expect(download.headers.get('content-type')).toBe('video/mp4');
-		expect([...new Uint8Array(await download.arrayBuffer())]).toEqual([0, 1, 2, 3]);
+		const selectors = [
+			new URLSearchParams({ view: 'branded-file', mediaDid }),
+			new URLSearchParams({ view: 'branded-file', contentDid: content.did }),
+			new URLSearchParams({ view: 'branded-file', contentDid: content.did, mediaDid })
+		];
+		for (const selector of selectors) {
+			const download = await get(selector);
+			expect(download.status).toBe(200);
+			expect(download.headers.get('content-type')).toBe('video/mp4');
+			expect(download.headers.get('content-disposition')).toBe('attachment');
+			expect(await download.text()).toBe('branded fixture bytes');
+		}
 	});
 
 	it.each([

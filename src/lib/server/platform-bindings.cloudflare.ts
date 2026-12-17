@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 import { env } from 'cloudflare:workers';
 
 /** Selected only for a Cloudflare build; bindings never come from request input. */

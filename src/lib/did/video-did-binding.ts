@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 /**
  * Video DID binding — Media Studio twin of the Registry contract.
  *
@@ -18,6 +18,11 @@
  */
 
 import { z } from 'zod';
+import {
+	areWebvhDidsEquivalent,
+	isCanonicalContentDid,
+	isCanonicalCreatorDid
+} from './ocme-did.ts';
 
 export const VIDEO_DID_BINDING_SCHEMA = 'ocme-video-did-binding/v1';
 export const VIDEO_DID_BINDING_RECORD_SCHEMA = 'ocme-video-did-binding-record/v1';
@@ -26,7 +31,11 @@ export const VIDEO_DID_DOCUMENT_CONTEXT = [
 	'https://w3id.org/security/v1'
 ] as const;
 export const SPLIT_PERCENT_TOTAL_TOLERANCE = 0.0001;
+/** Legacy Registry integer shares sum to 100; extended basis-point sheets sum to 10,000. */
 export const REGISTRY_INTEGER_SHARE_TOTAL = 100;
+export const VALID_VIDEO_SHARE_SCALES = [100, 10_000] as const;
+export type VideoShareScale = (typeof VALID_VIDEO_SHARE_SCALES)[number];
+export const MAX_REGISTRY_INTEGER_SHARE_TOTAL = 10_000;
 export const DURATION_TOLERANCE_SECONDS = 1;
 
 const DIGEST_PATTERN = /^sha256:[a-f0-9]{64}$/;
@@ -38,7 +47,7 @@ const allocationSchema = z.object({
 	creatorName: z.string().min(1),
 	creatorEmail: z.string().email().optional(),
 	roles: z.array(z.string().min(1)).min(1),
-	integerShare: z.number().int().min(0).max(REGISTRY_INTEGER_SHARE_TOTAL),
+	integerShare: z.number().int().min(0).max(MAX_REGISTRY_INTEGER_SHARE_TOTAL),
 	percent: z.number().finite().min(0).max(100)
 });
 
@@ -56,8 +65,9 @@ const provenanceSchema = z.object({
 
 const splitsSchema = z.object({
 	splitSheetDid: z.string().min(1).nullable().optional(),
+	shareScale: z.union([z.literal(100), z.literal(10_000)]).optional(),
 	totalPercent: z.number().finite().min(0).max(100),
-	totalIntegerShares: z.number().int().min(0).max(REGISTRY_INTEGER_SHARE_TOTAL),
+	totalIntegerShares: z.number().int().min(0).max(MAX_REGISTRY_INTEGER_SHARE_TOTAL),
 	allocations: z.array(allocationSchema).min(1)
 });
 
@@ -74,11 +84,15 @@ export const videoDidBindingBodySchema = z.object({
 	splits: splitsSchema
 });
 
+const didProofEntrySchema = z.record(z.string(), z.unknown());
+
 export const videoDidDocumentSchema = z.object({
 	'@context': z.array(z.string().min(1)).min(1),
 	id: z.string().min(1),
 	controller: z.string().min(1),
 	alsoKnownAs: z.array(z.string().min(1)).optional(),
+	/** Single DataIntegrityProof or Lane PQ-H hybrid proof array (`[eddsa-jcs-2022, ocme-mldsa65-jcs-2026]`). */
+	proof: z.union([didProofEntrySchema, z.array(didProofEntrySchema).min(1)]).optional(),
 	videoBinding: videoDidBindingBodySchema,
 	videoBindingDigest: z.string().regex(DIGEST_PATTERN)
 });
@@ -174,11 +188,11 @@ export function provisionalCreatorDid(creatorName: string): string {
 }
 
 function isContentDid(did: string): boolean {
-	return did.startsWith('did:webvh:') && did.includes(':content:');
+	return isCanonicalContentDid(did);
 }
 
 function isCreatorDid(did: string): boolean {
-	return did.startsWith('did:webvh:') && did.includes(':creator:');
+	return isCanonicalCreatorDid(did);
 }
 
 function roundPercent(value: number): number {
@@ -199,6 +213,7 @@ export interface BuildVideoDidBindingRecordInput {
 	boundAt: string;
 	provenance: VideoDidProvenance;
 	splitSheetDid?: string | null;
+	shareScale?: VideoShareScale;
 	allocations: Array<{
 		creatorDid?: string | null;
 		creatorName: string;
@@ -245,22 +260,27 @@ export async function buildVideoDidBindingRecord(
 		percent: allocation.percent
 	}));
 	const integerTotal = allocations.reduce((sum, allocation) => sum + allocation.integerShare, 0);
-	if (integerTotal !== REGISTRY_INTEGER_SHARE_TOTAL) {
+	const expectedIntegerTotal: VideoShareScale =
+		input.shareScale ?? (integerTotal === 10_000 ? 10_000 : REGISTRY_INTEGER_SHARE_TOTAL);
+	if (
+		!(VALID_VIDEO_SHARE_SCALES as readonly number[]).includes(expectedIntegerTotal) ||
+		integerTotal !== expectedIntegerTotal
+	) {
 		throw new VideoDidBindingError({
 			code: 'did_doc_split_mismatch',
-			message: `Registry integer shares must sum to ${REGISTRY_INTEGER_SHARE_TOTAL}`,
-			details: { expected: REGISTRY_INTEGER_SHARE_TOTAL, actual: integerTotal }
+			message: `Registry integer shares must sum to ${expectedIntegerTotal}`,
+			details: { expected: expectedIntegerTotal, actual: integerTotal }
 		});
 	}
 	const percentTotal = roundPercent(
 		allocations.reduce((sum, allocation) => sum + allocation.percent, 0)
 	);
-	if (Math.abs(percentTotal - REGISTRY_INTEGER_SHARE_TOTAL) > SPLIT_PERCENT_TOTAL_TOLERANCE) {
+	if (Math.abs(percentTotal - 100) > SPLIT_PERCENT_TOTAL_TOLERANCE) {
 		throw new VideoDidBindingError({
 			code: 'did_doc_split_mismatch',
 			message: 'Allocation percentages must sum to 100 within the split-sheet tolerance',
 			details: {
-				expected: REGISTRY_INTEGER_SHARE_TOTAL,
+				expected: 100,
 				actual: percentTotal,
 				tolerance: SPLIT_PERCENT_TOTAL_TOLERANCE
 			}
@@ -283,6 +303,7 @@ export async function buildVideoDidBindingRecord(
 			...(input.splitSheetDid === undefined || input.splitSheetDid === null
 				? {}
 				: { splitSheetDid: input.splitSheetDid }),
+			...(expectedIntegerTotal === 10_000 ? { shareScale: 10_000 as const } : {}),
 			totalPercent: percentTotal,
 			totalIntegerShares: integerTotal,
 			allocations
@@ -406,14 +427,20 @@ export async function verifyVideoDidBindingRecord(
 	}
 
 	const binding = value.binding;
-	if (expected.contentDid !== undefined && expected.contentDid !== value.subject.contentDid) {
+	if (
+		expected.contentDid !== undefined &&
+		!areWebvhDidsEquivalent(expected.contentDid, value.subject.contentDid)
+	) {
 		refusals.push({
 			code: 'did_doc_identity_mismatch',
 			message: 'The record content DID is not the expected content DID',
 			details: { expected: expected.contentDid, actual: value.subject.contentDid }
 		});
 	}
-	if (expected.creatorDid !== undefined && expected.creatorDid !== value.subject.creatorDid) {
+	if (
+		expected.creatorDid !== undefined &&
+		!areWebvhDidsEquivalent(expected.creatorDid, value.subject.creatorDid)
+	) {
 		refusals.push({
 			code: 'did_doc_creator_mismatch',
 			message: 'The record creator DID is not the expected creator DID',
@@ -467,11 +494,14 @@ export async function verifyVideoDidBindingRecord(
 		(sum, allocation) => sum + allocation.integerShare,
 		0
 	);
-	if (integerTotal !== REGISTRY_INTEGER_SHARE_TOTAL) {
+	const expectedScale: VideoShareScale =
+		binding.splits.shareScale ??
+		(binding.splits.totalIntegerShares === 10_000 ? 10_000 : REGISTRY_INTEGER_SHARE_TOTAL);
+	if (integerTotal !== expectedScale || binding.splits.totalIntegerShares !== expectedScale) {
 		refusals.push({
 			code: 'did_doc_split_mismatch',
 			message: 'The bound allocations do not sum to the Registry integer-share total',
-			details: { expected: REGISTRY_INTEGER_SHARE_TOTAL, actual: integerTotal }
+			details: { expected: expectedScale, actual: integerTotal }
 		});
 	}
 	return refusals;

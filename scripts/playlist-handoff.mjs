@@ -1,13 +1,13 @@
 #!/usr/bin/env node
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 /**
  * Validate the OCME playlist handoff emitted by the final review.
  *
- * This is the mechanical preflight before a Showrunner operator runs the two
- * MCP calls. It never publishes and never needs a live session. The live
- * session remains the only external gate.
+ * Validate the local artifact before the operator's save, upload, and optional
+ * publish calls. A recorded publication receipt can also be checked offline.
  *
  *   node scripts/playlist-handoff.mjs --handoff <file> [--json]
+ *     [--publication-receipt <file> --playlist-id <saved id>]
  */
 import { createHash } from 'node:crypto';
 import { closeSync, constants, existsSync, fstatSync, openSync, readFileSync, readSync, realpathSync, statSync } from 'node:fs';
@@ -43,9 +43,32 @@ function measureArtifact(path) {
 	}
 }
 
+const broadcastDidPattern = /^did:webvh:(?:z?Qm[1-9A-HJ-NP-Za-km-z]{44}:)?(?:did|dev|prod)\.ocmeregistry\.com:broadcast:[A-Za-z0-9._-]+$/u;
+
+/**
+ * @param {any} receipt Showrunner MCP execute result
+ * @param {string} playlistId Settled playlist ID from the save response
+ * @param {string | undefined} channelId Channel from the publish request, if explicit
+ */
+function matchesPublicationReceipt(receipt, playlistId, channelId) {
+	const result = receipt?.structuredContent;
+	const envelope = result?.data;
+	const data = envelope?.data;
+	const broadcast = data?.broadcast;
+	return receipt?.isError !== true && result?.status === 200 &&
+		envelope?.success === true && envelope?.deferred === false &&
+		data?.playlistId === playlistId &&
+		typeof data?.channelId === 'string' && Boolean(data.channelId.trim()) &&
+		(!channelId || data.channelId === channelId) &&
+		(broadcast?.channelId === undefined || broadcast.channelId === data.channelId) &&
+		typeof broadcast?.broadcastDid === 'string' &&
+		broadcast.id === broadcast.broadcastDid &&
+		broadcastDidPattern.test(broadcast.broadcastDid);
+}
+
 /**
  * @param {any} handoff
- * @param {{ uploadRoots?: string[] }} [options]
+ * @param {{ uploadRoots?: string[], publicationReceipt?: unknown, playlistId?: string }} [options]
  * @returns {{ valid: boolean, errors: string[], warnings: string[] }}
  */
 export function validateHandoff(handoff, options = {}) {
@@ -65,6 +88,7 @@ export function validateHandoff(handoff, options = {}) {
 		if (typeof save.title !== 'string' || !save.title.trim()) add('playlist_title_required');
 		if (save.status !== 'approved') add('playlist_status_not_approved');
 		if (typeof save.publishToBroadcaster !== 'boolean') add('publish_flag_invalid');
+		else if (save.publishToBroadcaster) add('inline_publish_unsupported');
 		if (
 			typeof save.idempotencyKey !== 'string' ||
 			!save.idempotencyKey.startsWith('aimvs-wheel-')
@@ -87,13 +111,46 @@ export function validateHandoff(handoff, options = {}) {
 			);
 		}
 	}
+	const publish = handoff.publish;
+	if (publish !== undefined) {
+		const body = publish?.body;
+		if (publish?.operation !== 'broadcast.publish_playlist' ||
+			body?.playlistId !== '<from saveCompilation response>' ||
+			Object.keys(body).some((key) => key !== 'playlistId' && key !== 'channelId') ||
+			(body.channelId !== undefined && (typeof body.channelId !== 'string' || !body.channelId.trim())) ||
+			typeof save?.idempotencyKey !== 'string' ||
+			publish.idempotencyKey !== `${save.idempotencyKey}-publish` ||
+			publish.confirm !== undefined || publish.dryRun !== undefined) {
+			add('publish_descriptor_invalid');
+		}
+	}
+	if (options.publicationReceipt !== undefined || options.playlistId !== undefined) {
+		const playlistId = options.playlistId?.trim();
+		if (!publish || !playlistId || playlistId === '<from saveCompilation response>' ||
+			!matchesPublicationReceipt(options.publicationReceipt, playlistId, publish.body?.channelId)) {
+			add('publication_receipt_invalid');
+		}
+	}
 	const wheel = handoff.wheelUpload;
 	if (!wheel || typeof wheel !== 'object') {
 		add('wheel_upload_missing');
 	} else {
 		if (wheel.kind !== 'show_reel') add('wheel_kind_invalid');
-		if (typeof wheel.filePath !== 'string' || !wheel.filePath.trim()) add('wheel_file_required');
-		else if (!existsSync(wheel.filePath)) add('wheel_file_missing');
+		const localPath = wheel.localPath ?? wheel.filePath;
+		const pathValid = typeof localPath === 'string' && Boolean(localPath.trim());
+		if (!pathValid) add('wheel_file_required');
+		else if (!existsSync(localPath)) add('wheel_file_missing');
+		if (wheel.localPath !== undefined && wheel.filePath !== undefined && wheel.localPath !== wheel.filePath) {
+			add('wheel_path_alias_mismatch');
+		}
+		const artifactDuration = handoff.compilation?.artifact?.totalDurationSeconds;
+		if (wheel.localPath !== undefined || wheel.durationSeconds !== undefined) {
+			if (!Number.isFinite(artifactDuration) || artifactDuration <= 0 ||
+				!Number.isSafeInteger(wheel.durationSeconds) || wheel.durationSeconds <= 0 ||
+				wheel.durationSeconds !== Math.max(1, Math.floor(artifactDuration))) {
+				add('wheel_duration_invalid');
+			}
+		}
 		if (
 			typeof wheel.idempotencyKey !== 'string' ||
 			!wheel.idempotencyKey.startsWith('aimvs-wheel-')
@@ -102,10 +159,10 @@ export function validateHandoff(handoff, options = {}) {
 		}
 		if (!options.uploadRoots?.length) {
 			add('showrunner_upload_roots_unconfigured');
-		} else if (wheel.filePath && existsSync(wheel.filePath)) {
+		} else if (pathValid && existsSync(localPath)) {
 			let actual;
 			try {
-				actual = realpathSync(resolve(wheel.filePath));
+				actual = realpathSync(resolve(localPath));
 			} catch {
 				add('wheel_path_unresolvable');
 			}
@@ -133,7 +190,7 @@ export function validateHandoff(handoff, options = {}) {
 							add('wheel_artifact_path_mismatch');
 						} else {
 							const measured = measureArtifact(actual);
-							if (realpathSync(resolve(wheel.filePath)) !== actual) add('wheel_changed_during_verification');
+							if (realpathSync(resolve(localPath)) !== actual) add('wheel_changed_during_verification');
 							if (measured.bytes !== artifact.byteLength) add('wheel_artifact_size_mismatch');
 							if (measured.sha256 !== artifact.sha256) add('wheel_artifact_digest_mismatch');
 						}
@@ -169,14 +226,37 @@ function main() {
 		.split(':')
 		.map((root) => root.trim())
 		.filter(Boolean);
-	const result = validateHandoff(handoff, { uploadRoots });
+	const receiptIndex = args.indexOf('--publication-receipt');
+	const playlistIndex = args.indexOf('--playlist-id');
+	let publicationReceipt;
+	if (receiptIndex >= 0 || playlistIndex >= 0) {
+		const receiptPath = receiptIndex >= 0 ? args[receiptIndex + 1] : undefined;
+		if (!receiptPath || playlistIndex < 0 || !args[playlistIndex + 1]) {
+			console.error('publication_receipt_and_playlist_id_required');
+			process.exit(2);
+		}
+		try {
+			publicationReceipt = JSON.parse(readFileSync(receiptPath, 'utf8'));
+		} catch (error) {
+			console.error(`publication_receipt_read_failed: ${error instanceof Error ? error.message : String(error)}`);
+			process.exit(2);
+		}
+	}
+	const result = validateHandoff(handoff, {
+		uploadRoots,
+		publicationReceipt,
+		playlistId: playlistIndex >= 0 ? args[playlistIndex + 1] : undefined
+	});
 	if (json) console.log(JSON.stringify({ handoff: path, ...result }, null, 2));
 	else {
 		console.log(result.valid ? 'PLAYLIST HANDOFF READY' : 'PLAYLIST HANDOFF BLOCKED');
 		for (const warning of result.warnings) console.log(`  warning: ${warning}`);
 		for (const error of result.errors) console.log(`  error: ${error}`);
 		if (result.valid) {
-			console.log('  next: showrunner_save_compilation -> showrunner_upload_media (show_reel)');
+			console.log(receiptIndex >= 0
+				? '  publication receipt verified'
+				: '  next: save the playlist, upload/link the wheel, and wait for HLS readiness');
+			if (receiptIndex < 0 && handoff.publish) console.log('  separate publish request present');
 			console.log(
 				'  live creation still requires SHOWRUNNER_STORAGE_STATE or SHOWRUNNER_COOKIE_HEADER.'
 			);

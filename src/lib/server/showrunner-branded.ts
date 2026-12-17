@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 import { unflatten } from 'devalue';
 import { readBoundedJsonResponse } from './showrunner-directory';
 
@@ -111,6 +111,15 @@ async function requireVideo(response: Response) {
 	return response;
 }
 
+async function requireExactBrandedVideo(response: Response) {
+	if (response.status !== 200 || response.headers.has('x-branded-media-fallback')) {
+		await response.body?.cancel();
+		throw new ShowrunnerBrandedError('showrunner_exact_branded_file_unavailable', 422,
+			'Showrunner did not return the complete approved branded video.');
+	}
+	return requireVideo(response);
+}
+
 function brandedEntry(row: FeedRow): DesktopBrandedLibraryEntry | null {
 	const assignment = row?.assignment;
 	const content = row?.content;
@@ -190,9 +199,19 @@ export function createShowrunnerBrandedClient({ baseUrl, headers, desktopLibrary
 			nextOffset: Number.isSafeInteger(payload.totalPages) && page < payload.totalPages! ? page * pageSize : null };
 	}
 
-	async function downloadDesktopObject(contentDid: string, expectedETag?: string) {
-		const response = await request('/api/showrunner/branded/presigned-url',
-			new URLSearchParams({ contentDid }), 15_000);
+	async function downloadDesktopObject(contentDid: string) {
+		let response: Response;
+		try {
+			response = await request('/api/showrunner/branded/presigned-url',
+				new URLSearchParams({ contentDid }), 15_000);
+		} catch (err) {
+			if (err instanceof ShowrunnerBrandedError && err.status === 404) {
+				// Core Cubi Showrunner v2 tenants do not expose /presigned-url; stream by contentDid instead.
+				return request('/api/showrunner/branded/stream',
+					new URLSearchParams({ contentDid, download: '1' }), 30 * 60_000);
+			}
+			throw err;
+		}
 		const unavailable = () => new ShowrunnerBrandedError('showrunner_branded_object_invalid', 502,
 			'Showrunner did not return a valid authorized branded object.');
 		let objectUrl: URL;
@@ -217,12 +236,6 @@ export function createShowrunnerBrandedClient({ baseUrl, headers, desktopLibrary
 		}
 		if (!object.ok) throw new ShowrunnerBrandedError('showrunner_branded_object_refused', object.status,
 			`The authorized branded object returned HTTP ${object.status}.`);
-		if (expectedETag && !canVerifyBrandedETagFromBytes(expectedETag) &&
-			normalizeETag(object.headers.get('etag')) !== expectedETag) {
-			await object.body?.cancel();
-			throw new ShowrunnerBrandedError('showrunner_file_etag_mismatch', 422,
-				'The stored object fingerprint differs from the approved branded file. No cue was added.');
-		}
 		return object;
 	}
 
@@ -248,12 +261,22 @@ export function createShowrunnerBrandedClient({ baseUrl, headers, desktopLibrary
 				? body.nextOffset! : null;
 			return { items, nextOffset, total: body.total ?? items.length };
 		},
-		async download(identifier: string, filename?: string) {
+		async download({ contentDid, mediaDid, filename }: {
+			contentDid?: string;
+			mediaDid?: string;
+			filename?: string;
+		}) {
+			const identifier = contentDid ?? mediaDid ?? '';
 			if (!did.test(identifier) || identifier.length > 2000) throw new ShowrunnerBrandedError(
 				'showrunner_library_key_invalid', 400, 'Choose an exact branded media item.');
-			const params = new URLSearchParams({ mediaDid: identifier, download: '1' });
+			// Content DID uses the scoped approved assignment on newer Showrunner.
+			// Older tenant catalogs can still identify their branded entry by media DID.
+			const params = new URLSearchParams({
+				[contentDid === undefined ? 'mediaDid' : 'contentDid']: identifier,
+				download: '1'
+			});
 			if (filename) params.set('filename', filename.slice(0, 220));
-			return requireVideo(await request('/api/showrunner/branded/stream', params, 30 * 60_000));
+			return requireExactBrandedVideo(await request('/api/showrunner/branded/stream', params, 30 * 60_000));
 		},
 		async downloadDesktop({ contentDid, mediaDid, expectedETag }: Pick<DesktopBrandedLibraryEntry, 'contentDid' | 'mediaDid' | 'expectedETag'>) {
 			const identifier = mediaDid ?? contentDid;
@@ -262,13 +285,15 @@ export function createShowrunnerBrandedClient({ baseUrl, headers, desktopLibrary
 			// Registered assets carry the approved media identity. Only legacy entries need the content-key signer.
 			const response = mediaDid
 				? await request('/api/media/' + encodeURIComponent(mediaDid) + '/stream', new URLSearchParams(), 30 * 60_000)
-				: await downloadDesktopObject(contentDid, expectedETag);
-			if (response.status !== 200 || response.headers.has('x-branded-media-fallback')) {
+				: await downloadDesktopObject(contentDid);
+			await requireExactBrandedVideo(response);
+			if (!mediaDid && expectedETag && !canVerifyBrandedETagFromBytes(expectedETag) &&
+				normalizeETag(response.headers.get('etag')) !== expectedETag) {
 				await response.body?.cancel();
-				throw new ShowrunnerBrandedError('showrunner_exact_branded_file_unavailable', 422,
-					'Showrunner did not return the complete approved branded video.');
+				throw new ShowrunnerBrandedError('showrunner_file_etag_mismatch', 422,
+					'The stored object fingerprint differs from the approved branded file. No cue was added.');
 			}
-			return requireVideo(response);
+			return response;
 		}
 	};
 }

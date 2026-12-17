@@ -1,25 +1,37 @@
-# Contributing
+<!-- SPDX-License-Identifier: MIT -->
+# Contributing to AIMVS Showrunner Media Studio
 
-This is proprietary software owned by Nexartis, LLC. Contributions are accepted
-only from authorized personnel and only under the terms below.
+We welcome pull requests, bug reports, packaging improvements, and new broadcast/curation workflows!
 
-## Ownership of contributions
+## Local Development (Zero Cloud Secrets Required)
 
-By submitting a contribution (code, documentation, design, or other material),
-you agree that:
+1. Fork and clone the repository.
+2. Check prerequisites: **Node.js `>= 22.17`**, **pnpm `10+`**, **FFmpeg / FFprobe** (with `drawtext` support for branding overlays), and optional **Deno `v2.x`** for desktop shell builds/tests.
+3. Install dependencies from the public npm registry:
+   ```bash
+   pnpm install
+   ```
+4. Copy `.env.example` if you want to customize local ports or FFmpeg paths, then start the local studio:
+   ```bash
+   pnpm run dev
+   # Opens at http://127.0.0.1:5176
+   ```
+5. Make your changes with `// SPDX-License-Identifier: MIT` (or `<!-- SPDX-License-Identifier: MIT -->` for Svelte/Markdown) on new source files.
 
-1. The contribution is a **work made for hire** for Nexartis, LLC to the maximum
-   extent permitted by law; and to the extent it is not, you hereby
-   **assign** all right, title, and interest in the contribution, including
-   all copyright and patent rights, to Nexartis, LLC.
-2. You have the right to make this assignment and the contribution is your
-   original work or is submitted with permission.
-3. You waive any moral rights to the extent permitted by law.
+## Verification Gates Before Opening a PR
 
-Do not submit third-party code without a documented license and approval.
+```bash
+pnpm run audit:oss
+pnpm run license:check
+pnpm run security:secrets
+pnpm run check
+pnpm run lint
+pnpm run test:unit
+pnpm run test:worker
+pnpm run test:desktop
+pnpm run desktop:runtime
+```
 
-## AI-assisted contributions
+## License
 
-Agent- and AI-assisted changes must be reviewable, attributable, and carry the
-evidence required by the repository's PR template (scope, tests, risk). The
-human submitter remains accountable for the change.
+By contributing, you agree that your contributions will be licensed under the MIT License in [LICENSE](./LICENSE).

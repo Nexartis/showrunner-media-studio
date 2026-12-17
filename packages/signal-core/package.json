@@ -7,5 +7,6 @@
 	"exports": {
 		".": "./src/index.ts",
 		"./sqlite": "./src/d1-sqlite.ts"
-	}
+	},
+	"license": "MIT"
 }

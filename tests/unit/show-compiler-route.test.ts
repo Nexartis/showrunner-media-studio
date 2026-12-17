@@ -1,9 +1,10 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 import { createHash } from 'node:crypto';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { openBrandingReviewStore } from '$lib/server/branding-reviews';
 
 import { createShowCompilerEngine } from '$lib/server/show-compiler/engine';
 import { GET as routeGet } from '../../src/routes/api/local/show-compiler/[...path]/+server';
@@ -11,6 +12,7 @@ import { GET as routeGet } from '../../src/routes/api/local/show-compiler/[...pa
 const tempDirs: string[] = [];
 
 afterEach(async () => {
+	vi.unstubAllEnvs();
 	while (tempDirs.length) {
 		const dir = tempDirs.pop()!;
 		await rm(dir, { recursive: true, force: true });
@@ -82,6 +84,39 @@ async function setupFixture() {
 	});
 	return { dir, clipPath, bumperPath, outsidePath, clipSha, engine };
 }
+
+it('quick-tag updates the configured branding store outside the compiler output layout', async () => {
+	const { engine, dir, clipPath, clipSha } = await setupFixture();
+	const dbPath = join(dir, 'configured', 'brand-label.db');
+	vi.stubEnv('MEDIA_STUDIO_BRANDING_DB_PATH', dbPath);
+	const store = openBrandingReviewStore();
+	try {
+		store.upsert({
+			sourceSha256: clipSha,
+			sourcePath: clipPath,
+			title: 'Fixture clip',
+			artist: 'Fixture artist',
+			handle: '',
+			platform: 'X',
+			template: 'collection-standard',
+			decision: 'pending',
+			note: '',
+			reviewerName: '',
+			researchStatus: 'pending',
+			research: {},
+			contentTags: []
+		});
+		const response = await engine.handle(...req('quick-tag', {
+			method: 'POST',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({ itemId: clipPath, tags: ['bumper'] })
+		}));
+		expect(response.status).toBe(200);
+		expect(store.get(clipSha)).toMatchObject({ template: 'bumper', contentTags: ['bumper'] });
+	} finally {
+		store.close();
+	}
+});
 
 function req(subPath: string, init: RequestInit = {}): [Request, string] {
 	return [new Request(`http://127.0.0.1:5176/api/local/show-compiler/${subPath}`, init), subPath];

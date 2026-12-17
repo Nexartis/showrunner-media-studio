@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -55,6 +55,8 @@ function reviewList(): BrandingReviewList {
 				note: '',
 				reviewerName: '',
 				isPremiere: false,
+				contentTags: [],
+				dismissedFlags: [],
 				updatedAt: null
 			}
 		],
@@ -65,6 +67,8 @@ function reviewList(): BrandingReviewList {
 			needsCorrection: 0,
 			held: 0,
 			premiere: 0,
+			shortFilm: 0,
+			episodicShort: 0,
 			verified: 0,
 			needsReview: 0,
 			unverified: 0,

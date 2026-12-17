@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 import { describe, expect, it } from 'vitest';
 import { compileProgram, type Program, type ProgrammingInputs } from '../../scripts/dj-sets-program.mts';
 import { formatRuntime } from '../../scripts/dj-sets-runtime.mjs';

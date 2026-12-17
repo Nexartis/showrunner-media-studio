@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Nexartis, LLC. All rights reserved.
 //
 // Unified Multi-Source Showrunner + OCME Registry (ocmeco.org) Catalog Loader.
@@ -7,6 +7,7 @@
 // deduplicating by Content DID with Showrunner-first precedence so multi-posted
 // videos inherit both their sanctioned Showrunner download route AND ocmeco tags.
 
+import { deriveFallbackMediaDid, didEquivalenceKey } from '../did/ocme-did';
 import type { ShowrunnerContentItem } from '$lib/showrunner/contracts';
 import {
 	absorbDesktopSetCookieRotation,
@@ -293,7 +294,7 @@ function firstOcmeMediaDid(row: RawOcmeContentRow, contentDid: string): string {
 			return row.mediaIds.trim();
 		}
 	}
-	return contentDid.replace(':content:', ':media:');
+	return deriveFallbackMediaDid(contentDid);
 }
 
 function normalizeIsoTimestamp(value: string | number | null | undefined): string {
@@ -334,7 +335,7 @@ export async function fetchOcmeSourceItems(
 			withRetry(
 				async () => {
 					const res = await fetchFn(url, {
-						headers: buildDesktopAuthHeaders(currentSession),
+						headers: buildDesktopAuthHeaders(currentSession, { includeCookie: true }),
 						redirect: 'error',
 						cache: 'no-store',
 						signal: AbortSignal.timeout(15_000)
@@ -370,7 +371,7 @@ export async function fetchOcmeSourceItems(
 
 		currentSession = absorbDesktopSetCookieRotation(response, currentSession, options.sessionPath);
 
-		if (response.status === 401 || response.status === 403) {
+		if (response.status === 401) {
 			const refreshed = await refreshDesktopShowrunnerTokens({
 				session: currentSession,
 				sessionPath: options.sessionPath,
@@ -416,10 +417,21 @@ export async function fetchOcmeSourceItems(
 			};
 		}
 
-		const payload = (await response.json()) as {
+		let payload: {
 			data?: { content?: RawOcmeContentRow[]; hasMore?: boolean; total?: number };
 			content?: RawOcmeContentRow[];
 		};
+		try {
+			payload = (await response.json()) as typeof payload;
+		} catch {
+			return {
+				ok: page > 0,
+				items,
+				totalScanned,
+				code: 'ocmeco_invalid_json',
+				message: 'ocmeco.org returned an invalid JSON payload.'
+			};
+		}
 		const rows = payload.data?.content ?? payload.content ?? [];
 		totalScanned += rows.length;
 
@@ -519,7 +531,19 @@ export async function fetchUnifiedMultiSourceCatalog(options: {
 		sessionPath: options.sessionPath,
 		fetchFn
 	});
-	const session = fresh.ok ? fresh.session : rawSession;
+	if (!fresh.ok) {
+		return {
+			source: 'preview',
+			transport: 'none',
+			items: [],
+			code: 'showrunner_auth_required',
+			message: fresh.message || 'Your Showrunner session expired. Sign in again to reconnect.',
+			checkedAt,
+			teamPreview: true,
+			sourcesSummary: []
+		};
+	}
+	const session = fresh.session;
 
 	const enabledSources = resolveConfiguredSources(session).filter((s) => {
 		if (!s.enabled) return false;
@@ -591,8 +615,9 @@ export async function fetchUnifiedMultiSourceCatalog(options: {
 					continue;
 				}
 				acceptedCount += 1;
-				if (!byDid.has(item.contentDid)) {
-					byDid.set(item.contentDid, enriched);
+				const equivKey = didEquivalenceKey(item.contentDid);
+				if (equivKey && !byDid.has(equivKey)) {
+					byDid.set(equivKey, enriched);
 				}
 			}
 			sourcesSummary.push({
@@ -602,6 +627,7 @@ export async function fetchUnifiedMultiSourceCatalog(options: {
 				baseUrl: src.baseUrl,
 				ok: true,
 				itemCount: acceptedCount,
+				...(res.assignmentsUnavailable && res.message ? { message: res.message } : {}),
 				...(applyTagFilter ? { totalScanned: res.items.length, tags: configuredTags } : {})
 			});
 		} else {
@@ -642,14 +668,16 @@ export async function fetchUnifiedMultiSourceCatalog(options: {
 				tags: src.tags ?? []
 			});
 			for (const item of res.items) {
-				const existing = byDid.get(item.contentDid);
+				const equivKey = didEquivalenceKey(item.contentDid);
+				if (!equivKey) continue;
+				const existing = byDid.get(equivKey);
 				if (existing) {
 					// Merge OCME tags & originApp onto the Showrunner-authoritative item!
 					const mergedTags = [...new Set([...(existing.tags ?? []), ...(item.tags ?? [])])];
 					existing.tags = mergedTags;
 					if (!existing.originApp && item.originApp) existing.originApp = item.originApp;
 				} else {
-					byDid.set(item.contentDid, item);
+					byDid.set(equivKey, item);
 				}
 			}
 		} else {
@@ -678,7 +706,7 @@ export async function fetchUnifiedMultiSourceCatalog(options: {
 
 	if (!anyLive) {
 		if (firstFailureCode === 'showrunner_auth_required') {
-			markDesktopSessionNeedsReconnect(rawSession.email);
+			markDesktopSessionNeedsReconnect(rawSession.email, rawSession.plane);
 		}
 		return {
 			source: 'preview',
@@ -692,10 +720,13 @@ export async function fetchUnifiedMultiSourceCatalog(options: {
 		};
 	}
 
-	clearDesktopSessionNeedsReconnect(session.email);
+	const anyAuthFailed = sourcesSummary.some((s) => !s.ok && s.code === 'showrunner_auth_required');
+	if (!anyAuthFailed) {
+		clearDesktopSessionNeedsReconnect(session.email, session.plane);
+	}
 	return {
 		source: 'live',
-		transport: 'cookie',
+		transport: 'bearer',
 		items: unifiedItems,
 		checkedAt,
 		teamPreview: true,

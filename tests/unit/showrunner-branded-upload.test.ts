@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 import { describe, expect, it } from 'vitest';
 import type { BrandingReviewItem } from '../../src/lib/server/branding-service';
 import {
@@ -42,7 +42,7 @@ describe('showrunner-branded-upload helpers', () => {
 			fileName: 'My Track [upload-XYZ987].mp4'
 		});
 		expect(resolveOriginalContentDid(fromFile)).toBe(
-			'did:webvh:prod.ocmeregistry.com:content:upload-XYZ987'
+			'did:webvh:did.ocmeregistry.com:content:upload-XYZ987'
 		);
 
 		const missing = makeReviewItem({

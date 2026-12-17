@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /**
  * MUSICVIDEOSHOW MEDIA STUDIO — C2PA 2.4 dual-binding manifest builder
  * (REQ-M3.1, ADR-2026-09-15 §C2PA).

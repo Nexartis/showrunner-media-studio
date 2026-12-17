@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 
 export * from './catalog.ts';
 export * from './fal-mapping.ts';

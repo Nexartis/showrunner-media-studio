@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 // Pairs: first/last-frame continuity reference pairs (absorbed from ClipSmith,
 // refactored to accept an injectable dataDir for configurable Media Roots).
 

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 import { createHash } from 'node:crypto';
 import type { ComfyWorkflowView } from '../dj-mix/comfy.ts';
 export type ComfyGraph = Record<string, { class_type: string; inputs: Record<string, unknown> }>;

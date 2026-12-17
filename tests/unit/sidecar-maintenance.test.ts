@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import Database from 'better-sqlite3';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -59,7 +60,7 @@ describe('sidecar maintenance', () => {
 		const upgrade = run('prepare-upgrade');
 		expect(upgrade.manifest.schema).toBe('media-studio-wip-snapshot/v2');
 		expect(upgrade.manifest.application).toMatchObject({
-			packageVersion: '1.0.0-rc.0',
+			packageVersion: '1.0.0',
 			buildId: 'test-build-a'
 		});
 		expect(upgrade.manifest.application.packageJsonSha256).toMatch(/^[a-f0-9]{64}$/);

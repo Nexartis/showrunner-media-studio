@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Nexartis, LLC. All rights reserved.
 
 import { existsSync, linkSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
@@ -56,6 +56,30 @@ describe('disk-hygiene automated post-publish and cache-cap management', () => {
 		// Manifests & CSVs stay intact
 		expect(existsSync(csvPath)).toBe(true);
 		expect(existsSync(planPath)).toBe(true);
+	});
+
+	it('sweep only considers a published HLS-ready wheel with a Broadcast DID', () => {
+		const compDir = join(outDir, 'comp-01');
+		mkdirSync(compDir, { recursive: true });
+		const masterPath = join(compDir, 'dj-sets-comp-01-mastered-broadcast.mp4');
+		writeFileSync(masterPath, Buffer.alloc(8, 1));
+		const statePath = join(outDir, 'broadcast-publish-state.json');
+		const state = {
+			phase: 'published_to_broadcaster',
+			channelAttachStatus: 'published',
+			hlsStatus: 'ready'
+		};
+		const sweep = (record: typeof state & { broadcastDid?: string }) => {
+			writeFileSync(statePath, JSON.stringify({ records: { 'comp-01': record } }));
+			return runDiskHygieneSweep({
+				intakeRoot, outDir, autoDeletePublishedWheels: true, localBrandedCacheLimitGb: 0, dryRun: true
+			}).publishedWheelsPruned;
+		};
+		const broadcastDid = 'did:webvh:prod.ocmeregistry.com:broadcast:fixture';
+		expect(sweep(state)).toEqual([]);
+		expect(sweep({ ...state, broadcastDid, hlsStatus: 'pending' })).toEqual([]);
+		expect(sweep({ ...state, broadcastDid })).toEqual(['comp-01']);
+		expect(existsSync(masterPath)).toBe(true);
 	});
 
 	it('evicts cloud-verified branded & raw intake oldest-first while protecting active unpublished wheels', () => {

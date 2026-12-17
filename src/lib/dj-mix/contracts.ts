@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 import { z } from 'zod';
 import { libraryTrackRefSchema, visualRecipeSchema } from './visual-recipe.ts';
 import { musicalTimingSchema } from './musical-timing.ts';

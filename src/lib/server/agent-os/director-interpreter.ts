@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Nexartis, LLC. All rights reserved.
 //
 // Internal Co-Drive Director Interpreter.
@@ -19,6 +19,7 @@ export interface CoDriveMessageOptions {
 }
 
 export interface CoDriveMessageResult {
+	invokeId?: string;
 	entry: AgentChatEntry | null;
 	busy?: boolean;
 	activeTurnId?: string;
@@ -101,8 +102,7 @@ export async function handleOperatorCoDriveMessage(
 ): Promise<CoDriveMessageResult> {
 	const hub = getAgentOsHub();
 
-	// 0. If a real LLM backend (Google Gemini or OpenRouter) or External MCP mode is active,
-	// route through it first with full tool-calling access to the scoped Studio MCP tools.
+	// A text gateway hands operator quick actions back to the local Director.
 	const dispatch = await dispatchConfiguredAgentBackend(rawMessage, runtimeEnv, hub, options);
 	if (dispatch.busy) {
 		return { entry: null, busy: true, activeTurnId: dispatch.activeTurnId };
@@ -111,7 +111,7 @@ export async function handleOperatorCoDriveMessage(
 		return { entry: null, aborted: true };
 	}
 	if (dispatch.handled) {
-		return { entry: dispatch.entry };
+		return { entry: dispatch.entry, invokeId: dispatch.invokeId };
 	}
 
 	const snap = hub.getSnapshot();
@@ -565,9 +565,11 @@ export async function handleOperatorCoDriveMessage(
 	};
 	const selectedName = providerNames[backend.provider];
 	const backendHint =
-		selectedName && !backend.ready
-			? `**${selectedName}** needs to finish connecting — click **Connect AI** above to sign in with 1 click or add your key.`
-			: `Click **Connect AI** above to sign in with **OpenRouter (1-Click)**, link **Claude / Cursor / Gemini CLI / Codex**, or pick **Google Gemini, OpenAI, or Fireworks**.`;
+		backend.provider === 'nexartis'
+			? backend.statusNote
+			: selectedName && !backend.ready
+				? `**${selectedName}** needs to finish connecting — click **Connect AI** above to sign in with 1 click or add your key.`
+				: `Click **Connect AI** above to sign in with **OpenRouter (1-Click)**, link **Claude / Cursor / Gemini CLI / Codex**, or pick **Google Gemini, OpenAI, or Fireworks**.`;
 	return {
 		entry: hub.appendChat({
 			sender: 'agent',

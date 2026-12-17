@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 import type { AssetProvenanceRef } from '../../dj-mix/provenance';
 import { djMixDuration, type DjMixDraft, type DjMixVisualRegion } from '../../dj-mix/contracts';
 import { productionDuration } from '../../dj-mix/production';

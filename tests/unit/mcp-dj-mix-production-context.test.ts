@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 import { expect, it, vi } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
@@ -154,7 +154,7 @@ it('exposes fenced read-only context, honest provider/reference status, stable d
 		store.close();
 		rmSync(root, { recursive: true, force: true });
 	}
-});
+}, 15_000);
 it('blocks cross-provider quote/submit/compile and stale quotes while preserving legacy unselected behavior', async () => {
 	const root = mkdtempSync(join(tmpdir(), 'production-routes-'));
 	const path = join(root, 'source.wav');

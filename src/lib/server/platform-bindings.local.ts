@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 import * as env from '$app/env/private';
 
 /** The explicitly selected Node/Vite runtime owns its process environment. */

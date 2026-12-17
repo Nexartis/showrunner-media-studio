@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import { intakeSha256 } from './batch.ts';
 import { canonicalFinishingSnapshot } from '../finishing/index.ts';
 import type { DurableFixtureGenerationJob } from '../server/local-sqlite/contracts.ts';

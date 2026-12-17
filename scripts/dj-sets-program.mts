@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 import { createHash } from 'node:crypto';
 import { basename } from 'node:path';
 import { getProgrammingIndex } from './dj-sets-data-cache.mjs';

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Nexartis, LLC. All rights reserved.
 //
 // Assemble the SELF-CONTAINED Studio runtime that ships inside
@@ -62,9 +62,11 @@ function dirSize(path) {
 }
 
 console.log('== build (adapter-node, bundled deps) ==');
-const build = spawnSync('pnpm', ['run', 'build'], {
+const PNPM_CMD = process.platform === 'win32' ? 'pnpm.cmd' : 'pnpm';
+const build = spawnSync(PNPM_CMD, ['run', 'build'], {
 	cwd: REPO,
 	stdio: 'inherit',
+	shell: process.platform === 'win32',
 	env: { ...process.env, STUDIO_ADAPTER: 'node' }
 });
 if (build.status !== 0)
@@ -78,13 +80,28 @@ if (!existsSync(join(BUILD, 'index.js'))) {
 console.log(`== stage ${OUT} ==`);
 rmSync(OUT, { recursive: true, force: true });
 mkdirSync(OUT, { recursive: true });
+const rootPkg = JSON.parse(readFileSync(join(REPO, 'package.json'), 'utf8'));
+writeFileSync(
+	join(OUT, 'package.json'),
+	`${JSON.stringify(
+		{
+			name: rootPkg.name,
+			version: rootPkg.version,
+			license: rootPkg.license ?? 'MIT',
+			type: rootPkg.type ?? 'module'
+		},
+		null,
+		2
+	)}\n`,
+	'utf8'
+);
 cpSync(BUILD, join(OUT, 'build'), { recursive: true });
 // Apply the local JSON budget before adapter-node evaluates its body reader.
 // Preserve build/index.js as the launch entry for existing desktop installs.
 renameSync(join(OUT, 'build', 'index.js'), join(OUT, 'build', 'server.js'));
 writeFileSync(
 	join(OUT, 'build', 'index.js'),
-	"// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary\nprocess.env.BODY_SIZE_LIMIT ??= '2G';\nawait import('./server.js');\n"
+	"// SPDX-License-Identifier: MIT\nprocess.env.BODY_SIZE_LIMIT ??= '2G';\nawait import('./server.js');\n"
 );
 const excludedAimvsMarketing = join(REPO, 'static', 'assets', 'aimvs-marketing');
 for (const staticDir of ['static/fonts', 'static/assets']) {
@@ -171,8 +188,16 @@ for (const [entryRel, outName] of WORKER_ENTRIES) {
 		`--outfile=${outFile}`
 	];
 	const bundled = esbuildBin
-		? spawnSync(esbuildBin, esbuildArgs, { cwd: REPO, stdio: 'inherit' })
-		: spawnSync('pnpm', ['exec', 'esbuild', ...esbuildArgs], { cwd: REPO, stdio: 'inherit' });
+		? spawnSync(esbuildBin, esbuildArgs, {
+				cwd: REPO,
+				stdio: 'inherit',
+				shell: process.platform === 'win32'
+			})
+		: spawnSync(PNPM_CMD, ['exec', 'esbuild', ...esbuildArgs], {
+				cwd: REPO,
+				stdio: 'inherit',
+				shell: process.platform === 'win32'
+			});
 	if (bundled.status !== 0 || !existsSync(outFile)) {
 		fail(
 			'desktop_runtime_worker_bundle_failed',

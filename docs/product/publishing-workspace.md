@@ -1,6 +1,6 @@
 # Publishing workspace
 
-<!-- SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary -->
+<!-- SPDX-License-Identifier: MIT -->
 
 The Publishing workspace prepares an album for review and assisted publication.
 Open it from the Studio station selector. Choose a local release package inside

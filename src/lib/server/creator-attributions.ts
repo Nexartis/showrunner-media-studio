@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Nexartis, LLC. All rights reserved.
 //
 // Persistent Creator Attribution Registry.
@@ -10,6 +10,11 @@
 import { mkdirSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import Database from 'better-sqlite3';
+import {
+	areWebvhDidsEquivalent,
+	didLookupCandidates,
+	parseOcmeWebvhDid
+} from '../did/ocme-did';
 import { extractSocialHandles, listSignalDocs } from '../../../packages/signal-core/src/index';
 import { getEmbeddedSignalRuntime } from './signal-runtime';
 
@@ -233,10 +238,22 @@ export function lookupCreatorAttribution(
 	try {
 		const did = query.creatorDid?.trim();
 		if (did) {
-			const byDid = db
-				.prepare('SELECT * FROM creator_attributions WHERE creator_did = ? LIMIT 1')
-				.get(did) as RawRow | undefined;
-			if (byDid && byDid.primary_handle) return mapRow(byDid);
+			const stmt = db.prepare('SELECT * FROM creator_attributions WHERE creator_did = ? LIMIT 1');
+			for (const candidate of didLookupCandidates(did)) {
+				const byDid = stmt.get(candidate) as RawRow | undefined;
+				if (byDid && byDid.primary_handle) return mapRow(byDid);
+			}
+			const parsed = parseOcmeWebvhDid(did);
+			if (parsed && !parsed.isSiteDid) {
+				const suffixRows = db
+					.prepare('SELECT * FROM creator_attributions WHERE creator_did LIKE ?')
+					.all(`%:${parsed.entityType}:${parsed.entityId}`) as RawRow[];
+				for (const row of suffixRows) {
+					if (row.primary_handle && areWebvhDidsEquivalent(row.creator_did, did)) {
+						return mapRow(row);
+					}
+				}
+			}
 		}
 		const email = query.creatorEmail?.trim().toLowerCase();
 		if (email) {

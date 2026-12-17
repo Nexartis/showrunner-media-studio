@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Nexartis, LLC. All rights reserved.
 //
 // Build the self-contained, offline-buildable Proprietary Source Kit tarball
@@ -232,7 +232,7 @@ try {
 	console.log('== Step 4/5: Writing Proprietary Source Kit license, contributor guide & bootstrap script ==');
 	writeFileSync(
 		join(stageDir, 'SOURCE-KIT-LICENSE.md'),
-		`<!-- SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary -->
+		`<!-- SPDX-License-Identifier: MIT -->
 
 # Showrunner Media Studio — Proprietary Source Kit License
 
@@ -243,8 +243,8 @@ Release: \`${version}\` (source commit \`${headShort}\`)
 
 This Source Kit and all source code, scripts, assets, and vendored \`@nexartis/*\`
 SDK packages inside it are the confidential and proprietary property of
-**Nexartis, LLC** (\`LicenseRef-Nexartis-Proprietary\`). See
-\`LICENSES/LicenseRef-Nexartis-Proprietary.txt\` for the base proprietary notice.
+**Nexartis, LLC** (\`MIT\`). See
+\`LICENSES/MIT.txt\` for the base proprietary notice.
 
 ## 2. Limited Grant for Active Showrunners & Teams
 
@@ -288,7 +288,7 @@ Legal & commercial licensing inquiries: **legal@nexartis.com**
 
 	writeFileSync(
 		join(stageDir, 'CONTRIBUTING-SHOWRUNNER.md'),
-		`<!-- SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary -->
+		`<!-- SPDX-License-Identifier: MIT -->
 
 # Developing Locally & Contributing Upstream (Showrunner Teams)
 
@@ -361,7 +361,7 @@ We love collaborating with Showrunners! Keep this source private (see
 	writeFileSync(
 		setupScriptPath,
 		`#!/usr/bin/env bash
-# SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+# SPDX-License-Identifier: MIT
 # Bootstrap local development environment from the Showrunner Media Studio Source Kit.
 set -euo pipefail
 
@@ -414,7 +414,7 @@ echo "  See CONTRIBUTING-SHOWRUNNER.md to submit changes or request private GitH
 
 	writeFileSync(
 		join(stageDir, 'AGENT-INSTALL.md'),
-		`<!-- SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary -->
+		`<!-- SPDX-License-Identifier: MIT -->
 
 # AI Agent Turnkey Install Playbook — Showrunner Media Studio
 
@@ -426,7 +426,7 @@ echo "  See CONTRIBUTING-SHOWRUNNER.md to submit changes or request private GitH
 
 ## Confidentiality Rule (MANDATORY)
 
-This archive is proprietary software owned by **Nexartis, LLC** (\`LicenseRef-Nexartis-Proprietary\`).
+This archive is proprietary software owned by **Nexartis, LLC** (\`MIT\`).
 - NEVER push this repository to a public GitHub/GitLab repository or publish packages from it.
 - Keep all local changes private unless the Showrunner explicitly asks to export a patch or
   requests onboarding into the private Nexartis GitHub partner team at \`/showrunner/studio\`.
@@ -494,7 +494,7 @@ pnpm run test:desktop
 	writeFileSync(
 		installStudioScriptPath,
 		`#!/usr/bin/env bash
-# SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Nexartis, LLC. All rights reserved.
 #
 # Turnkey Non-Developer & AI-Agent Local Installer for Showrunner Media Studio
@@ -823,7 +823,7 @@ echo "======================================================================"
 		artifact: `${bundleBase}.tar.gz`,
 		version,
 		source_sha: headSha,
-		license: 'LicenseRef-Nexartis-Proprietary',
+		license: 'MIT',
 		distribution_policy: 'authenticated-showrunner-teams-only',
 		tarball_sha256: digest,
 		tarball_bytes: bytes,

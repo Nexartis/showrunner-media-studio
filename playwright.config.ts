@@ -18,6 +18,8 @@ export default defineConfig({
 		reuseExistingServer: !process.env.CI,
 		env: {
 			ENVIRONMENT: 'local',
+			// Exercise desktop SSR in dev. The auth harness covers the cloud planes.
+			STUDIO_ADAPTER: 'node',
 			MEDIA_STUDIO_RUNTIME: 'local',
 			MEDIA_STUDIO_TENANT_REF: 'local-musicvideoshow',
 			VITE_BASE_URL: 'http://127.0.0.1:5176',

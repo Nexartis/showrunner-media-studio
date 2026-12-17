@@ -1,6 +1,7 @@
+<!-- SPDX-License-Identifier: MIT -->
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { goto, replaceState } from '$app/navigation';
+	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
 
 	import { page } from '$app/state';
@@ -622,7 +623,12 @@
 						}
 					);
 					if (!response.ok) throw new Error('This collaboration invite is invalid or expired.');
-					if (!embedded) replaceState(resolve(`/?project=${encodeURIComponent(draft.id)}`), {});
+					if (!embedded)
+						void goto(resolve(`/?project=${encodeURIComponent(draft.id)}`), {
+							state: {},
+							replace: true,
+							shallow: true
+						});
 				}
 				const projectResponse = requestedProject
 					? await fetch(`/api/projects?projectId=${encodeURIComponent(requestedProject)}`)
@@ -647,7 +653,11 @@
 								}
 							];
 					if (!embedded)
-						replaceState(resolve(`/?project=${encodeURIComponent(projectBody.projectId)}`), {});
+						void goto(resolve(`/?project=${encodeURIComponent(projectBody.projectId)}`), {
+							state: {},
+							replace: true,
+							shallow: true
+						});
 				}
 				await local.open();
 				persistenceMode = local.mode;

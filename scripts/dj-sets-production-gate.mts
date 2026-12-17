@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 import { readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { auditProgramming, compileProgram, isProgrammingBlocker, type Program, type ProgramPlan, type ProgrammingInputs } from './dj-sets-program.mts';

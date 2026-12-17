@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 /**
  * Media Studio configuration guard.
  *
@@ -14,7 +14,8 @@
  *  2. `local` and `dev` MAY share one `database_id`; that pair is an accepted
  *     local-development convenience.
  *  3. A `prod` environment MUST NOT share a `database_id` with `local`, with
- *     `dev`, or with another `prod` environment. A shared id is a hard
+ *     `dev`, or with another environment. Web, assets and generation are one
+ *     Studio deployment with one ledger. Any other shared id is a hard
  *     deploy-time refusal, class `d1_database_id_shared`: deploying `prod`
  *     against the development database would mix operator data across
  *     environments.
@@ -190,7 +191,9 @@ function d1Rows(configPath, config) {
 				env: envName,
 				binding: String(db.binding ?? ''),
 				name: String(db.database_name ?? ''),
-				id: String(db.database_id ?? ''),
+				id: String(db.database_id ?? '')
+					.trim()
+					.toLowerCase(),
 				config: configPath
 			});
 		}
@@ -213,9 +216,7 @@ function workerNames(configPath, config) {
 /** The web Worker is the config that owns the remote-plane contract. */
 function isRemotePlaneConfig(config) {
 	const vars = config?.vars;
-	return Boolean(
-		vars && typeof vars === 'object' && typeof vars.SENTINEL_API_URL === 'string'
-	);
+	return Boolean(vars && typeof vars === 'object' && typeof vars.SENTINEL_API_URL === 'string');
 }
 
 function envSections(config) {
@@ -299,6 +300,38 @@ function nonProdIds(rows) {
 	return ids;
 }
 
+// Only these three entry points are part of Studio's production ledger.
+// Pin the entire membership. Two matching names alone must never authorize sharing.
+const STUDIO_PROD_DB = 'a8134e87-07b3-41f2-8cfb-d9e1c3f8b466';
+const STUDIO_LEDGER = new Map([
+	['wrangler.jsonc', ['musicvideoshow-media-studio-prod', '.svelte-kit/cloudflare/_worker.js']],
+	['wrangler.assets.jsonc', ['musicvideoshow-media-studio-assets-prod', 'workers/assets/index.ts']],
+	[
+		'wrangler.generation.jsonc',
+		['musicvideoshow-media-studio-generation-prod', 'workers/generation/index.ts']
+	]
+]);
+
+function hasStudioLedger(parsedConfigs, prodRows) {
+	const members = prodRows.filter((row) => row.id === STUDIO_PROD_DB);
+	if (members.length !== STUDIO_LEDGER.size) return false;
+	return [...STUDIO_LEDGER].every(([file, [name, main]]) => {
+		const config = parsedConfigs.find((item) => item.file === file)?.config;
+		const prod = config?.env?.prod;
+		const row = members.find((item) => item.config === file);
+		return (
+			config?.account_id === '80b6115de50fb9c334e34502dcab401d' &&
+			prod?.name === name &&
+			(prod.account_id ?? config.account_id) === config.account_id &&
+			(prod.main ?? config.main) === main &&
+			prod.vars?.ENVIRONMENT === 'prod' &&
+			prod.d1_databases?.length === 1 &&
+			row?.binding === 'STUDIO_DB' &&
+			row.name === 'musicvideoshow-media-studio-prod-db'
+		);
+	});
+}
+
 export function verify({ root = REPO_ROOT, mode = 'static', env = null } = {}) {
 	const findings = [];
 	const configs = [];
@@ -345,6 +378,15 @@ export function verify({ root = REPO_ROOT, mode = 'static', env = null } = {}) {
 	const shared = nonProdIds(rows);
 	const prodRows = rows.filter((row) => row.env === 'prod');
 	const prodSeen = new Map();
+	const studioLedger = hasStudioLedger(parsedConfigs, prodRows);
+	if (!studioLedger && parsedConfigs.some(({ file }) => STUDIO_LEDGER.has(file))) {
+		findings.push({
+			class: CLASS_D1_SHARED,
+			severity: 'critical',
+			env: 'prod',
+			message: 'Studio requires its pinned production ledger on web, assets and generation only'
+		});
+	}
 	for (const row of prodRows) {
 		if (row.id && shared.has(row.id)) {
 			findings.push({
@@ -358,7 +400,7 @@ export function verify({ root = REPO_ROOT, mode = 'static', env = null } = {}) {
 				message: `prod binding ${row.binding || '(unnamed)'} reuses a local/dev database_id`
 			});
 		}
-		if (row.id && prodSeen.has(row.id)) {
+		if (row.id && prodSeen.has(row.id) && !(studioLedger && row.id === STUDIO_PROD_DB)) {
 			findings.push({
 				class: CLASS_D1_SHARED,
 				severity: 'critical',

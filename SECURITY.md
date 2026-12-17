@@ -1,14 +1,12 @@
-# Security & Confidentiality
+<!-- SPDX-License-Identifier: MIT -->
+# Security Policy
 
-This repository is confidential and proprietary to Nexartis, LLC.
+## Reporting a Vulnerability
 
-## Reporting
+Please report suspected security vulnerabilities privately via [GitHub Security Advisories](https://github.com/Nexartis/showrunner-media-studio/security/advisories/new) or by emailing **security@nexartis.com**. Do not open public GitHub issues for sensitive security reports.
 
-Report suspected vulnerabilities or confidential-information exposure privately
-to **security@nexartis.com**. Do not open a public issue. Do not disclose
-outside authorized personnel.
+## Security Boundaries
 
-## Handling
-
-Treat source, credentials, customer data, and internal documentation as
-confidential. Never paste secrets into issues, PRs, or third-party services.
+- **Loopback-Only Desktop Transport:** The bundled desktop shell and local server bind strictly to `127.0.0.1`, enforcing `Host`, `Origin`, and `Sec-Fetch-Site` checks on API and MCP mutations.
+- **Zero-Secret-in-D1 Ephemeral AEAD Pairing:** 1-click pairing delivers its 256-bit ephemeral decryption key exclusively in the URL `#fragment` (immediately scrubbed from browser history), exchanges a single-use `pairCode`, verifies `siteOrigin` + freshness bounds, and stores tokens owner-only (`0600`).
+- **Fail-Closed Plane & SSRF Validation:** Remote Sentinel/RIC endpoints and Showrunner origins undergo strict HTTPS/FQDN/loopback validation before outbound calls.

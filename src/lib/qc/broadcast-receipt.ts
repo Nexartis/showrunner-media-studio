@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /**
  * Local broadcast QC and approval receipt.
  *

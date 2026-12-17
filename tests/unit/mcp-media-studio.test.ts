@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import { createHash } from 'node:crypto';
 import {
 	chmodSync,
@@ -18,7 +19,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { CallToolResultSchema } from '@modelcontextprotocol/sdk/types.js';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
 	createMediaStudioMcpApplication,
@@ -1622,6 +1623,117 @@ describe('Media Studio MCP application', () => {
 			}),
 			claimDigest: expect.stringMatching(/^[0-9a-f]{64}$/)
 		});
+
+		await client.close();
+		await server.close();
+		store.close();
+	});
+
+	it('validates segment.originOverlay at the MCP wire and before renderPort.render()', async () => {
+		const renderSpy = vi.fn(async () => ({
+			artifactUri: 'media-studio://compilations/test/output.mp4',
+			byteLength: 1024,
+			sha256: 'c'.repeat(64)
+		}));
+		const { application, store } = harness('local', undefined, { render: renderSpy });
+		store.createProject({ id: 'proj-origin', name: 'Origin Project', tenantRef: 'local' });
+
+		await expect(
+			application.mediaCompilationRender({
+				projectId: 'proj-origin',
+				idempotencyKey: 'origin-bad-1',
+				correlationId: 'corr-bad-1',
+				segments: [
+					{
+						id: 'seg-1',
+						title: 'Apollo',
+						creatorDid: 'did:example:1',
+						durationSeconds: 10,
+						filePath: '/tmp/clip.mp4',
+						originOverlay: {
+							headline: 'Apollo 11',
+							byline: 'NASA · nasa_av',
+							licenseLine: 'US-GOV-PD · NARA-255 · CUSTODIAN OCME Custodian',
+							safeArea: 'broadcast',
+							position: 'bottom-left',
+							box: { x: 0.1, y: 0.1, width: 0.8, height: 0.8 },
+							intervals: [{ kind: 'opening', startSeconds: 1.2, endSeconds: 12 }]
+						}
+					}
+				]
+			})
+		).rejects.toThrowError(expect.objectContaining({ code: 'invalid_request' }));
+		expect(renderSpy).not.toHaveBeenCalled();
+
+		const server = createMediaStudioMcpServer({ application, sourceSha });
+		const client = new Client({ name: 'media-studio-origin-test', version: '1.0.0' });
+		const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+		await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+
+		const wireBad = CallToolResultSchema.parse(
+			await client.callTool({
+				name: 'media_compilation_render',
+				arguments: {
+					projectId: 'proj-origin',
+					idempotencyKey: 'origin-bad-wire',
+					correlationId: 'corr-bad-wire',
+					segments: [
+						{
+							id: 'seg-1',
+							title: 'Apollo',
+							creatorDid: 'did:example:1',
+							durationSeconds: 10,
+							filePath: '/tmp/clip.mp4',
+							originOverlay: {
+								headline: 'Apollo\x0011',
+								byline: 'NASA · nasa_av',
+								licenseLine: 'US-GOV-PD · NARA-255 · CUSTODIAN OCME Custodian',
+								safeArea: 'broadcast',
+								position: 'bottom-left',
+								box: { x: 0.1, y: 0.1, width: 0.8, height: 0.8 },
+								intervals: [{ kind: 'opening', startSeconds: 1.2, endSeconds: 8.2 }]
+							}
+						}
+					]
+				}
+			})
+		);
+		expect(wireBad.isError).toBe(true);
+		expect(renderSpy).not.toHaveBeenCalled();
+
+		const wireOk = CallToolResultSchema.parse(
+			await client.callTool({
+				name: 'media_compilation_render',
+				arguments: {
+					projectId: 'proj-origin',
+					idempotencyKey: 'origin-ok-wire',
+					correlationId: 'corr-ok-wire',
+					segments: [
+						{
+							id: 'seg-1',
+							title: 'Apollo',
+							creatorDid: 'did:example:1',
+							durationSeconds: 20,
+							filePath: '/tmp/clip.mp4',
+							originOverlay: {
+								headline: 'Apollo 11',
+								byline: 'NASA · nasa_av (1969)',
+								licenseLine: 'US-GOV-PD · NARA-255 · CUSTODIAN OCME Custodian',
+								safeArea: 'broadcast',
+								position: 'bottom-left',
+								box: { x: 0.1, y: 0.1, width: 0.8, height: 0.8 },
+								intervals: [
+									{ kind: 'opening', startSeconds: 1.2, endSeconds: 8.2 },
+									{ kind: 'closing', startSeconds: 15, endSeconds: 20 }
+								]
+							}
+						}
+					]
+				}
+			})
+		);
+		expect(wireOk.isError).toBeFalsy();
+		expect(renderSpy).toHaveBeenCalledTimes(1);
 
 		await client.close();
 		await server.close();

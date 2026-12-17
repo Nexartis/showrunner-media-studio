@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary -->
+<!-- SPDX-License-Identifier: MIT -->
 <script lang="ts">
 	import type { ShowrunnerContentItem } from '$lib/showrunner/contracts';
 	import type { ShowrunnerDownloadJob } from '$lib/server/showrunner-downloads';

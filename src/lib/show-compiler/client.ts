@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 
 import type {
 	BroadcastTransitionTemplate,
@@ -489,6 +489,9 @@ export const showCompilerApi = {
 			channels: BroadcastChannelSummary[];
 			defaultChannelId: string | null;
 			showrunnerBaseUrl: string | null;
+			status?: number;
+			code?: string;
+			needsReconnect?: boolean;
 			error?: string;
 		}>('broadcast/channels'),
 	fetchBroadcastStatus: (opts?: { compId?: string; poll?: boolean }) => {
@@ -512,6 +515,7 @@ export const showCompilerApi = {
 			record?: CompilationBroadcastRecord;
 			package?: DeliveryPackageResult;
 			error?: string;
+			needsReconnect?: boolean;
 			message?: string;
 		}>('broadcast/publish', {
 			method: 'POST',
@@ -519,7 +523,13 @@ export const showCompilerApi = {
 			body: JSON.stringify(payload)
 		}),
 	attachBroadcastChannel: (payload: { compId: string; channelId: string; channelName?: string | null }) =>
-		apiJson<{ ok: boolean; record?: CompilationBroadcastRecord; error?: string; message?: string }>(
+		apiJson<{
+			ok: boolean;
+			record?: CompilationBroadcastRecord;
+			error?: string;
+			needsReconnect?: boolean;
+			message?: string;
+		}>(
 			'broadcast/attach-channel',
 			{
 				method: 'POST',

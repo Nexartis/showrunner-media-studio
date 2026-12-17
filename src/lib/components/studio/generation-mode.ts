@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import type { StudioDraft } from '$lib/local';
 import type { CloudGenerationSubmission } from '$lib/server/generation/cloud-admission';
 import type { GenerationState } from '$lib/server/generation';

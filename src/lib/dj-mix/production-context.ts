@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 import { djMixDuration, type DjMixDraft } from './contracts.ts';
 import { productionDuration, productionProgramSeconds } from './production.ts';
 import { compileDjMixMotionCoverage } from './motion-coverage.ts';

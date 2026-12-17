@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 export type MediaContainer = 'mp4' | 'mov';
 export type VideoCodec = 'h264' | 'hevc';
 export type AudioCodec = 'aac' | 'pcm' | 'none';

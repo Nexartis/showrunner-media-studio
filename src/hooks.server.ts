@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import { building, dev } from '$app/env';
 import * as privateEnv from '$app/env/private';
 import type { Handle } from '@sveltejs/kit/hooks';
@@ -30,6 +31,12 @@ import { attachPlatformBindings } from '$lib/server/platform-bindings';
 if (!building && privateEnv.MEDIA_STUDIO_DESKTOP_RUNTIME === '1') {
 	const { ensureLocalControlPlaneRuntime } = await import('$lib/server/local-sqlite/runtime-host');
 	ensureLocalControlPlaneRuntime();
+	try {
+		const { getOrCreateAgentOsToken } = await import('$lib/server/agent-os/session-hub');
+		getOrCreateAgentOsToken();
+	} catch {
+		// Best-effort eager token bootstrap
+	}
 	const { ensureShowrunnerAutopilotStarted } = await import('$lib/server/showrunner-autopilot');
 	ensureShowrunnerAutopilotStarted();
 }
@@ -105,8 +112,8 @@ const localPlatformServices: NonNullable<App.Locals['platformServices']> = {
 		async register(input) {
 			return {
 				status: 'visible',
-				contentDid: `did:ric:local:${input.jobId}`,
-				mediaDid: `did:ric:local-media:${input.jobId}`,
+				contentDid: `did:webvh:local-did.ocmeregistry.com:content:${input.jobId}`,
+				mediaDid: `did:webvh:local-did.ocmeregistry.com:media:${input.jobId}`,
 				receiptId: `local-fixture:${crypto.randomUUID()}`
 			};
 		}
@@ -169,15 +176,18 @@ export function validLocalRequest(
 			return false;
 		}
 	}
-	const fetchSite = event.request.headers.get('sec-fetch-site');
-	if (
-		fetchSite === 'cross-site' &&
-		(event.url.pathname.startsWith('/api/local/') ||
-			event.url.pathname.startsWith('/api/branding/') ||
-			event.url.pathname === '/api/mcp' ||
-			event.url.pathname.startsWith('/api/oauth/'))
-	) {
-		return false;
+	const fetchSite = event.request.headers.get('sec-fetch-site')?.trim().toLowerCase() ?? '';
+	if (fetchSite === 'cross-site') {
+		const fetchMode = event.request.headers.get('sec-fetch-mode')?.trim().toLowerCase() ?? '';
+		const fetchDest = event.request.headers.get('sec-fetch-dest')?.trim().toLowerCase() ?? '';
+		const isTopLevelDocNav =
+			event.request.method === 'GET' &&
+			fetchMode === 'navigate' &&
+			fetchDest === 'document' &&
+			!event.url.pathname.startsWith('/api/');
+		if (!isTopLevelDocNav) {
+			return false;
+		}
 	}
 	if (!mutating.has(event.request.method)) return true;
 	const origin = event.request.headers.get('origin');

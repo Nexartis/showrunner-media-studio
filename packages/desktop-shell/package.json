@@ -6,5 +6,6 @@
 	"description": "Portable desktop Media Root confinement, sidecar supervision contracts, and MCP envelope helpers.",
 	"exports": {
 		".": "./src/index.ts"
-	}
+	},
+	"license": "MIT"
 }

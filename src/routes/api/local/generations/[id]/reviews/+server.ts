@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import type { RequestHandler } from './$types';
 
 import { authorizeResolvedPlatformAction, platformGuardResponse } from '$lib/auth/platform-guards';

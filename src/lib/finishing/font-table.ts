@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /**
  * Minimal sfnt/TrueType name-table reader — the only font metadata the
  * caption burn needs: family (name ID 1), full name (ID 4) and typographic

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 /**
  * DID gate refusals — the three operator-named failure classes:
  *  - sha mismatch (bytes / subject / expected digest disagree)

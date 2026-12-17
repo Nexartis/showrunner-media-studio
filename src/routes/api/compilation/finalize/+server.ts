@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 import { existsSync, statSync } from 'node:fs';
 import { resolve } from 'node:path';
 import * as env from '$app/env/private';

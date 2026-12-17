@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 // Injectable provider adapters (fal, Comfy Cloud X-API-Key, Seedance) and
 // spend-ceiling submission chokepoint (absorbed from ClipSmith).
 

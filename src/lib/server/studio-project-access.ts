@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 export type StudioProjectRole = 'owner' | 'editor' | 'viewer';
 
 export interface StudioProjectAccess {

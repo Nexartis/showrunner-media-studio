@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 import { productionPosition, type ProductionVideoClip } from '$lib/dj-mix/production';
 import { productionClipRecordingRange } from './production-clip-edit';
 

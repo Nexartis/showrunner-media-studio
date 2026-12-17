@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Nexartis, LLC. All rights reserved.
 
 import * as env from '$app/env/private';
@@ -21,6 +21,7 @@ const NO_STORE = { 'cache-control': 'no-store' } as const;
 const putSchema = z.object({
 	provider: z
 		.enum([
+			'nexartis',
 			'gemini',
 			'openrouter',
 			'anthropic',

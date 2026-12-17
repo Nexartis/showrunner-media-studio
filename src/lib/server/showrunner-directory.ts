@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 /**
  * The ONE gateway site directory for the Studio.
  *
@@ -15,6 +15,7 @@
  * here probes a site: membership is checked on selection, never during list
  * rendering.
  */
+import { areWebvhDidsEquivalent, didEquivalenceKey } from '../did/ocme-did';
 import type { CatalogGatewayRow } from './showrunner-binding';
 
 export const SHOWRUNNER_DIRECTORY_TIMEOUT_MS = 8_000;
@@ -477,13 +478,13 @@ export function mergeShowrunnerDirectory(
 	const bySlug = new Map<string, DirectoryShowrunner>();
 
 	const register = (entry: DirectoryShowrunner): DirectoryShowrunner => {
-		byDid.set(entry.did, entry);
+		byDid.set(didEquivalenceKey(entry.did), entry);
 		if (!bySlug.has(entry.slug)) bySlug.set(entry.slug, entry);
 		return entry;
 	};
 
 	for (const name of names) {
-		if (byDid.has(name.did)) continue;
+		if (byDid.has(didEquivalenceKey(name.did))) continue;
 		register({
 			did: name.did,
 			slug: name.slug,
@@ -497,7 +498,7 @@ export function mergeShowrunnerDirectory(
 	}
 
 	for (const site of sites) {
-		let entry = byDid.get(site.showrunnerDid) ?? bySlug.get(site.showrunnerSlug);
+		let entry = byDid.get(didEquivalenceKey(site.showrunnerDid)) ?? bySlug.get(site.showrunnerSlug);
 		if (!entry) {
 			entry = register({
 				did: site.showrunnerDid,
@@ -510,7 +511,9 @@ export function mergeShowrunnerDirectory(
 				provenance: 'listed'
 			});
 		}
-		if (entry.sites.some((existing) => existing.siteDid === site.siteDid)) continue;
+		if (entry.sites.some((existing) => areWebvhDidsEquivalent(existing.siteDid, site.siteDid))) {
+			continue;
+		}
 		entry.sites.push(toShowrunnerSite(site));
 	}
 
@@ -543,7 +546,7 @@ export function directoryEntryFromSites(
 	did: string
 ): DirectoryShowrunner | null {
 	const needle = did.trim();
-	const rows = sites.filter((row) => row.showrunnerDid === needle);
+	const rows = sites.filter((row) => areWebvhDidsEquivalent(row.showrunnerDid, needle));
 	if (rows.length === 0) return null;
 	const first = rows[0];
 	const entry: DirectoryShowrunner = {
@@ -557,7 +560,7 @@ export function directoryEntryFromSites(
 		provenance: 'listed'
 	};
 	for (const row of rows) {
-		if (entry.sites.some((site) => site.siteDid === row.siteDid)) continue;
+		if (entry.sites.some((site) => areWebvhDidsEquivalent(site.siteDid, row.siteDid))) continue;
 		entry.sites.push(toShowrunnerSite(row));
 	}
 	return finalizeEntry(entry);
@@ -653,5 +656,5 @@ export function findDirectoryShowrunner(
 	did: string
 ): DirectoryShowrunner | null {
 	const needle = did.trim();
-	return view.showrunners.find((row) => row.did === needle) ?? null;
+	return view.showrunners.find((row) => areWebvhDidsEquivalent(row.did, needle)) ?? null;
 }

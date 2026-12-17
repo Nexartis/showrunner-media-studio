@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary -->
+<!-- SPDX-License-Identifier: MIT -->
 <script lang="ts">
 	import type { StudioProposalField } from '$lib/collaboration';
 	import type { StudioDraft } from '$lib/local';

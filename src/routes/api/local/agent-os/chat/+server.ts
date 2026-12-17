@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Nexartis, LLC. All rights reserved.
 
 import * as env from '$app/env/private';
@@ -161,6 +161,7 @@ export const POST: RequestHandler = async (event) => {
 				ok: true,
 				entry: operatorEntry,
 				reply: result.entry,
+				...(result.invokeId ? { invokeId: result.invokeId } : {}),
 				...(result.aborted ? { aborted: true } : {})
 			},
 			{ headers: NO_STORE }

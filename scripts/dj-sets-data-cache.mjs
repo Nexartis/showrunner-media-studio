@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 /**
  * Prepare one immutable input generation for all compilation previews.
  * Mutable CLI inputs are indexed afresh; only explicit snapshots reuse indices.

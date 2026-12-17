@@ -1,5 +1,5 @@
 /**
- * SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+ * SPDX-License-Identifier: MIT
  *
  * Media containment boundary — the SINGLE definition of which files the local
  * sidecar may read from or write to.

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 import {
 	splitSheetToRegistryShares,
 	type RegistryShareSheet

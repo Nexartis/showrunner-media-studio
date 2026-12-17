@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 export type TransitionAlignment = 'start' | 'midpoint' | 'end';
 /** Musical target stays unrounded; frame fields disclose output quantization. */
 export function transitionTiming(

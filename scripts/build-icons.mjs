@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 import { execSync, spawnSync } from 'node:child_process';
 import {
 	copyFileSync,

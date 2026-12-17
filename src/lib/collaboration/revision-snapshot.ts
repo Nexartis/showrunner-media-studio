@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import * as Y from 'yjs';
 
 import { parseMediaStudioRoomId } from './kraken-room';

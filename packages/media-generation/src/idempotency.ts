@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 // Atomic TTL idempotency store for expensive render/upload submissions
 // (absorbed from ClipSmith, refactored with injectable dataDir).
 

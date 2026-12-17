@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 
 export { default as TimelineRulerHeader } from './TimelineRulerHeader.svelte';
 export { default as PreviewMonitor } from './PreviewMonitor.svelte';

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -341,6 +341,68 @@ describe('canonical compilation draft lifecycle', () => {
 		}
 		expect(caught).toMatchObject({ code: 'compilation_draft_source_refused' });
 		expect(store.getProject('weekly')).toBeUndefined();
+		store.close();
+	});
+
+	it('accepts archival clips with valid originAttribution and omitted artist/handle while rejecting invalid licenses', () => {
+		const { store, draft } = fixture({ seed: false });
+		const validArchival = compilationDraftSchema.parse({
+			...draft,
+			clips: [
+				{
+					...draft.clips[0],
+					artist: '',
+					handle: undefined,
+					xHandle: '',
+					originAttribution: {
+						originSource: 'nasa_av',
+						originAgencyOrAuthor: 'NASA',
+						originTitle: 'Apollo Launch',
+						originUrl: 'https://images.nasa.gov/details/apollo',
+						originYear: 1969,
+						licenseCode: 'US-GOV-PD',
+						licenseUrl: 'https://www.usa.gov/government-copyright',
+						archiveIdentifier: 'NARA-255'
+					}
+				}
+			]
+		});
+		expect(validArchival.clips[0].artist).toBe('');
+		expect(validArchival.clips[0].handle).toBe('');
+		expect(validArchival.clips[0].originAttribution?.custodianRole).toBe('archivist_custodian');
+
+		expect(
+			compilationDraftSchema.safeParse({
+				...draft,
+				clips: [
+					{
+						...draft.clips[0],
+						artist: '',
+						handle: ''
+					}
+				]
+			}).success
+		).toBe(false);
+
+		expect(
+			compilationDraftSchema.safeParse({
+				...draft,
+				clips: [
+					{
+						...draft.clips[0],
+						originAttribution: {
+							originSource: 'nasa_av',
+							originAgencyOrAuthor: 'NASA',
+							originTitle: 'Apollo Launch',
+							originUrl: 'https://images.nasa.gov/details/apollo',
+							licenseCode: 'CC-BY-NC-4.0',
+							licenseUrl: 'https://creativecommons.org/licenses/by-nc/4.0/',
+							archiveIdentifier: 'NARA-255'
+						}
+					}
+				]
+			}).success
+		).toBe(false);
 		store.close();
 	});
 });

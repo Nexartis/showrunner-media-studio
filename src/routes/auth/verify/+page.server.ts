@@ -1,5 +1,5 @@
 import { mergeDefinedRuntimeEnv } from '$lib/config/runtime';
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 /**
  * Email verification landing.
  *

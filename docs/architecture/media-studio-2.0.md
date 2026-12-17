@@ -1,6 +1,6 @@
 # AIMVS Media Studio 2.0 architecture
 
-Status: current on the open PR [#44](https://github.com/Nexartis/musicvideoshow-media-studio/pull/44) branch (`feat/media-studio-refactor-train` → `dev`), 2026-11-14. The branch is the status pin; a fixed commit SHA goes stale between merges. AIMVS remains a partner proof environment. This repo is the Nexartis-operated workstation, not a portfolio SKU. Registry publish is refused (`registry_roundtrip_missing`) until a real RIC roundtrip exists. A local `did:webvh` string is not a DID. Desktop distribution is an unsigned local bundle until Developer ID notarization (macOS) or a Windows signer is present. Linux is script-only.
+Status: current, updated 2026-12-16. AIMVS Showrunner Media Studio is an MIT-licensed, cross-platform desktop and cloud workstation built for Showrunner Core Cubi v2 and the Open Commercial Media Ecosystem (OCME). Show-wheel and branded-variant publication execute end-to-end against Showrunner and RIC Gateway v4.2 (`did:webvh` v1.0 SCID-first / `did.ocmeregistry.com`), including Gateway P09 HTTP 202 async finalize polling; local fixture `did:webvh:local-did.ocmeregistry.com:...` strings are never treated as published Registry DIDs. Desktop bundles are packaged for macOS (Apple Silicon `.dmg`), Windows 11 (`.zip`), and Linux / Omarchy (ARM64 & x86_64 `.tar.gz` with portable Node.js runtime, plus `PKGBUILD`); local macOS builds remain ad-hoc signed until Developer ID notarization is configured.
 
 ## Product decision
 

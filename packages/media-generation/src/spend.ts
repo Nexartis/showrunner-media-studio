@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 // Append-only daily spend-ceiling ledger (absorbed from ClipSmith, refactored
 // with injectable dataDir and ceilingUsd).
 

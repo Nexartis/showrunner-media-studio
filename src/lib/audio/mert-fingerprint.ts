@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /**
  * MUSICVIDEOSHOW MEDIA STUDIO — MERT 256-dim neural audio fingerprint contracts
  * (REQ-M3.2, ADR-043).

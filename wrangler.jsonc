@@ -108,6 +108,8 @@
 		},
 		"prod": {
 			"name": "musicvideoshow-media-studio-prod",
+			"workers_dev": false,
+			"preview_urls": false,
 			"version_metadata": { "binding": "CF_VERSION_METADATA" },
 			"assets": { "binding": "ASSETS", "directory": ".svelte-kit/cloudflare" },
 			"images": { "binding": "IMAGES" },
@@ -141,7 +143,7 @@
 				{
 					"binding": "STUDIO_DB",
 					"database_name": "musicvideoshow-media-studio-prod-db",
-					"database_id": "b8199e5e-d60f-4042-bdca-1156c91f66c8"
+					"database_id": "a8134e87-07b3-41f2-8cfb-d9e1c3f8b466"
 				}
 			],
 			"r2_buckets": [

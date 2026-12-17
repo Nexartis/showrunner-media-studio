@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Nexartis, LLC. All rights reserved.
 //
 // Background Showrunner Upload Poller & Auto-Branding Pipeline.
@@ -9,6 +9,7 @@
 
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
+import { didEquivalenceKey } from '../did/ocme-did';
 import {
 	createOrFindTopic,
 	extractSocialHandles,
@@ -16,12 +17,14 @@ import {
 	runTopicResearch
 } from '@nexartis/signal-core';
 import { writeJsonAtomicSync } from './atomic-file';
-import { BUMPER_MAX_DURATION_SECONDS, sha256FileSync } from './branding-inventory';
+import { classifyContentTemplateAndTags } from './branding-classification';
+import { sha256FileSync } from './branding-inventory';
 import {
 	analyzeBrandingReviews,
 	listBrandingReviews,
 	listRebrandJobs,
 	onRebrandJobCompleted,
+	resolveEffectiveBrandingPreset,
 	saveBrandingReview,
 	startRebrandJob,
 	validateBrandingReviews
@@ -86,6 +89,24 @@ import {
 	syncUnifiedKnowledgeGraph
 } from './catalog-intelligence/knowledge-graph-bridge';
 import { FailureCooldown, classifyNetworkError } from './resilience';
+
+export function isBrandedTemplateMismatched(item: {
+	brandedPath: string | null;
+	label: { template: string };
+	contentTags?: readonly string[];
+}): boolean {
+	if (!item.brandedPath) return true;
+	const match = item.brandedPath.match(
+		/__(bumper|short-episodic|music-video|collection-standard)\.mp4$/iu
+	);
+	if (!match) return false;
+	const renderedPreset = match[1].toLowerCase();
+	const desiredPreset = resolveEffectiveBrandingPreset({
+		template: item.label.template,
+		contentTags: item.contentTags
+	});
+	return renderedPreset !== desiredPreset;
+}
 
 export interface AutopilotConfig {
 	enabled: boolean;
@@ -188,7 +209,7 @@ export interface AutopilotSnapshot {
 }
 
 const DEFAULT_CONFIG: AutopilotConfig = {
-	enabled: true,
+	enabled: false,
 	intervalMinutes: 5,
 	lookbackDays: 7,
 	autoDownload: true,
@@ -197,7 +218,7 @@ const DEFAULT_CONFIG: AutopilotConfig = {
 	autoKnowledgeGraphSync: true,
 	autoResearch: true,
 	autoBrand: true,
-	autoUploadBranded: true,
+	autoUploadBranded: false,
 	autoDeletePublishedWheels: DEFAULT_AUTO_DELETE_PUBLISHED_WHEELS,
 	localBrandedCacheLimitGb: DEFAULT_LOCAL_BRANDED_CACHE_LIMIT_GB,
 	defaultPreset: 'collection-standard'
@@ -210,6 +231,38 @@ const PERMANENT_DOWNLOAD_FAILURE_CODES = new Set([
 	'empty_stream',
 	'unsafe_download_redirect'
 ]);
+
+/**
+ * Returns false for probed audio-only or video-streamless files (e.g. lossless WAV/PCM
+ * tracks saved as `.mp4` where `ffprobe` reports `width/height/codec = null`). Prevents
+ * Auto-Pilot from repeatedly invoking the FFmpeg video-overlay pipeline on files with no
+ * `[0:v]` stream.
+ */
+export function hasBrandableVideoStream(item: {
+	width?: number | null;
+	height?: number | null;
+	codec?: string | null;
+	audioCodec?: string | null;
+}): boolean {
+	if (
+		typeof item.width === 'number' &&
+		item.width > 0 &&
+		typeof item.height === 'number' &&
+		item.height > 0
+	) {
+		return true;
+	}
+	if (typeof item.codec === 'string' && item.codec.trim().length > 0) {
+		return true;
+	}
+	if (
+		(typeof item.audioCodec === 'string' && item.audioCodec.trim().length > 0) ||
+		(item.width === null && item.height === null)
+	) {
+		return false;
+	}
+	return true;
+}
 
 function resolveShowCompilerOutDir(runtime: Record<string, unknown> = { ...process.env }): string {
 	const configuredOut = typeof runtime.DJ_SETS_OUT === 'string' ? runtime.DJ_SETS_OUT.trim() : '';
@@ -363,6 +416,88 @@ function saveConfig(config: AutopilotConfig): void {
 	writeJsonAtomicSync(autopilotConfigPath(), config, 0o600);
 }
 
+const GENERIC_EMAIL_LOCALS = new Set([
+	'info',
+	'press',
+	'admin',
+	'contact',
+	'hello',
+	'support',
+	'music',
+	'media',
+	'team',
+	'studio',
+	'studios',
+	'mail',
+	'noreply',
+	'no-reply',
+	'booking',
+	'bookings',
+	'management',
+	'mgmt'
+]);
+
+/**
+ * Derive non-PII candidate social handles & public context text from Showrunner submission
+ * metadata (e.g. `green.n9j@gmail.com` + `Joe Green` -> `['JoeGreen-n9j', 'green.n9j']`).
+ * Never returns or persists raw email addresses.
+ */
+export function deriveSubmissionResearchContext(input: {
+	artist: string;
+	creatorEmail?: string | null;
+	description?: string | null;
+	genre?: string | null;
+}): { handleHints: string[]; contextText: string } {
+	const handleHints: string[] = [];
+	const seen = new Set<string>();
+	const addHint = (raw: string) => {
+		const clean = raw
+			.trim()
+			.replace(/^@+/, '')
+			.replace(/[^A-Za-z0-9_.-]/g, '');
+		if (clean.length < 4 || clean.length > 36) return;
+		const key = clean.toLowerCase();
+		if (seen.has(key) || GENERIC_EMAIL_LOCALS.has(key)) return;
+		seen.add(key);
+		handleHints.push(clean);
+	};
+
+	const email = String(input.creatorEmail || '').trim();
+	const atIdx = email.indexOf('@');
+	if (atIdx > 2) {
+		const local = email.slice(0, atIdx).trim();
+		const localLower = local.toLowerCase();
+		if (!GENERIC_EMAIL_LOCALS.has(localLower)) {
+			const parts = local.split(/[._+-]+/).filter((p) => p.length >= 2);
+			const artistCompact = String(input.artist || '')
+				.normalize('NFKD')
+				.replace(/[\u0300-\u036f]/g, '')
+				.replace(/[^A-Za-z0-9]/g, '');
+			if (parts.length >= 2 && artistCompact.length >= 4) {
+				const tail = parts[parts.length - 1];
+				if (tail.length >= 2 && tail.length <= 8 && /[a-z0-9]/i.test(tail)) {
+					addHint(`${artistCompact}-${tail}`);
+				}
+			}
+			if (/^[A-Za-z][A-Za-z0-9_.-]{4,30}$/.test(local)) {
+				addHint(local);
+				const compactLocal = local.replace(/[._-]+/g, '');
+				if (compactLocal.length >= 5) addHint(compactLocal);
+			}
+		}
+	}
+
+	const contextParts = [
+		input.genre ? `Genre: ${input.genre}` : '',
+		input.description ? String(input.description).trim().slice(0, 600) : ''
+	].filter(Boolean);
+
+	return {
+		handleHints: handleHints.slice(0, 4),
+		contextText: contextParts.join('\n')
+	};
+}
+
 export class ShowrunnerAutopilot {
 	private config: AutopilotConfig = loadConfig();
 	private state: AutopilotState = this.config.enabled ? 'idle' : 'paused';
@@ -500,24 +635,34 @@ export class ShowrunnerAutopilot {
 		if (!this.unsubRebrands) {
 			this.unsubRebrands = onRebrandJobCompleted((job) => {
 				if (job.status === 'completed' || job.status === 'completed_with_errors') {
-					if ((job.completed ?? job.itemCount ?? 0) > 0) {
+					const succeeded = job.completed ?? (job.status === 'completed' ? (job.itemCount ?? 0) : 0);
+					if (succeeded > 0) {
+						this.stats.videosBranded += succeeded;
 						this.markKnowledgeGraphDirty();
 					}
 					this.record(
 						'brand',
 						job.status === 'completed_with_errors'
 							? `Rebrand job ${job.id} finished with partial errors (${job.completed ?? 0} ok, ${job.failed ?? 0} failed) — chaining intelligence & upload.`
-							: `Rebrand job ${job.id} completed (${job.completed ?? job.itemCount} video(s)) — chaining intelligence & upload.`
+							: `Rebrand job ${job.id} completed (${succeeded} video(s)) — chaining intelligence & upload.`
+					);
+					// Only re-drain intake when at least one video succeeded; prevents an infinite
+					// 2-second FFmpeg spin loop when every queued item permanently fails.
+					if (succeeded > 0) {
+						if (this.downloadDebounceTimer) clearTimeout(this.downloadDebounceTimer);
+						this.downloadDebounceTimer = setTimeout(() => {
+							this.downloadDebounceTimer = null;
+							void this.processIntakeOnly();
+						}, 2_000);
+						this.downloadDebounceTimer.unref?.();
+					}
+				} else if (job.status === 'failed') {
+					this.record(
+						'error',
+						`Rebrand job ${job.id} failed (${job.error ?? 'unknown error'}) — will wait for next scheduled poll.`
 					);
 				}
-				// Drain any intake that arrived while rebranding + run Step D intelligence on new branded files
-				if (this.downloadDebounceTimer) clearTimeout(this.downloadDebounceTimer);
-				this.downloadDebounceTimer = setTimeout(() => {
-					this.downloadDebounceTimer = null;
-					void this.processIntakeOnly();
-				}, 2_000);
-				this.downloadDebounceTimer.unref?.();
-				if (this.config.autoUploadBranded) {
+				if (this.config.autoUploadBranded && job.status !== 'failed') {
 					this.scheduleBrandedUploadSync(3_000);
 				}
 			});
@@ -709,8 +854,16 @@ export class ShowrunnerAutopilot {
 				}>;
 			};
 			for (const entry of parsed.items ?? []) {
-				if (entry.contentDid) dids.add(entry.contentDid);
-				if (entry.mediaDid) dids.add(entry.mediaDid);
+				if (entry.contentDid) {
+					dids.add(entry.contentDid);
+					const eq = didEquivalenceKey(entry.contentDid);
+					if (eq) dids.add(eq);
+				}
+				if (entry.mediaDid) {
+					dids.add(entry.mediaDid);
+					const eq = didEquivalenceKey(entry.mediaDid);
+					if (eq) dids.add(eq);
+				}
 				const k = normalizeTitleCreatorKey(entry.title, entry.creatorName);
 				if (k) titleCreatorKeys.add(k);
 			}
@@ -951,7 +1104,13 @@ export class ShowrunnerAutopilot {
 					// Never re-enter already branded or derived branded assets into the review queue
 					if (isAlreadyBrandedSubmission(item)) return false;
 					if (ALREADY_RENDERED_RE.test(item.title)) return false;
-					if (brandedLibraryIndex.dids.has(item.contentDid)) return false;
+					const itemEquivDid = didEquivalenceKey(item.contentDid);
+					if (
+						brandedLibraryIndex.dids.has(item.contentDid) ||
+						(itemEquivDid && brandedLibraryIndex.dids.has(itemEquivDid))
+					) {
+						return false;
+					}
 					const titleKey = normalizeTitleCreatorKey(item.title, item.creatorName);
 					if (titleKey && brandedLibraryIndex.titleCreatorKeys.has(titleKey)) return false;
 					// Enforce tag filtering only when the source explicitly configures non-empty tags
@@ -987,27 +1146,32 @@ export class ShowrunnerAutopilot {
 						job.status === 'cancelled' ||
 						isPermanentFailure
 					) {
-						knownDids.add(job.contentDid);
+						const equivDid = didEquivalenceKey(job.contentDid);
+						if (equivDid) knownDids.add(equivDid);
 						const k = normalizeTitleCreatorKey(job.title, job.creatorName);
 						if (k) knownTitleCreatorKeys.add(k);
 					}
 				}
 				const inventory = listBrandingReviews({ ...process.env } as Record<string, unknown>);
 				for (const item of inventory.items) {
-					if (item.contentDid) knownDids.add(item.contentDid);
+					if (item.contentDid) knownDids.add(didEquivalenceKey(item.contentDid));
 					const inferredDid = extractContentDidFromFileName(item.fileName);
-					if (inferredDid) knownDids.add(inferredDid);
+					if (inferredDid) knownDids.add(didEquivalenceKey(inferredDid));
 					const k = normalizeTitleCreatorKey(item.label.title, item.label.artist);
 					if (k) knownTitleCreatorKeys.add(k);
 				}
 				// Respect evicted cloud-uploaded content so disk cleanup never triggers re-downloads
 				const evictedLedger = readEvictedIntakeLedger(resolveDesktopIntakeRoot());
-				for (const did of evictedLedger.contentDids) knownDids.add(did);
+				for (const did of evictedLedger.contentDids) {
+					const equivDid = didEquivalenceKey(did);
+					if (equivDid) knownDids.add(equivDid);
+				}
 				for (const key of evictedLedger.titleCreatorKeys) knownTitleCreatorKeys.add(key);
 
 				const seenUnseenKeys = new Set<string>();
 				const unseen = pending.filter((item) => {
-					if (knownDids.has(item.contentDid)) return false;
+					const equivDid = didEquivalenceKey(item.contentDid);
+					if (equivDid && knownDids.has(equivDid)) return false;
 					const k = normalizeTitleCreatorKey(item.title, item.creatorName);
 					if (k && (knownTitleCreatorKeys.has(k) || seenUnseenKeys.has(k))) return false;
 					if (k) seenUnseenKeys.add(k);
@@ -1178,6 +1342,19 @@ export class ShowrunnerAutopilot {
 			let researchedThisPass = 0;
 			let moreResearchPending = false;
 
+			const downloadJobs = getShowrunnerDownloadManager().getSnapshot().jobs ?? [];
+			const findSubmissionForArtist = (artistName: string, creatorDid?: string | null) => {
+				const normArtist = normalizeSubjectKey(artistName);
+				return downloadJobs.find(
+					(j) =>
+						(creatorDid &&
+							j.creatorDid &&
+							(j.creatorDid === creatorDid ||
+								didEquivalenceKey(j.creatorDid) === didEquivalenceKey(creatorDid))) ||
+						(normArtist && normalizeSubjectKey(j.creatorName || '') === normArtist)
+				);
+			};
+
 			// Prioritize unbranded videos first so their creator dossiers & handles are ready before auto-brand
 			const prioritized = [...real].sort((a, b) => Number(Boolean(a.brandedPath)) - Number(Boolean(b.brandedPath)));
 			for (const item of prioritized) {
@@ -1195,13 +1372,25 @@ export class ShowrunnerAutopilot {
 				}
 
 				try {
+					const matchingJob = findSubmissionForArtist(artist, item.creatorDid);
+					const subCtx = deriveSubmissionResearchContext({
+						artist,
+						creatorEmail: matchingJob?.creatorEmail,
+						description: matchingJob?.description,
+						genre: matchingJob?.genre
+					});
 					const { topic } = await createOrFindTopic(runtime.db, {
 						subject: artist,
 						topicKind: 'new-creator',
 						featuredWork: item.label.title,
 						seedHandles: item.label.handle ? [item.label.handle] : [],
 						seedUrls: [],
-						notes: `Auto-queued by Showrunner Auto-Pilot from intake file ${item.fileName}.`
+						notes: [
+							`Auto-queued by Showrunner Auto-Pilot from intake file ${item.fileName}.`,
+							subCtx.contextText ? `Submission Context: ${subCtx.contextText}` : ''
+						]
+							.filter(Boolean)
+							.join('\n')
 					});
 					if (topic.sourceDocSlug) {
 						researchedSubjectKeys.add(key);
@@ -1211,9 +1400,9 @@ export class ShowrunnerAutopilot {
 					if (
 						topic.status === 'needs_operator' &&
 						Number.isFinite(updatedMs) &&
-						Date.now() - updatedMs < 12 * 3600_000
+						Date.now() - updatedMs < 6 * 3600_000
 					) {
-						this.researchCooldown.recordFailure(key, 'permanent', 'awaiting_operator_sources');
+						this.researchCooldown.recordFailure(key, 'transient', 'awaiting_operator_sources');
 						continue;
 					}
 
@@ -1221,11 +1410,15 @@ export class ShowrunnerAutopilot {
 						workspaceRoot: runtime.workspaceRoot,
 						exaApiKey: providerEnv.exaApiKey ?? resolveExaApiKey(),
 						providerEnv,
+						handleHints: subCtx.handleHints,
+						contextText: subCtx.contextText,
+						genre: matchingJob?.genre,
+						creatorDid: item.creatorDid,
 						actor: 'showrunner-autopilot',
 						deadlineMs: 45_000
 					});
 					if (!detail.sourceDocSlug || detail.status === 'needs_operator') {
-						this.researchCooldown.recordFailure(key, 'permanent', 'needs_operator');
+						this.researchCooldown.recordFailure(key, 'transient', 'needs_operator');
 					} else {
 						this.researchCooldown.recordSuccess(key);
 					}
@@ -1249,20 +1442,28 @@ export class ShowrunnerAutopilot {
 						const humanSaved =
 							item.saved && Boolean(item.reviewerName?.trim()) && item.reviewerName !== 'Auto-Pilot';
 						if (!item.label.handle && !humanSaved) {
+							const title = polishTitle(item.label.title, artist);
+							const classified = classifyContentTemplateAndTags({
+								title,
+								fileName: item.fileName,
+								durationSeconds: item.durationSeconds,
+								genre: item.genre,
+								description: item.description,
+								keywords: item.keywords,
+								existingTemplate: item.label.template,
+								existingContentTags: item.contentTags,
+								defaultPreset: this.config.defaultPreset
+							});
 							try {
 								saveBrandingReview(runtimeEnv, {
 									sourceSha256: item.sourceSha256,
 									sourcePath: item.filePath,
-									title: polishTitle(item.label.title, artist),
+									title,
 									artist,
 									handle: discoveredHandle.handle,
 									platform: discoveredHandle.platform,
-									template:
-										item.durationSeconds !== null &&
-										item.durationSeconds > 0 &&
-										item.durationSeconds < BUMPER_MAX_DURATION_SECONDS
-											? 'bumper'
-											: item.label.template || this.config.defaultPreset,
+									template: classified.template,
+									contentTags: classified.contentTags,
 									decision: item.decision,
 									note: item.note,
 									reviewerName: 'Auto-Pilot',
@@ -1302,7 +1503,12 @@ export class ShowrunnerAutopilot {
 			const refreshed = listBrandingReviews(runtimeEnv);
 			itemsForIntelligence = refreshed.items;
 			const unbranded = refreshed.items.filter(
-				(item) => !item.isTest && !item.probeError && !item.brandedPath && item.decision !== 'held'
+				(item) =>
+					!item.isTest &&
+					!item.probeError &&
+					hasBrandableVideoStream(item) &&
+					isBrandedTemplateMismatched(item) &&
+					item.decision !== 'held'
 			);
 			if (unbranded.length > 0) {
 				const needValidate = unbranded.filter(
@@ -1321,7 +1527,15 @@ export class ShowrunnerAutopilot {
 				let firstSaveError: string | null = null;
 				let skippedSaveCount = 0;
 				for (const item of afterVal.items) {
-					if (item.isTest || item.probeError || item.brandedPath || item.decision === 'held') continue;
+					if (
+						item.isTest ||
+						item.probeError ||
+						!hasBrandableVideoStream(item) ||
+						!isBrandedTemplateMismatched(item) ||
+						item.decision === 'held'
+					) {
+						continue;
+					}
 					if (!['verified', 'needs_review'].includes(item.researchStatus)) continue;
 
 					// Respect human curator saves: never rewrite a human-saved title, artist, template, or decision.
@@ -1330,7 +1544,11 @@ export class ShowrunnerAutopilot {
 					const humanSaved =
 						item.saved && Boolean(item.reviewerName?.trim()) && item.reviewerName !== 'Auto-Pilot';
 					if (humanSaved) {
-						if (item.decision === 'approved') {
+						if (
+							item.decision === 'approved' ||
+							((item.decision === 'pending' || item.decision === 'needs_correction') &&
+								Boolean(item.label.handle?.trim()))
+						) {
 							readyToBrandShas.push(item.sourceSha256);
 						}
 						continue;
@@ -1365,12 +1583,19 @@ export class ShowrunnerAutopilot {
 					//    previews with `decision: 'pending'` so the operator inspects & clicks Approve.
 					const hasHandle = Boolean(handle.trim());
 					const decision = hasHandle ? 'pending' : 'needs_correction';
-					const template =
-						item.durationSeconds !== null &&
-						item.durationSeconds > 0 &&
-						item.durationSeconds < BUMPER_MAX_DURATION_SECONDS
-							? 'bumper'
-							: this.config.defaultPreset;
+					const classified = classifyContentTemplateAndTags({
+						title,
+						fileName: item.fileName,
+						durationSeconds: item.durationSeconds,
+						genre: item.genre,
+						description: item.description,
+						keywords: item.keywords,
+						existingTemplate: item.label.template,
+						existingContentTags: item.contentTags,
+						defaultPreset: this.config.defaultPreset
+					});
+					const template = classified.template;
+					const contentTags = classified.contentTags;
 					const note =
 						item.note ||
 						(hasHandle
@@ -1387,6 +1612,7 @@ export class ShowrunnerAutopilot {
 						item.label.artist === artist &&
 						item.label.handle === handle &&
 						item.label.template === template &&
+						JSON.stringify(item.contentTags) === JSON.stringify(contentTags) &&
 						item.note === note
 					) {
 						continue;
@@ -1401,6 +1627,7 @@ export class ShowrunnerAutopilot {
 							handle,
 							platform,
 							template,
+							contentTags,
 							decision,
 							note,
 							reviewerName: 'Auto-Pilot',
@@ -1426,9 +1653,9 @@ export class ShowrunnerAutopilot {
 
 				if (readyToBrandShas.length > 0) {
 					const job = startRebrandJob(runtimeEnv, readyToBrandShas, {
-						includePending: true
+						includePending: true,
+						includeNeedsCorrection: true
 					});
-					this.stats.videosBranded += readyToBrandShas.length;
 					this.record(
 						'brand',
 						`Started auto-branding preview job ${job.id} for ${readyToBrandShas.length} video(s) (${this.config.defaultPreset}) — awaiting operator approval.`
@@ -1602,6 +1829,7 @@ export class ShowrunnerAutopilot {
 				};
 				const remainingResearchBudget = Math.max(0, 2 - researchedTotalThisTick);
 				if (remainingResearchBudget > 0) {
+					const downloadJobs = getShowrunnerDownloadManager().getSnapshot().jobs ?? [];
 					const candidates = gapRes.gaps
 						.filter(
 							(g) =>
@@ -1609,47 +1837,150 @@ export class ShowrunnerAutopilot {
 								!this.researchCooldown.isCoolingDown(g.normalizedKey)
 						)
 						.slice(0, remainingResearchBudget);
-					if (candidates.length > 0) {
-						const providerEnv = await resolveSignalProviderEnv();
-						let initiated = 0;
-						for (const gap of candidates) {
-							try {
-								const { topic } = await createOrFindTopic(runtime.db, {
-									subject: gap.creatorName,
-									topicKind: 'new-creator',
-									featuredWork: gap.sampleTitles[0] ?? '',
-									seedHandles: gap.handles,
-									seedUrls: [],
-									notes: `Auto-initiated by Showrunner Auto-Pilot for new catalog creator (${gap.rationale})`
+					const providerEnv =
+						candidates.length > 0 ? await resolveSignalProviderEnv() : null;
+					let initiated = 0;
+					for (const gap of candidates) {
+						try {
+							const matchingJob = downloadJobs.find(
+								(j) => normalizeSubjectKey(j.creatorName || '') === gap.normalizedKey
+							);
+							const subCtx = deriveSubmissionResearchContext({
+								artist: gap.creatorName,
+								creatorEmail: matchingJob?.creatorEmail,
+								description: matchingJob?.description,
+								genre: matchingJob?.genre
+							});
+							const { topic } = await createOrFindTopic(runtime.db, {
+								subject: gap.creatorName,
+								topicKind: 'new-creator',
+								featuredWork: gap.sampleTitles[0] ?? '',
+								seedHandles: gap.handles,
+								seedUrls: [],
+								notes: [
+									`Auto-initiated by Showrunner Auto-Pilot for new catalog creator (${gap.rationale})`,
+									subCtx.contextText ? `Submission Context: ${subCtx.contextText}` : ''
+								]
+									.filter(Boolean)
+									.join('\n')
+							});
+							const detail = await runTopicResearch(runtime.db, topic.id, {
+								workspaceRoot: runtime.workspaceRoot,
+								exaApiKey: providerEnv?.exaApiKey ?? resolveExaApiKey(),
+								providerEnv: providerEnv ?? undefined,
+								handleHints: subCtx.handleHints,
+								contextText: subCtx.contextText,
+								genre: matchingJob?.genre,
+								actor: 'showrunner-autopilot',
+								deadlineMs: 45_000
+							});
+							if (detail.extractedHandles[0]) {
+								upsertCreatorAttribution({
+									displayName: gap.creatorName,
+									handle: detail.extractedHandles[0].handle,
+									platform: detail.extractedHandles[0].platform,
+									allHandles: detail.extractedHandles,
+									verificationSource: 'signal',
+									overwriteCurator: false
 								});
-								await runTopicResearch(runtime.db, topic.id, {
-									workspaceRoot: runtime.workspaceRoot,
-									exaApiKey: providerEnv.exaApiKey ?? resolveExaApiKey(),
-									providerEnv,
-									actor: 'showrunner-autopilot',
-									deadlineMs: 45_000
-								});
-								this.researchCooldown.recordSuccess(gap.normalizedKey);
-								initiated += 1;
-								this.stats.creatorsResearched += 1;
-								this.stats.signalGapsInitiated += 1;
-								this.kgSyncDirty = true;
-							} catch (err) {
-								const info = classifyNetworkError(err);
-								this.researchCooldown.recordFailure(
-									gap.normalizedKey,
-									info.disposition,
-									info.message
-								);
 							}
-						}
-						if (initiated > 0) {
-							clearResearchValidationCache();
-							this.record(
-								'research',
-								`Initiated SIGNAL research for ${initiated} newly discovered catalog creator(s).`
+							this.researchCooldown.recordSuccess(gap.normalizedKey);
+							initiated += 1;
+							this.stats.creatorsResearched += 1;
+							this.stats.signalGapsInitiated += 1;
+							this.kgSyncDirty = true;
+						} catch (err) {
+							const info = classifyNetworkError(err);
+							this.researchCooldown.recordFailure(
+								gap.normalizedKey,
+								info.disposition,
+								info.message
 							);
 						}
+					}
+
+					// Self-heal backlog: if budget remains, retry up to remainingBudget `needs_operator`
+					// topics lacking a compiled dossier that haven't been tried in the last 6 hours.
+					const retryBudget = Math.max(0, remainingResearchBudget - initiated);
+					if (retryBudget > 0) {
+						const cutoffIso = new Date(Date.now() - 6 * 3600_000).toISOString();
+						const staleRows = await runtime.db
+							.prepare(
+								`SELECT id, subject, featured_work
+								 FROM research_topics
+								 WHERE status = 'needs_operator'
+								   AND (source_doc_slug IS NULL OR source_doc_slug = '')
+								   AND updated_at < ?
+								 ORDER BY updated_at ASC
+								 LIMIT ?`
+							)
+							.bind(cutoffIso, retryBudget * 2)
+							.all<{ id: string; subject: string; featured_work: string }>()
+							.catch(() => ({ results: [] as Array<{ id: string; subject: string; featured_work: string }> }));
+
+						const staleCandidates = staleRows.results
+							.filter((row) => {
+								const k = normalizeSubjectKey(row.subject);
+								return Boolean(k) && !this.researchCooldown.isCoolingDown(k);
+							})
+							.slice(0, retryBudget);
+
+						if (staleCandidates.length > 0) {
+							const retryEnv = providerEnv ?? (await resolveSignalProviderEnv());
+							for (const row of staleCandidates) {
+								const key = normalizeSubjectKey(row.subject);
+								try {
+									const matchingJob = downloadJobs.find(
+										(j) => normalizeSubjectKey(j.creatorName || '') === key
+									);
+									const subCtx = deriveSubmissionResearchContext({
+										artist: row.subject,
+										creatorEmail: matchingJob?.creatorEmail,
+										description: matchingJob?.description,
+										genre: matchingJob?.genre
+									});
+									const detail = await runTopicResearch(runtime.db, row.id, {
+										workspaceRoot: runtime.workspaceRoot,
+										exaApiKey: retryEnv.exaApiKey ?? resolveExaApiKey(),
+										providerEnv: retryEnv,
+										handleHints: subCtx.handleHints,
+										contextText: subCtx.contextText,
+										genre: matchingJob?.genre,
+										actor: 'showrunner-autopilot',
+										deadlineMs: 45_000
+									});
+									if (detail.extractedHandles[0]) {
+										upsertCreatorAttribution({
+											displayName: row.subject,
+											handle: detail.extractedHandles[0].handle,
+											platform: detail.extractedHandles[0].platform,
+											allHandles: detail.extractedHandles,
+											verificationSource: 'signal',
+											overwriteCurator: false
+										});
+									}
+									if (detail.sourceDocSlug) {
+										this.researchCooldown.recordSuccess(key);
+										initiated += 1;
+										this.stats.creatorsResearched += 1;
+										this.kgSyncDirty = true;
+									} else {
+										this.researchCooldown.recordFailure(key, 'transient', 'needs_operator');
+									}
+								} catch (err) {
+									const info = classifyNetworkError(err);
+									this.researchCooldown.recordFailure(key, info.disposition, info.message);
+								}
+							}
+						}
+					}
+
+					if (initiated > 0) {
+						clearResearchValidationCache();
+						this.record(
+							'research',
+							`Initiated SIGNAL research for ${initiated} newly discovered catalog creator(s).`
+						);
 					}
 				}
 			} catch {

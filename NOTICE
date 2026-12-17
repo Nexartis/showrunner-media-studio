@@ -1,19 +1,12 @@
-Nexartis
-Copyright (c) 2026 Nexartis, LLC. All rights reserved.
+AIMVS Showrunner Media Studio
+Copyright (c) 2026 The AI Music Studios, LLC and Nexartis, LLC
 
-Nexartis, the Nexartis logo, and the names of Nexartis products and services
-are trademarks or registered trademarks of Nexartis, LLC. All third-party names
-and marks are the property of their respective owners and are used for
-identification only; their use does not imply endorsement.
+This software is licensed under the MIT License (see LICENSE).
+Bundled typography in static/fonts/ is licensed under the SIL Open Font License 1.1
+(see static/fonts/licenses/ and LICENSES/OFL-1.1.txt).
 
-This repository may contain trade secrets and other confidential information
-of the Company. Access is limited to authorized personnel and licensees.
-Unauthorized disclosure or use is prohibited and may violate the Defend Trade
-Secrets Act (18 U.S.C. §1836) and applicable state trade-secret law.
-
-Third-party open-source components are governed by their own licenses; see
-THIRD-PARTY-NOTICES.md where present, and the license texts bundled with any
-distributed artifact.
+Third-party open-source components are governed by their respective licenses; see
+THIRD-PARTY-NOTICES.md and the license texts bundled with any distributed artifact.
 
 The desktop Showrunner library uses devalue 5.9.4 under the MIT license.
 Copyright (c) 2018-19 the devalue contributors. See the package's LICENSE.

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Nexartis, LLC. All rights reserved.
 //
 // The bundled Studio runtime: the self-contained Node server that ships inside
@@ -142,6 +142,9 @@ export function planBundledRuntime(
 
 export interface BundledRuntimeHandle {
 	origin: string;
+	port: number;
+	dataDir: string;
+	exited: Promise<number | null>;
 	stop(): void;
 }
 
@@ -157,8 +160,40 @@ export async function startBundledStudio(
 	const origin = `http://127.0.0.1:${plan.port}`;
 	if (await probeHttpOrigin(origin, 1000)) {
 		// Something already answers on the runtime port; attach to it, never spawn
-		// a second server on the same port.
-		return { origin, stop: () => {} };
+		// a second server on the same port. Poll health lightly so a crashed
+		// external runtime still unwinds the desktop gateway lock cleanly.
+		let stopped = false;
+		let resolveExited!: (code: number | null) => void;
+		const exited = new Promise<number | null>((resolve) => {
+			resolveExited = resolve;
+		});
+		let consecutiveFailures = 0;
+		const healthTimer = setInterval(() => {
+			if (stopped) return;
+			void probeHttpOrigin(origin, 1500).then((healthy) => {
+				if (stopped) return;
+				if (healthy) {
+					consecutiveFailures = 0;
+					return;
+				}
+				consecutiveFailures += 1;
+				if (consecutiveFailures >= 3) {
+					stopped = true;
+					clearInterval(healthTimer);
+					resolveExited(1);
+				}
+			});
+		}, 5000);
+		return {
+			origin,
+			port: plan.port,
+			dataDir: plan.dataDir,
+			exited,
+			stop: () => {
+				stopped = true;
+				clearInterval(healthTimer);
+			}
+		};
 	}
 	const intakeDir = join(plan.dataDir, "intake");
 	const artifactsDir = join(plan.dataDir, "artifacts");
@@ -263,6 +298,9 @@ export async function startBundledStudio(
 		if (await probeHttpOrigin(origin, 1000)) {
 			return {
 				origin,
+				port: plan.port,
+				dataDir: plan.dataDir,
+				exited: child.status.then((s) => (s.success ? 0 : s.code ?? 1)).catch(() => null),
 				stop() {
 					try {
 						child.kill("SIGTERM");

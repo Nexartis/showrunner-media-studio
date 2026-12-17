@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 import { describe, expect, it, vi } from 'vitest';
 import type { CatalogGatewayRow } from '../../src/lib/server/showrunner-binding';
 import type { DirectorySiteRow } from '../../src/lib/server/showrunner-directory';

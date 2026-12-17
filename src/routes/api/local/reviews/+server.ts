@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import type { RequestHandler } from './$types';
 
 import { latestReviewEvent, type ReviewQueueItem } from '$lib/review-queue/contracts';

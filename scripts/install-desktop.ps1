@@ -1,4 +1,4 @@
-﻿# SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+﻿# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Nexartis, LLC. All rights reserved.
 
 <#
@@ -41,9 +41,23 @@ if (-not (Test-Path $IconSource)) {
     exit 1
 }
 
+# 1.5. Build & Verify Bundled StudioRuntime + Portable Node
+if (-not $SkipBuild) {
+    Write-Host "`n--- Step 2/6: Building & Verifying StudioRuntime ---" -ForegroundColor Yellow
+    if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
+        Write-Error "Node.js 22+ is required to bundle StudioRuntime."
+        exit 1
+    }
+    node scripts/desktop-runtime.mjs --verify
+    if ($LASTEXITCODE -ne 0) {
+        Write-Error "desktop-runtime verification failed."
+        exit 1
+    }
+}
+
 # 2. Compile Deno Desktop Binary
 if (-not $SkipBuild) {
-    Write-Host "`n--- Step 2/5: Compiling Native Deno Desktop Executable for Windows ---" -ForegroundColor Yellow
+    Write-Host "`n--- Step 3/6: Compiling Native Deno Desktop Executable for Windows ---" -ForegroundColor Yellow
     if (-not (Get-Command deno -ErrorAction SilentlyContinue)) {
         Write-Error "Deno runtime is required. Please install Deno via 'winget install DenoLand.Deno' or from https://deno.land"
         exit 1
@@ -81,6 +95,19 @@ $DestIco = Join-Path $InstallDir "AppIcon.ico"
 
 Copy-Item -Path $ExeSource -Destination $DestExe -Force
 Copy-Item -Path $IconSource -Destination $DestIco -Force
+
+$RuntimeSrc = Join-Path $RepoRoot "desktop\package\runtime"
+$RuntimeDest = Join-Path $InstallDir "StudioRuntime"
+if (Test-Path $RuntimeSrc) {
+    if (Test-Path $RuntimeDest) {
+        Remove-Item -Path $RuntimeDest -Recurse -Force
+    }
+    Copy-Item -Path $RuntimeSrc -Destination $RuntimeDest -Recurse -Force
+    $NodeDest = Join-Path $RuntimeDest "node.exe"
+    if (Get-Command node -ErrorAction SilentlyContinue) {
+        node scripts/stage-portable-node.mjs $NodeDest
+    }
+}
 
 # 4. Create Windows Shortcuts (Start Menu & Desktop)
 if (-not $NoShortcuts) {

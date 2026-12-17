@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 /** Measured PCM features; energy-rise onsets are not a beat grid or lyric evidence. */
 export const AUDIO_FEATURE_ENGINE = 'aimvs-pcm-bands/v1';
 export const REACTIVE_OVERLAY_COLOR = '#ffb366';

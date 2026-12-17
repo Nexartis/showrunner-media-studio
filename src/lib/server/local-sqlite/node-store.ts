@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import Database from 'better-sqlite3';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
@@ -421,8 +422,8 @@ export function deriveFixtureHandoffIdentifiers(input: {
 		})
 	).slice(0, 48);
 	return {
-		contentDid: `did:ric:musicvideoshow:bumper:${identityDigest}`,
-		mediaDid: `did:ric-media:musicvideoshow:${identityDigest}`
+		contentDid: `did:webvh:local-did.ocmeregistry.com:content:bumper-${identityDigest}`,
+		mediaDid: `did:webvh:local-did.ocmeregistry.com:media:bumper-${identityDigest}`
 	};
 }
 

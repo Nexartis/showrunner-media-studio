@@ -1,5 +1,10 @@
+// SPDX-License-Identifier: MIT
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { ConnectionStatus, KrakenRoom, UserPresence } from '@nexartis/kraken-sdk/core';
+import type {
+	ConnectionStatus,
+	KrakenRoom,
+	UserPresence
+} from '../../src/lib/collaboration/kraken-client';
 import * as Y from 'yjs';
 
 import {

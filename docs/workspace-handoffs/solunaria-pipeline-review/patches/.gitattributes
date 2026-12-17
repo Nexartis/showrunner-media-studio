@@ -1,2 +1,0 @@
-# Original unified diffs retain their context whitespace.
-*.patch -whitespace

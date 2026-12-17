@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 import { spawnSync } from 'node:child_process';
 import { djMixProvenanceDigest } from '../../src/lib/server/dj-mix-provenance';
 import type { AssetProvenanceRecord, AssetProvenanceRef } from '../../src/lib/dj-mix/provenance';

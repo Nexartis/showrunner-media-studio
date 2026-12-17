@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 import { join } from 'node:path';
 import type {} from './src/deno-desktop.d.ts';
 import { resolveStudioOrigin } from './src/attach.ts';
@@ -28,7 +28,13 @@ export const WINDOW_CONFIG = {
 
 export const DESKTOP_SERVE_PORT = 5180;
 
+export function resolveDesktopServePort(raw = Deno.env.get('MEDIA_STUDIO_PORT')): number {
+	const parsed = raw ? Number.parseInt(raw.trim(), 10) : NaN;
+	return Number.isSafeInteger(parsed) && parsed >= 1 && parsed <= 65535 ? parsed : DESKTOP_SERVE_PORT;
+}
+
 async function main(): Promise<void> {
+	const servePort = resolveDesktopServePort();
 	const explicitWorkspace = Deno.env.get('CUBICLE_WORKSPACE')?.trim() || '';
 	const cwd = Deno.cwd();
 	const hasWritableWorkspace = Boolean(explicitWorkspace) || (cwd !== '/' && cwd !== '');
@@ -42,7 +48,7 @@ async function main(): Promise<void> {
 	// with a clear message instead of an unclassified AddrInUse.
 	const ownership = await acquireDesktopInstanceLock({
 		lockPath,
-		port: DESKTOP_SERVE_PORT,
+		port: servePort,
 		checkout: workspaceRoot
 	});
 	if (ownership.status === 'existing') {
@@ -108,7 +114,7 @@ async function main(): Promise<void> {
 	try {
 		server = Deno.serve(
 			{
-				port: DESKTOP_SERVE_PORT,
+				port: servePort,
 				hostname: '127.0.0.1',
 				signal: controller.signal
 			},
@@ -119,14 +125,27 @@ async function main(): Promise<void> {
 		await releaseDesktopInstanceLock(lockPath);
 		const code = (error as { code?: string } | null)?.code;
 		console.error(
-			`[showrunner-desktop] desktop_port_in_use: cannot bind 127.0.0.1:${DESKTOP_SERVE_PORT}${code ? ` (${code})` : ''}.`
+			`[showrunner-desktop] desktop_port_in_use: cannot bind 127.0.0.1:${servePort}${code ? ` (${code})` : ''}.`
 		);
 		Deno.exit(1);
 	}
 	const activePort = (server.addr as Deno.NetAddr).port;
-	if (activePort !== DESKTOP_SERVE_PORT) {
-		await updateDesktopInstanceLockPort(lockPath, activePort);
-	}
+	const runtimeOrigin = bundled?.origin ?? attach.origin.replace(/\/+$/u, '');
+	const runtimePort = (() => {
+		try {
+			const parsed = new URL(runtimeOrigin);
+			return parsed.port ? Number.parseInt(parsed.port, 10) : undefined;
+		} catch {
+			return undefined;
+		}
+	})();
+	const tokenPath = bundled ? join(bundled.dataDir, 'agent-os-token') : undefined;
+	await updateDesktopInstanceLockPort(lockPath, activePort, Deno.pid, {
+		...(runtimePort ? { runtimePort } : {}),
+		runtimeOrigin,
+		mcpUrl: `${runtimeOrigin}/api/mcp`,
+		...(tokenPath ? { tokenPath } : {})
+	});
 
 	const appUrl = `http://127.0.0.1:${activePort}/`;
 	console.log(`[showrunner-desktop] local gateway ready at ${appUrl}`);
@@ -180,9 +199,31 @@ async function main(): Promise<void> {
 		);
 	}
 
+	if (bundled) {
+		void bundled.exited.then(async (code) => {
+			if (shuttingDown) return;
+			console.error(
+				`[showrunner-desktop] bundled_runtime_exited: StudioRuntime exited unexpectedly (code=${code ?? 'unknown'})`
+			);
+			shuttingDown = true;
+			try {
+				controller.abort();
+			} catch {
+				// Already aborted.
+			}
+			try {
+				await server.shutdown();
+			} catch {
+				// Already stopped.
+			}
+			await releaseDesktopInstanceLock(lockPath);
+		});
+	}
+
 	try {
 		await server.finished;
 	} finally {
+		shuttingDown = true;
 		bundled?.stop();
 		await releaseDesktopInstanceLock(lockPath);
 	}

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import * as env from '$app/env/private';
 import { json, type RequestEvent } from '@sveltejs/kit';
 

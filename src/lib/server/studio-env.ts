@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 /**
  * The ONE deployment / remote-plane resolver for the Studio.
  *
@@ -23,6 +23,11 @@
  * refusal (`env_unsupported`). We never silently default a cloud deployment to
  * prod.
  */
+
+import {
+	CANONICAL_BROADCASTER_HOSTS,
+	CANONICAL_PROD_SHOWRUNNER_ORIGINS
+} from '../showrunner/canonical-hosts';
 
 export const STUDIO_ENV_COOKIE = 'studio_env_v1';
 
@@ -81,16 +86,8 @@ export const PLANE_ORIGINS: Record<SelectableEnv, ReadonlySet<string>> = {
 	prod: new Set([
 		'https://sentinel.ocmeregistry.com',
 		'https://gateway.theric.link',
-		'https://musicvideoshow.ai',
-		// Channel 2 Action Sports Network showrunners
-		'https://surfingvideos.link',
-		'https://redrocksrule.link',
-		'https://popfilms.link',
-		'https://mythosengine.link',
-		// Channel 3 Solunaria 24/7 showrunner
-		'https://spacetimeengine.link',
-		// Channel 6 Desert Shack 24/7 showrunner
-		'https://captainbrak.link'
+		...CANONICAL_PROD_SHOWRUNNER_ORIGINS,
+		...CANONICAL_BROADCASTER_HOSTS.map((host) => `https://upload.${host}`)
 	])
 };
 
@@ -337,15 +334,45 @@ export function resolveRemotePlane(
 		allowed,
 		applyOverrides
 	);
+
+	// Allow custom Showrunner Cubi v2 domains configured via SHOWRUNNER_ALLOWED_ORIGINS
+	// (HTTPS public FQDNs, or loopback in dev) without weakening Sentinel or RIC pinning.
+	const showrunnerAllowed = new Set(allowed);
+	for (const extraOrigin of parseExtraShowrunnerOrigins(runtimeEnv.SHOWRUNNER_ALLOWED_ORIGINS)) {
+		showrunnerAllowed.add(extraOrigin);
+	}
 	const showrunnerBaseUrl = resolveOrigin(
 		runtimeEnv.SHOWRUNNER_BASE_URL,
 		hosts.showrunner,
 		'SHOWRUNNER_BASE_URL',
-		allowed,
+		showrunnerAllowed,
 		applyOverrides
 	);
 
 	return { target, sentinelApiUrl, sentinelJwksUrl, ricGatewayUrl, showrunnerBaseUrl };
+}
+
+export function parseExtraShowrunnerOrigins(raw: unknown): string[] {
+	const value = envString(raw);
+	if (!value) return [];
+	const out: string[] = [];
+	for (const part of value.split(/[\s,]+/u)) {
+		const trimmed = part.trim();
+		if (!trimmed) continue;
+		try {
+			const parsed = new URL(trimmed);
+			const devLoopback =
+				import.meta.env.DEV &&
+				parsed.protocol === 'http:' &&
+				(parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost');
+			if (parsed.protocol !== 'https:' && !devLoopback) continue;
+			if (parsed.username || parsed.password || parsed.search || parsed.hash) continue;
+			out.push(parsed.origin);
+		} catch {
+			// ignore invalid origin entries
+		}
+	}
+	return out;
 }
 
 export function remotePlaneLabel(studioEnv: SelectedEnv, deploymentEnv: StudioEnv): string {

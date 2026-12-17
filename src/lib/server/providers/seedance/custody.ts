@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import { SEEDANCE_MAX_OUTPUT_BYTES } from './contract';
 
 export class CustodyValidationError extends Error {

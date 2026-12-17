@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 
@@ -27,6 +27,7 @@ import {
 	ShowrunnerSelectionError,
 	type ShowrunnerSelection
 } from '$lib/server/showrunner-selection';
+import { buildDesktopAuthHeaders, ensureFreshDesktopSession } from '$lib/server/local-showrunner-session';
 import { fetchLiveShowrunnerCommand, resolveLocalShowrunnerSession } from '$lib/server/showrunner-live';
 import { fetchUnifiedMultiSourceCatalog } from '$lib/server/multi-source-catalog';
 import { createShowrunnerBrandedClient, ShowrunnerBrandedError } from '$lib/server/showrunner-branded';
@@ -51,11 +52,15 @@ async function brandedView(url: URL, options: Parameters<typeof createShowrunner
 	try {
 		const client = createShowrunnerBrandedClient(options);
 		if (url.searchParams.get('view') === 'branded-file') {
-			const upstream = await client.download(url.searchParams.get('mediaDid') ?? '',
-				url.searchParams.get('filename') ?? undefined);
+			const upstream = await client.download({
+				contentDid: url.searchParams.get('contentDid') ?? undefined,
+				mediaDid: url.searchParams.get('mediaDid') ?? undefined,
+				filename: url.searchParams.get('filename') ?? undefined
+			});
 			const headers = new Headers(NO_STORE);
 			headers.set('content-type', upstream.headers.get('content-type') ?? 'application/octet-stream');
-			headers.set('content-disposition', upstream.headers.get('content-disposition') ?? 'attachment');
+			const disposition = upstream.headers.get('content-disposition');
+			headers.set('content-disposition', disposition?.replace(/^inline\b/iu, 'attachment') ?? 'attachment');
 			const length = upstream.headers.get('content-length');
 			if (length && /^\d+$/u.test(length)) headers.set('content-length', length);
 			return new Response(upstream.body, { headers });
@@ -105,7 +110,15 @@ export const GET: RequestHandler = async (event) => {
 		if (branded) {
 			const connection = resolveLocalShowrunnerSession();
 			if (!connection.ok) return failure(connection.code, 401, connection.message);
-			return brandedView(event.url, { baseUrl: connection.baseUrl, headers: { cookie: connection.cookie }, fetchFn: event.fetch });
+			let brandedHeaders: Record<string, string> = { cookie: connection.cookie };
+			if ('storedSession' in connection && connection.storedSession) {
+				const ensured = await ensureFreshDesktopSession({
+					session: connection.storedSession,
+					fetchFn: event.fetch
+				});
+				brandedHeaders = buildDesktopAuthHeaders(ensured.ok ? ensured.session : connection.storedSession);
+			}
+			return brandedView(event.url, { baseUrl: connection.baseUrl, headers: brandedHeaders, fetchFn: event.fetch });
 		}
 		try {
 			const sourceFilter = event.url.searchParams.get('source')?.trim() || null;

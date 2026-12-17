@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 /**
  * DJ Sets mastering — two-pass EBU R128 loudness + true-peak safety, with a
  * measured readback. Video is copied by default (no generational loss).
@@ -37,9 +37,12 @@ function arg(name: string): string | undefined {
 	return inline ? inline.split('=').slice(1).join('=') : undefined;
 }
 
+const FFMPEG_BIN = process.env.MEDIA_STUDIO_FFMPEG_PATH?.trim() || 'ffmpeg';
+const FFPROBE_BIN = process.env.MEDIA_STUDIO_FFPROBE_PATH?.trim() || 'ffprobe';
+
 async function measureLoudness(input: string, target: { I: number; TP: number; LRA: number }) {
 	const { stderr } = await run(
-		'ffmpeg',
+		FFMPEG_BIN,
 		[
 			'-nostdin',
 			'-hide_banner',
@@ -77,13 +80,15 @@ type RenderEvidence = {
 	planDigest: string;
 	fps: number;
 	targetFrames: number;
+	totalFrames?: number;
+	hasVisualXfade?: boolean;
 	pcm?: { path: string; samples: number; sampleRate: number; bytes?: number; mtimeMs?: number };
 	audioMix?: Record<string, number>;
 	artifact?: { bytes: number; mtimeMs: number };
 };
 
 async function readStreams(path: string) {
-	const { stdout } = await run('ffprobe', ['-v', 'error', '-show_streams', '-of', 'json', path]);
+	const { stdout } = await run(FFPROBE_BIN, ['-v', 'error', '-show_streams', '-of', 'json', path]);
 	return (
 		JSON.parse(stdout) as {
 			streams: Array<{
@@ -148,86 +153,126 @@ async function masterOne(
 		}
 	}
 	// Keep headroom for peaks reconstructed by the AAC encoder.
-	const analysisTarget = { ...target, TP: targetName === 'publication' ? -3 : target.TP - 0.6 };
-	const m = await measureLoudness(sound, analysisTarget);
-	const audioFormat = `aresample=${rate},apad,atrim=end_sample=${samples},asetpts=N/SR/TB`;
-	const af =
-		`loudnorm=I=${target.I}:TP=${analysisTarget.TP}:LRA=${target.LRA}` +
-		`:measured_I=${m.input_i}:measured_TP=${m.input_tp}:measured_LRA=${m.input_lra}` +
-		`:measured_thresh=${m.input_thresh}:offset=${m.target_offset}:linear=true,${audioFormat}`;
+	const baseTpHeadroom = targetName === 'publication' ? -3 : target.TP - 0.6;
 	const videoArgs =
 		videoMode === 'reencode'
 			? ['-c:v', 'libx264', '-crf', '18', '-preset', 'slow', '-pix_fmt', 'yuv420p']
 			: ['-c:v', 'copy'];
 	const temporary = join(dirname(output), `.${basename(output)}.partial.mp4`);
+	const audioFormat = `aresample=${rate},apad,atrim=end_sample=${samples},asetpts=N/SR/TB`;
+	const attempts: Array<{ tp: number; useLimiter: boolean }> = [
+		{ tp: baseTpHeadroom, useLimiter: false },
+		{ tp: Math.min(baseTpHeadroom, target.TP - 1.2), useLimiter: true }
+	];
 	try {
-		await run(
-			'ffmpeg',
-			[
-				'-nostdin',
-				'-y',
-				'-i',
-				input,
-				...(sound === input ? [] : ['-i', sound]),
-				'-map',
-				'0:v:0',
-				'-map',
-				sound === input ? '0:a:0' : '1:a:0',
-				'-af',
-				af,
-				...videoArgs,
-				'-bsf:v',
-				'h264_metadata=video_full_range_flag=0:colour_primaries=1:transfer_characteristics=1:matrix_coefficients=1',
-				'-color_range',
-				'tv',
-				'-colorspace',
-				'bt709',
-				'-color_primaries',
-				'bt709',
-				'-color_trc',
-				'bt709',
-				'-c:a',
-				'aac',
-				'-b:a',
-				`${targetName === 'broadcast' ? BROADCAST_MASTER.audioBitrateKbps : 320}k`,
-				'-ar',
-				String(rate),
-				'-ac',
-				'2',
-				'-video_track_timescale',
-				String(evidence.fps),
-				'-movie_timescale',
-				String(rate),
-				'-movflags',
-				'+faststart+write_colr',
-				'-metadata',
-				`title=${title}`,
-				temporary
-			],
-			{ maxBuffer: 128 * 1024 * 1024 }
-		);
-		const [streams, verified] = await Promise.all([
-			readStreams(temporary),
-			measureLoudness(temporary, target)
-		]);
+		let streams: Awaited<ReturnType<typeof readStreams>> = [];
+		let verified: Awaited<ReturnType<typeof measureLoudness>> = {} as Awaited<
+			ReturnType<typeof measureLoudness>
+		>;
+		let analysisTarget: { I: number; TP: number; LRA: number } = { ...target, TP: baseTpHeadroom };
+		let m: Awaited<ReturnType<typeof measureLoudness>> = {} as Awaited<
+			ReturnType<typeof measureLoudness>
+		>;
+		let integrated = NaN;
+		let peak = NaN;
+		for (let i = 0; i < attempts.length; i++) {
+			const { tp, useLimiter } = attempts[i];
+			analysisTarget = { ...target, TP: tp };
+			m = await measureLoudness(sound, analysisTarget);
+			if (![m.input_i, m.input_tp, m.input_lra, m.input_thresh, m.target_offset]
+				.every((value) => Number.isFinite(Number(value)))) {
+				throw new Error(
+					'master_loudness_unmeasurable: The audio has no finite loudness measurement. Silence cannot meet the selected mastering target.'
+				);
+			}
+			const limiter = useLimiter ? `,alimiter=limit=-1.3dB:level=disabled` : '';
+			const af =
+				`loudnorm=I=${target.I}:TP=${analysisTarget.TP}:LRA=${target.LRA}` +
+				`:measured_I=${m.input_i}:measured_TP=${m.input_tp}:measured_LRA=${m.input_lra}` +
+				`:measured_thresh=${m.input_thresh}:offset=${m.target_offset}:linear=true${limiter},${audioFormat}`;
+			await run(
+				FFMPEG_BIN,
+				[
+					'-nostdin',
+					'-y',
+					'-i',
+					input,
+					...(sound === input ? [] : ['-i', sound]),
+					'-map',
+					'0:v:0',
+					'-map',
+					sound === input ? '0:a:0' : '1:a:0',
+					'-af',
+					af,
+					...videoArgs,
+					'-bsf:v',
+					'h264_metadata=video_full_range_flag=0:colour_primaries=1:transfer_characteristics=1:matrix_coefficients=1',
+					'-color_range',
+					'tv',
+					'-colorspace',
+					'bt709',
+					'-color_primaries',
+					'bt709',
+					'-color_trc',
+					'bt709',
+					'-c:a',
+					'aac',
+					'-b:a',
+					`${targetName === 'broadcast' ? BROADCAST_MASTER.audioBitrateKbps : 320}k`,
+					'-ar',
+					String(rate),
+					'-ac',
+					'2',
+					'-video_track_timescale',
+					String(evidence.fps),
+					'-movie_timescale',
+					String(rate),
+					'-movflags',
+					'+faststart+write_colr',
+					'-metadata',
+					`title=${title}`,
+					temporary
+				],
+				{ maxBuffer: 128 * 1024 * 1024 }
+			);
+			[streams, verified] = await Promise.all([
+				readStreams(temporary),
+				measureLoudness(temporary, target)
+			]);
+			integrated = Number(verified.input_i);
+			peak = Number(verified.input_tp);
+			const peakOnlyOvershoot =
+				Number.isFinite(integrated) &&
+				Number.isFinite(peak) &&
+				Math.abs(integrated - target.I) <= 0.5 &&
+				peak > target.TP;
+			if (!peakOnlyOvershoot || i === attempts.length - 1) break;
+		}
 		const picture = streams.find(({ codec_type }) => codec_type === 'video');
 		const audio = streams.find(({ codec_type }) => codec_type === 'audio');
+		const frameTolerance = evidence.hasVisualXfade ? 4 : 0;
+		const expectedFrames =
+			evidence.hasVisualXfade && typeof evidence.totalFrames === 'number' && evidence.totalFrames > 0
+				? evidence.totalFrames
+				: evidence.targetFrames;
+		const pictureFramesOk =
+			Boolean(picture) &&
+			Math.abs(Number(picture!.nb_frames) - expectedFrames) <= frameTolerance &&
+			Math.abs(picture!.duration_ts - expectedFrames) <= frameTolerance;
+		const audioDurationTolerance = evidence.hasVisualXfade ? Math.ceil((4 * rate) / evidence.fps) : 0;
 		if (
 			!picture ||
-			Number(picture.nb_frames) !== evidence.targetFrames ||
-			picture.duration_ts !== evidence.targetFrames ||
+			!pictureFramesOk ||
 			picture.time_base !== `1/${evidence.fps}` ||
 			picture.start_pts !== 0 ||
 			!audio ||
 			audio.sample_rate !== String(rate) ||
 			audio.channels !== 2 ||
-			audio.duration_ts !== samples ||
+			Math.abs(audio.duration_ts - samples) > audioDurationTolerance ||
 			audio.start_pts !== 0 ||
 			audio.time_base !== `1/${rate}`
 		)
 			throw new Error('master_export_clock_mismatch');
-		const integrated = Number(verified.input_i);
-		const peak = Number(verified.input_tp);
 		if (
 			!Number.isFinite(integrated) ||
 			!Number.isFinite(peak) ||

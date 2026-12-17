@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary -->
+<!-- SPDX-License-Identifier: MIT -->
 <!-- Copyright (c) 2026 Nexartis, LLC. All rights reserved. -->
 <script lang="ts">
 	import { onDestroy, onMount, tick } from 'svelte';
@@ -661,7 +661,7 @@
 			if (provider in keyDrafts) {
 				keyDrafts = { ...keyDrafts, [provider]: '' };
 			}
-			feedback = { tone: 'ok', text: data.backend.statusNote };
+			feedback = { tone: data.backend.ready ? 'ok' : 'err', text: data.backend.statusNote };
 		} catch (err) {
 			feedback = {
 				tone: 'err',
@@ -942,10 +942,37 @@
 				{:else}
 					<!-- Tab 2: Built-In Co-Drive Brain -->
 					<div class="section-block">
+						<div class="hero-oauth-card" data-testid="brain-card-nexartis">
+							<div class="hero-copy">
+								<div class="badges">
+									<span class="badge accent">Default · Text chat</span>
+									{#if backend?.provider === 'nexartis'}
+										<span class="badge info">{backend.ready ? 'Configured' : 'Setup required'}</span>
+									{/if}
+								</div>
+								<h3>Nexartis AI Gateway</h3>
+								<p>Chat through your workstation’s managed connection. Studio runs quick actions locally.</p>
+								{#if backend?.provider === 'nexartis'}
+									<p>{backend.statusNote}</p>
+								{/if}
+							</div>
+							<div class="hero-actions">
+								{#if backend?.provider === 'nexartis'}
+									<button type="button" class="btn primary" data-testid="test-nexartis"
+										disabled={busyId !== null || !backend.ready}
+										onclick={() => void testActiveBackend()}>
+										{busyId === 'test-backend' ? 'Testing…' : 'Test connection'}
+									</button>
+								{:else}
+									<button type="button" class="btn primary" data-testid="select-nexartis"
+										disabled={busyId !== null} onclick={() => void saveProvider('nexartis')}>Use Nexartis</button>
+								{/if}
+							</div>
+						</div>
 						<div class="hero-oauth-card">
 							<div class="hero-copy">
 								<div class="badges">
-									<span class="badge accent">Recommended · 1-Click OAuth PKCE</span>
+									<span class="badge accent">1-Click OAuth PKCE</span>
 									{#if backend?.provider === 'openrouter' && backend.ready}
 										<span class="badge ok">Active</span>
 									{/if}

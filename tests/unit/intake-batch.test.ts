@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { createLocalSqliteControlPlaneStore } from '../../src/lib/server/local-sqlite/node.ts';

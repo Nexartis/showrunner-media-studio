@@ -6,5 +6,6 @@
 	"description": "Provider-neutral AI video and audio generation layer (absorbed ClipSmith catalog, router, cast locks, first/last-frame pairs, spend ceiling, idempotency, adapters, and App 2 audio/DSP ports).",
 	"exports": {
 		".": "./src/index.ts"
-	}
+	},
+	"license": "MIT"
 }

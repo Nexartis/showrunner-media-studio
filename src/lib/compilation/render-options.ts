@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 
@@ -64,7 +64,12 @@ export function resolveFinalizeRendererEnvironment(
 	cwd: string
 ): FinalizeRendererEnvironment {
 	const configuredFont = environment.MEDIA_STUDIO_COMPILATION_FONT_FILE;
-	const packagedBoldFont = resolve(cwd, 'static/fonts/inter-700-normal.ttf');
+	const fontDir =
+		environment.MEDIA_STUDIO_FONT_DIR?.trim() ||
+		(environment.MEDIA_STUDIO_RUNTIME_ROOT?.trim()
+			? resolve(environment.MEDIA_STUDIO_RUNTIME_ROOT.trim(), 'static/fonts')
+			: resolve(cwd, 'static/fonts'));
+	const packagedBoldFont = resolve(fontDir, 'inter-700-normal.ttf');
 	// A tampered packaged bold face refuses identically on every transport; a
 	// missing one stays absent so the label ladder falls back to the regular
 	// face exactly as it did before. An explicit override is never re-pinned.
@@ -77,7 +82,7 @@ export function resolveFinalizeRendererEnvironment(
 	return {
 		ffmpegPath: environment.MEDIA_STUDIO_FFMPEG_PATH ?? 'ffmpeg',
 		fontFile,
-		fontFileFallback: resolve(cwd, 'static/fonts/inter-400-normal.ttf')
+		fontFileFallback: resolve(fontDir, 'inter-400-normal.ttf')
 	};
 }
 

@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary -->
+<!-- SPDX-License-Identifier: MIT -->
 <script lang="ts">
 	import { onDestroy, onMount } from 'svelte';
 	import { DeliveryPanel, VideoScrubOverlay, WorkspaceHeader } from '$lib/components/shared';

@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary -->
+<!-- SPDX-License-Identifier: MIT -->
 <script lang="ts">
 	import StudioIcon from '$lib/components/ui/StudioIcon.svelte';
 	import type { SplitSheetCreditItem } from '$lib/showrunner/contracts';

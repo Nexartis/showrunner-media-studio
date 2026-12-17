@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 const ROOM_SEGMENT = /^[a-z0-9](?:[a-z0-9_-]{0,62}[a-z0-9])?$/;
 const ROOM_PREFIX = 'media-studio:project:';
 

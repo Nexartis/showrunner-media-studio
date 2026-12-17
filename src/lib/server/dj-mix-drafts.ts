@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 import { isAbsolute } from 'node:path';
 import { statSync, lstatSync } from 'node:fs';
 import { isDeepStrictEqual } from 'node:util';

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /** Machine-readable ffmpeg `-progress pipe:1` tracker, harvested from the donor sidecar. */
 export interface FinishingProgressSample {
 	percent: number;

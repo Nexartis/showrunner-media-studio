@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary -->
+<!-- SPDX-License-Identifier: MIT -->
 <script lang="ts">
 	import { tick } from 'svelte';
 	import StudioIcon, { type StudioIconName } from '$lib/components/ui/StudioIcon.svelte';

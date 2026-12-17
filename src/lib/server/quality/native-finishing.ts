@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /**
  * Deterministic native-ffmpeg adapter for an approved Media Studio render plan.
  *
@@ -12,6 +13,7 @@ type StagedOverlay = FinishingOverlay & { endSeconds?: number };
 export interface OverlayStageRuntime {
 	logoFiles?: Record<string, string>;
 	fontFiles?: Record<string, string>;
+	textFiles?: Record<string, string>;
 	frameWidth?: number;
 }
 
@@ -34,6 +36,7 @@ export interface NativeFinishingRuntime {
 	mainDimensions: { width: number; height: number };
 	logoFiles?: Readonly<Record<string, string>>;
 	fontFiles?: Readonly<Record<string, string>>;
+	textFiles?: Readonly<Record<string, string>>;
 	hardwareH264Available?: boolean;
 	loudness?: LoudnessMeasurement;
 	captionsAssFile?: string;
@@ -50,9 +53,22 @@ function fmt(value: number): string {
 	return String(Math.round(value * 1e6) / 1e6);
 }
 
+function stripUnsafeControlChars(value: string): string {
+	const normalized = value.replace(/\r\n?/g, '\n');
+	let out = '';
+	for (let i = 0; i < normalized.length; i += 1) {
+		const code = normalized.charCodeAt(i);
+		if (code === 10 || (code >= 32 && code !== 127)) {
+			out += normalized[i];
+		}
+	}
+	return out;
+}
+
 export function escapeDrawtext(value: string): string {
+	const cleaned = stripUnsafeControlChars(value);
 	let escaped = '';
-	for (const character of value) {
+	for (const character of cleaned) {
 		if (character === '\\') escaped += '\\\\\\\\';
 		else if (character === "'") escaped += "\\\\\\'";
 		else if (character === ':') escaped += '\\\\:';
@@ -66,16 +82,21 @@ export function escapeDrawtext(value: string): string {
 	return escaped;
 }
 
-function escapeFilterPath(value: string): string {
+export function escapeFilterPath(value: string): string {
 	if (!value.trim()) throw new Error('finishing_filter_path_required');
-	return value
-		.replaceAll('\\', '\\\\')
-		.replaceAll(':', '\\:')
-		.replaceAll("'", "\\'")
-		.replaceAll(',', '\\,')
-		.replaceAll(';', '\\;')
-		.replaceAll('[', '\\[')
-		.replaceAll(']', '\\]');
+	const sanitized = stripUnsafeControlChars(value).replaceAll('\n', '');
+	let escaped = '';
+	for (const character of sanitized) {
+		if (character === '\\') escaped += '\\\\\\\\';
+		else if (character === "'") escaped += "\\\\\\'";
+		else if (character === ':') escaped += '\\\\:';
+		else if (character === ',') escaped += '\\,';
+		else if (character === ';') escaped += '\\;';
+		else if (character === '[') escaped += '\\[';
+		else if (character === ']') escaped += '\\]';
+		else escaped += character;
+	}
+	return escaped;
 }
 
 function normalizedColor(value: string): string {
@@ -246,9 +267,13 @@ export function compileOverlayStages(
 				runtime.fontFiles?.[fontKey] ??
 				(overlay.italic ? undefined : runtime.fontFiles?.[overlay.fontFamily]);
 			if (!fontFile) throw new Error(`finishing_font_asset_missing:${fontKey}`);
+			const textFile = runtime.textFiles?.[overlay.id];
+			const textArg = textFile
+				? `textfile=${escapeFilterPath(textFile)}`
+				: `text=${escapeDrawtext(overlay.content)}`;
 			filters.push(
 				`[${previous}]drawtext=fontfile=${escapeFilterPath(fontFile)}:expansion=none:` +
-					`text=${escapeDrawtext(overlay.content)}:fontsize=${fmt(overlay.fontSizePixels)}:` +
+					`${textArg}:fontsize=${fmt(overlay.fontSizePixels)}:` +
 					`fontcolor=${normalizedColor(overlay.color)}${textPanel(overlay)}:x=${position(overlay, 'x', 'w', 'tw')}:` +
 					`y=${position(overlay, 'y', 'h', 'th')}${textAlpha(overlay)}${enabled(overlay)}[${output}]`
 			);
@@ -325,6 +350,7 @@ export function compileNativeFinishingCommand(
 		{
 			logoFiles: runtime.logoFiles,
 			fontFiles: runtime.fontFiles,
+			textFiles: runtime.textFiles,
 			frameWidth: plan.frame.width ?? runtime.mainDimensions.width
 		},
 		previous

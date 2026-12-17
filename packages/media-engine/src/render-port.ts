@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 // Shared render-core and broadcast QC contracts uniting App 1 (AIMVS Media Studio)
 // and App 2 (DJ Set & Video Production Studio) behind one deterministic engine seam.
 

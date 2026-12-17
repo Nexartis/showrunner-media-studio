@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Nexartis, LLC. All rights reserved.
 //
 // Automated Disk Space Management & Post-Publish Hygiene.
@@ -24,6 +24,10 @@ import {
 	stat as statAsync
 } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
+import {
+	didEquivalenceKey,
+	extractContentDidFromEncodedFileName
+} from '../did/ocme-did.ts';
 import { writeJsonAtomicSync } from './atomic-file.ts';
 import { logger } from './logger.ts';
 import {
@@ -101,19 +105,7 @@ export function normalizeTitleCreatorKey(title?: string | null, creator?: string
 }
 
 export function extractContentDidFromFileName(filePath: string): string | null {
-	const name = basename(filePath);
-	// Match full encoded DID prefix first (e.g. did_webvh_prod.ocmeregistry.com_content_upload-Qm...)
-	const fullMatch = name.match(
-		/^did_webvh_([a-z0-9.-]+)_content_([A-Za-z0-9_-]+)/u
-	);
-	if (fullMatch) {
-		return `did:webvh:${fullMatch[1]}:content:${fullMatch[2]}`;
-	}
-	const uploadMatch = name.match(/upload-([A-Za-z0-9]+)/u);
-	if (uploadMatch) {
-		return `did:webvh:prod.ocmeregistry.com:content:upload-${uploadMatch[1]}`;
-	}
-	return null;
+	return extractContentDidFromEncodedFileName(basename(filePath));
 }
 
 export function readEvictedIntakeLedger(intakeRoot: string): {
@@ -126,8 +118,15 @@ export function readEvictedIntakeLedger(intakeRoot: string): {
 	}
 	try {
 		const parsed = JSON.parse(readFileSync(target, 'utf8')) as Partial<EvictedIntakeLedger>;
+		const rawDids = Array.isArray(parsed.contentDids) ? parsed.contentDids.filter(Boolean) : [];
+		const contentDids = new Set<string>();
+		for (const raw of rawDids) {
+			contentDids.add(raw);
+			const key = didEquivalenceKey(raw);
+			if (key) contentDids.add(key);
+		}
 		return {
-			contentDids: new Set(Array.isArray(parsed.contentDids) ? parsed.contentDids.filter(Boolean) : []),
+			contentDids,
 			titleCreatorKeys: new Set(
 				Array.isArray(parsed.titleCreatorKeys) ? parsed.titleCreatorKeys.filter(Boolean) : []
 			)
@@ -245,6 +244,25 @@ export function prunePublishedWheelArtifacts(
 	const compDir = join(outDir, compId);
 	const deliveryCompDir = join(outDir, 'delivery-versions', compId);
 	const broadcastMaster = join(compDir, `dj-sets-${compId}-mastered-broadcast.mp4`);
+
+	// Guard against stale publish records on reused comp-XX slots:
+	// if compilation.json has a different planDigest than the published record, do NOT prune!
+	try {
+		const compMetaPath = join(compDir, 'compilation.json');
+		const pubStatePath = join(outDir, 'broadcast-publish-state.json');
+		if (existsSync(compMetaPath) && existsSync(pubStatePath)) {
+			const compMeta = JSON.parse(readFileSync(compMetaPath, 'utf8')) as { planDigest?: string };
+			const pubState = JSON.parse(readFileSync(pubStatePath, 'utf8')) as {
+				records?: Record<string, { planDigest?: string }>;
+			};
+			const publishedDigest = pubState.records?.[compId]?.planDigest;
+			if (compMeta.planDigest && publishedDigest && compMeta.planDigest !== publishedDigest) {
+				return { freedBytes: 0, removedFiles: [] };
+			}
+		}
+	} catch {
+		// Best-effort guard
+	}
 
 	// Fail closed if a published_archive volume is configured and archival has not succeeded yet
 	if (
@@ -463,10 +481,13 @@ function readPublishedCompIds(outDir: string): Set<string> {
 				: parsed;
 		for (const [compId, raw] of Object.entries(records)) {
 			if (!COMP_ID_RE.test(compId) || !raw || typeof raw !== 'object') continue;
-			const rec = raw as { phase?: string; hlsStatus?: string; channelAttachStatus?: string };
+			const rec = raw as { phase?: string; hlsStatus?: string; channelAttachStatus?: string; broadcastDid?: string };
 			if (
 				rec.phase === 'published_to_broadcaster' &&
-				(rec.hlsStatus === 'ready' || rec.channelAttachStatus === 'published')
+				rec.hlsStatus === 'ready' &&
+				rec.channelAttachStatus === 'published' &&
+				typeof rec.broadcastDid === 'string' &&
+				rec.broadcastDid.trim() !== ''
 			) {
 				published.add(compId);
 			}
@@ -487,7 +508,7 @@ function readCloudLibraryIndexDids(outDir: string): Set<string> {
 		};
 		for (const item of parsed.items ?? []) {
 			if (typeof item?.contentDid === 'string' && item.contentDid.startsWith('did:')) {
-				dids.add(item.contentDid);
+				dids.add(didEquivalenceKey(item.contentDid));
 			}
 		}
 	} catch {
@@ -567,7 +588,9 @@ export function runDiskHygieneSweep(opts: DiskHygieneSweepOptions): DiskHygieneS
 		);
 		const cloudDids = new Set<string>([
 			...cloudIndexDids,
-			...cloudVerified.map((e) => e.contentDid).filter((d): d is string => Boolean(d))
+			...cloudVerified
+				.map((e) => didEquivalenceKey(e.contentDid))
+				.filter((d): d is string => Boolean(d))
 		]);
 		const verifiedByPath = new Map<string, CloudVerifiedBrandedEntry>();
 		for (const entry of cloudVerified) {
@@ -610,7 +633,7 @@ export function runDiskHygieneSweep(opts: DiskHygieneSweepOptions): DiskHygieneS
 			.filter((f) => {
 				if (cloudSourcePaths.has(f.path)) return true;
 				const did = extractContentDidFromFileName(f.path);
-				return Boolean(did && cloudDids.has(did));
+				return Boolean(did && cloudDids.has(didEquivalenceKey(did)));
 			})
 			.sort((a, b) => a.mtimeMs - b.mtimeMs);
 		for (const file of rawCandidates) {
@@ -625,9 +648,10 @@ export function runDiskHygieneSweep(opts: DiskHygieneSweepOptions): DiskHygieneS
 				if (!f.path.includes('/_branded_curated_')) continue;
 				const did = extractContentDidFromFileName(f.path);
 				if (!did) continue;
-				const list = brandedByDid.get(did) ?? [];
+				const key = didEquivalenceKey(did);
+				const list = brandedByDid.get(key) ?? [];
 				list.push(f);
-				brandedByDid.set(did, list);
+				brandedByDid.set(key, list);
 			}
 			const superseded: Array<{ path: string; size: number; mtimeMs: number }> = [];
 			for (const list of brandedByDid.values()) {
@@ -649,7 +673,7 @@ export function runDiskHygieneSweep(opts: DiskHygieneSweepOptions): DiskHygieneS
 				.filter((f) => {
 					if (cloudBrandedPaths.has(f.path)) return true;
 					const did = extractContentDidFromFileName(f.path);
-					return Boolean(did && cloudDids.has(did));
+					return Boolean(did && cloudDids.has(didEquivalenceKey(did)));
 				})
 				.sort((a, b) => a.mtimeMs - b.mtimeMs);
 			for (const file of cloudBrandedCandidates) {

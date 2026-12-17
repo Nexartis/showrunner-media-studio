@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /** Protocol-neutral caption preparation harvested from the labeler prototype. */
 export type CaptionModelTier = 'base' | 'small';
 

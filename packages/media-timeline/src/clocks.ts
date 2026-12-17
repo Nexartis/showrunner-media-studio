@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 // Dual-clock timeline domain primitives:
 //   Mode A — Sequential Cue-Clock (AIMVS whole-video broadcast wheels)
 //   Mode B — Master-Audio Beat-Grid (DJ Set & Video Production Studio)

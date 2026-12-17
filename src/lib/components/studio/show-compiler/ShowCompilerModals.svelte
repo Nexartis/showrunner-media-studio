@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary -->
+<!-- SPDX-License-Identifier: MIT -->
 <script lang="ts">
 	import './studio-controls.css';
 	import type {
@@ -560,7 +560,7 @@
 												>
 													Play{job.comps.length > 1 ? ` ${compId}` : ''}
 												</button>
-												{#if digestMatches && (summary?.broadcastMaster?.bound || summary?.reviewRender?.master?.bound)}
+												{#if digestMatches && summary?.broadcastMaster?.bound}
 													<button
 														type="button"
 														class="btn-ghost"

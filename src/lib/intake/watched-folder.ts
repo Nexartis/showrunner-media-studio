@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import type { WatchedFileSample, WatchedFolderDiff } from './contracts.ts';
 
 export const WATCHED_VIDEO_EXTENSIONS = ['.mp4', '.mov', '.m4v', '.webm', '.mkv', '.avi'] as const;

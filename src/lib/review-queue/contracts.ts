@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import type { FixtureReviewEvent } from '../intake/contracts.ts';
 import type { DurableFixtureGenerationJob } from '../server/local-sqlite/contracts.ts';
 

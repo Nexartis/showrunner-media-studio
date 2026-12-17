@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary -->
+<!-- SPDX-License-Identifier: MIT -->
 <script lang="ts" generics="T extends ProductionAudioClip | ProductionVideoClip">
 	import {
 		productionAudioClipSchema,

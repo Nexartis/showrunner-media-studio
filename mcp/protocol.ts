@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import { djMixStillMotionRequestSchema } from '../src/lib/server/dj-mix-still-motion.ts';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import {
@@ -29,6 +30,7 @@ import {
 	type MediaStudioMcpApplication
 } from './media-studio.ts';
 import { compilationDraftSchema, finalReviewSchema } from '../src/lib/compilation/draft.ts';
+import { originOverlaySchema } from '../src/lib/media/compilation.ts';
 import { BRANDING_DECISIONS } from '../src/lib/server/branding-reviews.ts';
 import {
 	publishingDestinationSchema,
@@ -676,6 +678,7 @@ export function createMediaStudioMcpServer(options: {
 										isPremiere: z.boolean().optional()
 									})
 									.optional(),
+								originOverlay: originOverlaySchema.optional(),
 								transitionToNext: renderTransition.optional()
 							})
 						)
@@ -689,6 +692,26 @@ export function createMediaStudioMcpServer(options: {
 					// segment it joins. The HTTP plan schema refuses such a plan, so
 					// the MCP wire must refuse it too.
 					input.segments.forEach((segment, position) => {
+						if (segment.originOverlay) {
+							let prevEnd = -1;
+							segment.originOverlay.intervals.forEach((iv, ivIdx) => {
+								if (iv.endSeconds > segment.durationSeconds) {
+									ctx.addIssue({
+										code: 'custom',
+										path: ['segments', position, 'originOverlay', 'intervals', ivIdx, 'endSeconds'],
+										message: 'Origin overlay interval cannot exceed segment duration'
+									});
+								}
+								if (iv.startSeconds < prevEnd) {
+									ctx.addIssue({
+										code: 'custom',
+										path: ['segments', position, 'originOverlay', 'intervals', ivIdx, 'startSeconds'],
+										message: 'Origin overlay intervals must not overlap'
+									});
+								}
+								prevEnd = iv.endSeconds;
+							});
+						}
 						if (position < input.segments.length - 1) {
 							if (!segment.transitionToNext) {
 								ctx.addIssue({

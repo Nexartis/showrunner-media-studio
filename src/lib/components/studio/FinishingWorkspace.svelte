@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: MIT -->
 <script lang="ts">
 	import { CONTENT_COLOR_WHITE } from '$lib/studio/content-colors';
 	import {

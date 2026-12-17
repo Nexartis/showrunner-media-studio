@@ -1,6 +1,6 @@
 # DJ mix production layers
 
-<!-- SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary -->
+<!-- SPDX-License-Identifier: MIT -->
 
 The DJ mix production model adds independently editable visual layers, narration,
 bilingual lyric pairs, credits and review annotations around one unchanged

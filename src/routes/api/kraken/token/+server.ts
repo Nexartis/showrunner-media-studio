@@ -1,4 +1,5 @@
-import { createKrakenHandlers } from '@nexartis/kraken-sdk/sveltekit/handlers';
+// SPDX-License-Identifier: MIT
+import { createKrakenHandlers } from '$lib/server/kraken-handlers';
 import type { D1Database } from '@cloudflare/workers-types';
 import { json, type RequestHandler } from '@sveltejs/kit';
 

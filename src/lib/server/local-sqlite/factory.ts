@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import type { ControlPlaneStore, ControlPlaneStoreFactory } from './contracts';
 
 export class ControlPlaneAdapterUnavailableError extends Error {

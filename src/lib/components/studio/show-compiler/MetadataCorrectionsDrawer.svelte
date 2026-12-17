@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary -->
+<!-- SPDX-License-Identifier: MIT -->
 <!-- Copyright (c) 2026 Nexartis, LLC. All rights reserved. -->
 <!--
   Streamlined, auto-saving Full Metadata Inspector Card.
@@ -716,7 +716,7 @@
 								class="mono-input"
 								bind:value={contentDid}
 								maxlength="300"
-								placeholder="did:ric:…"
+								placeholder="did:webvh:…"
 								disabled={readOnly}
 								oninput={scheduleAutoSave}
 								onblur={() => void persistNow()}

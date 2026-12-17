@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Nexartis, LLC. All rights reserved.
 //
 // Co-Driving Session Hub.
@@ -9,7 +9,18 @@
 // reactive long-poll signal waits, and durable SQLite receipt/chat history.
 
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import {
+	chmodSync,
+	closeSync,
+	constants,
+	existsSync,
+	fstatSync,
+	mkdirSync,
+	openSync,
+	readFileSync,
+	renameSync,
+	writeFileSync
+} from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import Database from 'better-sqlite3';
 import { resolveDesktopIntakeRoot } from '../local-showrunner-session';
@@ -162,10 +173,33 @@ export function getOrCreateAgentOsToken(): string {
 	const tokenFile = agentOsTokenPath();
 	try {
 		if (existsSync(tokenFile)) {
-			const existing = readFileSync(tokenFile, 'utf8').trim();
-			if (existing.length >= 24) {
-				cachedToken = existing;
-				return existing;
+			let fd: number | undefined;
+			try {
+				const flags = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0);
+				fd = openSync(tokenFile, flags);
+				const st = fstatSync(fd);
+				const uidOk =
+					process.platform === 'win32' ||
+					typeof process.getuid !== 'function' ||
+					st.uid === process.getuid();
+				const modeOk = process.platform === 'win32' || (st.mode & 0o077) === 0;
+				if (st.isFile() && st.size >= 24 && st.size <= 4096 && uidOk && modeOk) {
+					const existing = readFileSync(fd, 'utf8').trim();
+					if (existing.length >= 24) {
+						cachedToken = existing;
+						return existing;
+					}
+				}
+			} catch {
+				// Fall through to mint fresh owner-only token
+			} finally {
+				if (fd !== undefined) {
+					try {
+						closeSync(fd);
+					} catch {
+						// ignore
+					}
+				}
 			}
 		}
 		mkdirSync(dirname(tokenFile), { recursive: true, mode: 0o700 });

@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary -->
+<!-- SPDX-License-Identifier: MIT -->
 <script lang="ts">
 	import { openModal } from '$lib/studio/modal-focus';
 	import type { ShowrunnerContentItem } from '$lib/showrunner/contracts';

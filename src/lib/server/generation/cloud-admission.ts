@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import type { GenerationState } from './state';
 import type { AdmittedGenerationSpec, AdmittedImageGenerationReference } from './types';
 import {

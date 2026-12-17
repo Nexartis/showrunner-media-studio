@@ -1,5 +1,17 @@
+// SPDX-License-Identifier: MIT
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test } from '@playwright/test';
+
+test('Showrunner dev link opens sign-in on Development', async ({ page }) => {
+	const site = 'https://dev.musicvideoshow.ai';
+	const response = await page.goto(`/?station=connect&site=${encodeURIComponent(site)}`);
+	expect(response?.status()).toBe(200);
+	const dialog = page.getByTestId('desktop-showrunner-connect-modal');
+	await expect(dialog).toBeVisible();
+	await expect(dialog.getByRole('radio', { name: 'Development' })).toBeChecked();
+	await expect(dialog.getByLabel('Showrunner URL (optional)')).toHaveValue(site);
+	await expect(dialog.getByRole('button', { name: 'Send Magic Link' })).toBeVisible();
+});
 
 test('local studio shell and health are ready', async ({ page, request }, testInfo) => {
 	test.setTimeout(45_000);

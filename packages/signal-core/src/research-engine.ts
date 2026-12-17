@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Nexartis, LLC. All rights reserved.
 //
 // Embedded SIGNAL Research Monster Engine.
@@ -12,7 +12,10 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import {
 	captureUrlMultiAdapter,
+	discoverViaDirectHandleProbes,
+	discoverViaDuckDuckGo,
 	discoverViaJinaSearch,
+	discoverViaYouTubeSearch,
 	type SignalProviderEnv
 } from './adapters.ts';
 import {
@@ -169,47 +172,6 @@ async function discoverViaExa(
 		}));
 }
 
-async function discoverViaDuckDuckGo(
-	query: string,
-	fetchFn: typeof fetch
-): Promise<DiscoveredHit[]> {
-	const url = `https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}`;
-	const res = await fetchFn(url, {
-		headers: {
-			'user-agent': 'ShowrunnerMediaStudio/1.0 SIGNAL-ResearchMonster',
-			accept: 'text/html'
-		},
-		signal: AbortSignal.timeout(8_000)
-	}).catch(() => null);
-	if (!res?.ok) return [];
-	const html = await res.text();
-	const hits: DiscoveredHit[] = [];
-	const seen = new Set<string>();
-	const linkRe =
-		/<a[^>]+class="[^"]*result__a[^"]*"[^>]+href="([^"]+)"[^>]*>([\s\S]*?)<\/a>[\s\S]{0,600}?(?:class="result__snippet"[^>]*>([\s\S]*?)<\/a>)?/gi;
-	for (const match of html.matchAll(linkRe)) {
-		let targetUrl = match[1];
-		const uddg = targetUrl.match(/[?&]uddg=([^&]+)/i);
-		if (uddg) {
-			try {
-				targetUrl = decodeURIComponent(uddg[1]);
-			} catch {
-				continue;
-			}
-		}
-		if (!/^https?:\/\//i.test(targetUrl) || seen.has(targetUrl)) continue;
-		seen.add(targetUrl);
-		hits.push({
-			url: targetUrl,
-			title: stripHtmlToText(match[2]).slice(0, 160) || targetUrl,
-			snippet: stripHtmlToText(match[3] || '').slice(0, 500),
-			adapter: 'ddg-html'
-		});
-		if (hits.length >= 5) break;
-	}
-	return hits;
-}
-
 function isPrivateOrLoopbackHost(hostname: string): boolean {
 	const h = hostname.trim().toLowerCase().replace(/^\[|\]$/g, '');
 	if (!h || h === 'localhost' || h === '::1' || h.endsWith('.local') || h.endsWith('.internal')) {
@@ -332,6 +294,10 @@ export interface RunResearchOptions {
 	actor?: string;
 	fetchFn?: typeof fetch;
 	skipNetwork?: boolean;
+	/** Optional non-PII handle probe hints (e.g. derived from creator submission handle/email suffix). */
+	handleHints?: string[];
+	/** Optional submission description/transcript keywords to disambiguate common creator names. */
+	contextText?: string;
 	/** Wall-clock budget for the research run (default 90_000ms). */
 	deadlineMs?: number;
 }
@@ -868,7 +834,7 @@ export async function runTopicResearch(
 				});
 			}
 
-			if (discovered.length < 4) {
+			if (discovered.length < 4 && env.jinaApiKey) {
 				let jinaTotal = 0;
 				for (const q of queries.slice(0, 2)) {
 					const jinaHits = await discoverViaJinaSearch(q, env.jinaApiKey, fetchFn).catch(() => []);
@@ -888,7 +854,58 @@ export async function runTopicResearch(
 				}
 			}
 
-			if (discovered.length < 3) {
+			// Zero-key native YouTube channel & video discovery (works out-of-the-box without Exa/Jina keys)
+			if (discovered.length < 4 && Date.now() < deadlineAt) {
+				const contextText = [opts.contextText || '', topic.notes || ''].filter(Boolean).join('\n');
+				const ytHits = await discoverViaYouTubeSearch(
+					topic.subject,
+					topic.featuredWork,
+					contextText,
+					fetchFn
+				).catch(() => []);
+				if (ytHits.length > 0) {
+					discovered.push(...ytHits);
+				}
+				await recordRunEvent(db, {
+					runId,
+					topicId,
+					eventType: 'discover.completed',
+					step: 'discover',
+					adapter: 'youtube_search',
+					payload: { count: ytHits.length }
+				});
+			}
+
+			// Zero-key direct platform handle probing (verifies canonical vanity handle + relevance)
+			if (discovered.length < 3 && Date.now() < deadlineAt) {
+				const contextText = [opts.contextText || '', topic.notes || ''].filter(Boolean).join('\n');
+				const seedHandleValues = [
+					...topic.seedHandles.map((h) => h.replace(/^[A-Za-z]+:\s*@?/u, '')),
+					...(opts.handleHints ?? [])
+				];
+				const probeHits = await discoverViaDirectHandleProbes(
+					topic.subject,
+					topic.featuredWork,
+					seedHandleValues,
+					contextText,
+					fetchFn
+				).catch(() => []);
+				if (probeHits.length > 0) {
+					discovered.push(...probeHits);
+				}
+				if (probeHits.length > 0 || seedHandleValues.length > 0) {
+					await recordRunEvent(db, {
+						runId,
+						topicId,
+						eventType: 'discover.completed',
+						step: 'discover',
+						adapter: 'direct_handle_probe',
+						payload: { count: probeHits.length }
+					});
+				}
+			}
+
+			if (discovered.length < 2 && Date.now() < deadlineAt) {
 				let ddgTotal = 0;
 				for (const q of queries) {
 					const ddgHits = await discoverViaDuckDuckGo(q, fetchFn).catch(() => []);

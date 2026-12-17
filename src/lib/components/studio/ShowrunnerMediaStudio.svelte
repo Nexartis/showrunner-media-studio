@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary -->
+<!-- SPDX-License-Identifier: MIT -->
 <script module lang="ts">
 	/**
 	 * The station registry — the single source of truth for order, labels,
@@ -126,7 +126,7 @@
 
 <script lang="ts">
 	import { onDestroy, onMount, untrack } from 'svelte';
-	import { pushState } from '$app/navigation';
+	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import DjMixWorkspace from './DjMixWorkspace.svelte';
 	import { WorkspaceHeader } from '$lib/components/shared';
@@ -165,6 +165,9 @@
 	import DesktopShowrunnerConnectModal, {
 		type DesktopShowrunnerConnection
 	} from './auth/DesktopShowrunnerConnectModal.svelte';
+	import ShowrunnerPairingModal, {
+		type PendingShowrunnerPairing
+	} from './auth/ShowrunnerPairingModal.svelte';
 	import type { DownloadQueueSummary } from '$lib/server/showrunner-downloads';
 	import {
 		envBadgeLabel,
@@ -220,6 +223,7 @@
 	let pickerOpen = $state(false);
 	let desktopConnectOpen = $state(false);
 	let pendingConnectSiteUrl = $state<string | null>(null);
+	let pendingPairing = $state<PendingShowrunnerPairing | null>(null);
 	let desktopConnection = $state<DesktopShowrunnerConnection | null>(null);
 	let downloadSummary = $state<DownloadQueueSummary | null>(null);
 	let pickerAutoOpened = false;
@@ -1107,7 +1111,7 @@
 	/** Remove station/deep-link params that no longer describe a real door. */
 	function cleanStationUrl(): string {
 		const url = new URL(window.location.href);
-		for (const key of ['station', 'url', 'protocol', 'uri', 'connect', 'site']) {
+		for (const key of ['station', 'url', 'protocol', 'uri', 'connect', 'site', 'pair']) {
 			url.searchParams.delete(key);
 		}
 		return resolve(`/${url.search}` as '/');
@@ -1149,6 +1153,25 @@
 		const finalReviewParam = params.get('finalReview') === '1';
 		const compIdParam = params.get('compId')?.trim() || null;
 		if (compIdParam) activeShowCompId = compIdParam;
+
+		// Handle 1-click AEAD browser pairing handoff (`?pair=1#site=...&code=...&k=...`).
+		if (params.get('pair') === '1') {
+			const hashParams = new URLSearchParams(
+				window.location.hash.startsWith('#') ? window.location.hash.slice(1) : ''
+			);
+			const siteUrl = hashParams.get('site')?.trim() ?? '';
+			const pairCode = hashParams.get('code')?.trim() ?? '';
+			const ephemeralKey = hashParams.get('k')?.trim() ?? '';
+			// Immediately scrub `#fragment` and `?pair=1` from browser history so `#k` never lingers.
+			window.history.replaceState(null, '', cleanStationUrl());
+			if (!remote && siteUrl && pairCode && ephemeralKey) {
+				pendingPairing = { siteUrl, pairCode, ephemeralKey };
+			}
+			currentStation = 'inbox';
+			stationNotice = '';
+			if (typeof window !== 'undefined') admittedUrl = '';
+			return;
+		}
 
 		// Handle `showrunner://connect?site=https://...` deep link from Showrunner v2.
 		if (rawStation === 'connect' || params.get('connect') === '1') {
@@ -1246,6 +1269,7 @@
 				switcherOpen ||
 				pickerOpen ||
 				desktopConnectOpen ||
+				Boolean(pendingPairing) ||
 				document.querySelector(
 					'dialog[open], [role="dialog"], [aria-modal="true"], [data-testid="codrive-backend-panel"], .runtime-popover, [data-oaei-drawer-open="true"]'
 				)
@@ -1255,6 +1279,11 @@
 			event.preventDefault();
 			codriveOpen = false;
 			document.querySelector<HTMLElement>('[data-testid="dock-codrive-button"]')?.focus();
+			return;
+		}
+		if ((event.metaKey || event.ctrlKey) && event.shiftKey && event.code === 'KeyL' && !remote) {
+			event.preventDefault();
+			desktopConnectOpen = true;
 			return;
 		}
 		if (isEditable) {
@@ -1285,9 +1314,13 @@
 
 	let healthAbort: AbortController | undefined;
 	let headerDownloadPoll: ReturnType<typeof setInterval> | null = null;
+	let lastConnectionProbeAt = 0;
 
-	async function probeDesktopConnection(): Promise<void> {
+	async function probeDesktopConnection(force = false): Promise<void> {
 		if (remote) return;
+		const now = Date.now();
+		if (!force && now - lastConnectionProbeAt < 15_000) return;
+		lastConnectionProbeAt = now;
 		try {
 			const res = await fetch('/api/local/showrunner/connection', {
 				headers: { accept: 'application/json' }
@@ -1337,8 +1370,16 @@
 		healthAbort = new AbortController();
 		void probeHealth(healthAbort.signal);
 		void resolveSelectionName();
-		void probeDesktopConnection();
+		void probeDesktopConnection(true);
 		void probeDesktopDownloads();
+		const handleConnectionFocus = () => {
+			if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+			void probeDesktopConnection(false);
+		};
+		if (!remote && typeof window !== 'undefined') {
+			window.addEventListener('focus', handleConnectionFocus);
+			document.addEventListener('visibilitychange', handleConnectionFocus);
+		}
 		if (!remote) {
 			telemetryController = createOperatorTelemetryController({
 				initialStation: currentStation
@@ -1354,6 +1395,12 @@
 				}
 			}, 2500);
 		}
+		return () => {
+			if (!remote && typeof window !== 'undefined') {
+				window.removeEventListener('focus', handleConnectionFocus);
+				document.removeEventListener('visibilitychange', handleConnectionFocus);
+			}
+		};
 	});
 
 	onDestroy(() => {
@@ -1370,6 +1417,12 @@
 		agentOsStream = null;
 		if (headerDownloadPoll) clearInterval(headerDownloadPoll);
 		healthAbort?.abort();
+	});
+
+	$effect(() => {
+		if (desktopConnectOpen && !remote) {
+			void probeDesktopConnection(true);
+		}
 	});
 
 	function activeProjectId(): string | undefined {
@@ -1443,7 +1496,7 @@
 		if (options.projectId) url.searchParams.set('projectId', options.projectId);
 		if (options.finalReview) url.searchParams.set('finalReview', '1');
 		else url.searchParams.delete('finalReview');
-		pushState(resolve(`/${url.search}` as '/'), { station });
+		void goto(resolve(`/${url.search}` as '/'), { state: { station }, shallow: true });
 		admittedUrl = url.search;
 		return true;
 	}
@@ -1598,7 +1651,7 @@
 						hideTabs={true}
 						{desktopConnection}
 						onOpenConnect={() => (desktopConnectOpen = true)}
-						onRefreshConnection={() => void probeDesktopConnection()}
+						onRefreshConnection={() => void probeDesktopConnection(true)}
 						onDownloadSummaryChange={(next) => (downloadSummary = next)}
 					/>
 				{/if}
@@ -1614,7 +1667,9 @@
 			<ShowCompilerWorkspace
 				initialSubView={compilerSubView}
 				showrunnerBaseUrl={desktopConnection?.showrunnerBaseUrl ?? null}
+				desktopNeedsReconnect={Boolean(desktopConnection?.needsReconnect)}
 				onOpenConnect={remote ? undefined : () => (desktopConnectOpen = true)}
+				onRefreshConnection={remote ? undefined : () => void probeDesktopConnection(true)}
 				onActiveCompChange={(compId) => (activeShowCompId = compId)}
 				onDraftStateChange={(state) => (compilationDraftState = { dirty: state.dirty, busy: false })}
 				onNavigateStation={(st, options) => setStation(st as ShowrunnerStation, options)}
@@ -1742,7 +1797,21 @@
 			onConnected={(next) => {
 				desktopConnection = next;
 				pendingConnectSiteUrl = null;
-				if (next.connected) {
+				if (next.connected && !next.needsReconnect) {
+					setStation('inbox', { tab: 'downloads' });
+				}
+			}}
+		/>
+		<ShowrunnerPairingModal
+			pending={pendingPairing}
+			onClose={() => {
+				pendingPairing = null;
+			}}
+			onPaired={(next, siteOrigin) => {
+				desktopConnection = next;
+				pendingPairing = null;
+				stationNotice = `Paired with ${siteOrigin}.`;
+				if (next.connected && !next.needsReconnect) {
 					setStation('inbox', { tab: 'downloads' });
 				}
 			}}

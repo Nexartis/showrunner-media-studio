@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 // Configurable local/external Media Root registry with symlink-escape refusal.
 
 import { existsSync, realpathSync } from 'node:fs';

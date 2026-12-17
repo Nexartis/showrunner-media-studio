@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 import { mkdirSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import Database from 'better-sqlite3';
@@ -10,6 +10,119 @@ export type BrandingResearchStatus = (typeof BRANDING_RESEARCH_STATUSES)[number]
 
 export const BRANDING_DECISIONS = ['pending', 'approved', 'needs_correction', 'held'] as const;
 export type BrandingDecision = (typeof BRANDING_DECISIONS)[number];
+
+export const BRANDING_CONTENT_TAGS = [
+	'bumper',
+	'short_film',
+	'episodic_short',
+	'drug_use',
+	'explicit_language',
+	'suggestive_nudity',
+	'sexually_explicit',
+	'violence'
+] as const;
+export type BrandingContentTag = (typeof BRANDING_CONTENT_TAGS)[number];
+
+export const BRANDING_CONTENT_TAG_LABELS: Record<BrandingContentTag, string> = {
+	bumper: 'Bumper',
+	short_film: 'Short Film',
+	episodic_short: 'Episodic Short',
+	drug_use: 'Drug Use',
+	explicit_language: 'Explicit Language',
+	suggestive_nudity: 'Suggestive / Partial Nudity',
+	sexually_explicit: 'Sexually Explicit',
+	violence: 'Violence'
+};
+
+export const BRANDING_ADVISORY_TAGS: readonly BrandingContentTag[] = [
+	'drug_use',
+	'explicit_language',
+	'suggestive_nudity',
+	'sexually_explicit',
+	'violence'
+];
+
+export function expandBrandingContentTagAliases(tags: readonly string[]): string[] {
+	const out: string[] = [];
+	for (const t of tags) {
+		out.push(t);
+		if (t === 'bumper') out.push('station bumper');
+		else if (t === 'short_film') out.push('short film');
+		else if (t === 'episodic_short') out.push('episodic short', 'episodic');
+		else if (t === 'drug_use') out.push('drug use', 'advisory:drug_use');
+		else if (t === 'explicit_language') out.push('explicit language', 'bad language', 'advisory:explicit_language');
+		else if (t === 'suggestive_nudity') out.push('partial nudity', 'nudity', 'advisory:suggestive_nudity');
+		else if (t === 'sexually_explicit') out.push('sexually explicit', 'advisory:sexually_explicit');
+		else if (t === 'violence') out.push('violent content', 'graphic violence', 'advisory:violence');
+	}
+	return [...new Set(out)];
+}
+
+export const BRANDING_CONTEXT_FLAGS = [
+	'explicit_title_review',
+	'duration_over_10m',
+	'duration_under_30s',
+	'missing_audio_stream',
+	'below_720p',
+	'vertical_aspect',
+	'probe_error'
+] as const;
+export type BrandingContextFlag = (typeof BRANDING_CONTEXT_FLAGS)[number];
+
+const CONTENT_TAG_SET = new Set<string>(BRANDING_CONTENT_TAGS);
+const CONTEXT_FLAG_SET = new Set<string>(BRANDING_CONTEXT_FLAGS);
+
+export function normalizeBrandingContextFlags(
+	raw: readonly unknown[] | undefined | null
+): BrandingContextFlag[] {
+	if (!Array.isArray(raw)) return [];
+	const out: BrandingContextFlag[] = [];
+	for (const entry of raw) {
+		const value = String(entry ?? '')
+			.trim()
+			.toLowerCase();
+		if (CONTEXT_FLAG_SET.has(value) && !out.includes(value as BrandingContextFlag)) {
+			out.push(value as BrandingContextFlag);
+		}
+	}
+	return out;
+}
+
+export function parseBrandingContextFlags(rawJson: unknown): BrandingContextFlag[] {
+	if (typeof rawJson !== 'string' || !rawJson.trim()) return [];
+	try {
+		const parsed = JSON.parse(rawJson);
+		return Array.isArray(parsed) ? normalizeBrandingContextFlags(parsed) : [];
+	} catch {
+		return [];
+	}
+}
+
+export function normalizeBrandingContentTags(
+	raw: readonly unknown[] | undefined | null
+): BrandingContentTag[] {
+	if (!Array.isArray(raw)) return [];
+	const out: BrandingContentTag[] = [];
+	for (const entry of raw) {
+		const value = String(entry ?? '')
+			.trim()
+			.toLowerCase();
+		if (CONTENT_TAG_SET.has(value) && !out.includes(value as BrandingContentTag)) {
+			out.push(value as BrandingContentTag);
+		}
+	}
+	return out;
+}
+
+export function parseBrandingContentTags(rawJson: unknown): BrandingContentTag[] {
+	if (typeof rawJson !== 'string' || !rawJson.trim()) return [];
+	try {
+		const parsed = JSON.parse(rawJson);
+		return Array.isArray(parsed) ? normalizeBrandingContentTags(parsed) : [];
+	} catch {
+		return [];
+	}
+}
 
 export interface BrandingReviewRecord {
 	sourceSha256: string;
@@ -25,6 +138,8 @@ export interface BrandingReviewRecord {
 	researchStatus: BrandingResearchStatus;
 	research: Record<string, unknown>;
 	isPremiere: boolean;
+	contentTags: BrandingContentTag[];
+	dismissedFlags: BrandingContextFlag[];
 	updatedAt: string;
 }
 
@@ -42,6 +157,8 @@ export interface BrandingReviewInput {
 	researchStatus?: BrandingResearchStatus;
 	research?: unknown;
 	isPremiere?: boolean;
+	contentTags?: readonly string[];
+	dismissedFlags?: readonly string[];
 }
 
 const SINGLE_BRANDING_HANDLE = '@[A-Za-z0-9_.-]{1,40}';
@@ -89,6 +206,8 @@ CREATE TABLE IF NOT EXISTS branding_reviews (
   research_status TEXT NOT NULL DEFAULT 'pending',
   research_json TEXT NOT NULL DEFAULT '{}',
   is_premiere INTEGER NOT NULL DEFAULT 0,
+  content_tags_json TEXT NOT NULL DEFAULT '[]',
+  dismissed_flags_json TEXT NOT NULL DEFAULT '[]',
   updated_at TEXT NOT NULL
 ) STRICT;
 `;
@@ -115,6 +234,26 @@ function assertRecord(input: BrandingReviewInput): void {
 	if (input.handle && !isValidBrandingHandle(input.handle)) {
 		throw new BrandingReviewError('branding_handle_invalid', BRANDING_HANDLE_ERROR_MESSAGE);
 	}
+	if (input.contentTags !== undefined) {
+		if (!Array.isArray(input.contentTags)) {
+			throw new BrandingReviewError('branding_content_tag_invalid', 'contentTags must be an array');
+		}
+		for (const tag of input.contentTags) {
+			if (!CONTENT_TAG_SET.has(String(tag ?? '').trim().toLowerCase())) {
+				throw new BrandingReviewError('branding_content_tag_invalid', `Unknown content tag: ${String(tag)}`);
+			}
+		}
+	}
+	if (input.dismissedFlags !== undefined) {
+		if (!Array.isArray(input.dismissedFlags)) {
+			throw new BrandingReviewError('branding_dismissed_flag_invalid', 'dismissedFlags must be an array');
+		}
+		for (const flag of input.dismissedFlags) {
+			if (!CONTEXT_FLAG_SET.has(String(flag ?? '').trim().toLowerCase())) {
+				throw new BrandingReviewError('branding_dismissed_flag_invalid', `Unknown context flag: ${String(flag)}`);
+			}
+		}
+	}
 	if (
 		input.decision === 'approved' &&
 		!['verified', 'needs_review'].includes(input.researchStatus ?? 'pending')
@@ -139,10 +278,12 @@ export function nextUpdatedAt(previous: string | undefined): string {
 	).toISOString();
 }
 
-export function openBrandingReviewStore(
-	path = process.env.MEDIA_STUDIO_BRANDING_DB_PATH ??
-		resolve(process.cwd(), '.media-studio/branding-reviews.db')
-) {
+export function resolveBrandingDatabasePath(): string {
+	return process.env.MEDIA_STUDIO_BRANDING_DB_PATH ??
+		resolve(process.cwd(), '.media-studio/branding-reviews.db');
+}
+
+export function openBrandingReviewStore(path = resolveBrandingDatabasePath()) {
 	mkdirSync(dirname(path), { recursive: true });
 	const db = new Database(path);
 	db.pragma('journal_mode = WAL');
@@ -152,14 +293,20 @@ export function openBrandingReviewStore(
 	if (!cols.some((c) => c.name === 'is_premiere')) {
 		db.exec('ALTER TABLE branding_reviews ADD COLUMN is_premiere INTEGER NOT NULL DEFAULT 0');
 	}
+	if (!cols.some((c) => c.name === 'content_tags_json')) {
+		db.exec("ALTER TABLE branding_reviews ADD COLUMN content_tags_json TEXT NOT NULL DEFAULT '[]'");
+	}
+	if (!cols.some((c) => c.name === 'dismissed_flags_json')) {
+		db.exec("ALTER TABLE branding_reviews ADD COLUMN dismissed_flags_json TEXT NOT NULL DEFAULT '[]'");
+	}
 
 	const upsertStatement = db.prepare(`
 		INSERT INTO branding_reviews (
 			source_sha256, source_path, title, artist, handle, platform, template,
-			decision, note, reviewer_name, research_status, research_json, is_premiere, updated_at
+			decision, note, reviewer_name, research_status, research_json, is_premiere, content_tags_json, dismissed_flags_json, updated_at
 		) VALUES (
 			@source_sha256, @source_path, @title, @artist, @handle, @platform, @template,
-			@decision, @note, @reviewer_name, @research_status, @research_json, @is_premiere, @updated_at
+			@decision, @note, @reviewer_name, @research_status, @research_json, @is_premiere, @content_tags_json, @dismissed_flags_json, @updated_at
 		)
 		ON CONFLICT(source_sha256) DO UPDATE SET
 			source_path = excluded.source_path,
@@ -174,6 +321,8 @@ export function openBrandingReviewStore(
 			research_status = excluded.research_status,
 			research_json = excluded.research_json,
 			is_premiere = excluded.is_premiere,
+			content_tags_json = excluded.content_tags_json,
+			dismissed_flags_json = excluded.dismissed_flags_json,
 			updated_at = excluded.updated_at
 	`);
 
@@ -200,6 +349,8 @@ export function openBrandingReviewStore(
 			researchStatus: String(row.research_status ?? 'pending') as BrandingResearchStatus,
 			research,
 			isPremiere: Boolean(Number(row.is_premiere ?? 0)),
+			contentTags: parseBrandingContentTags(row.content_tags_json),
+			dismissedFlags: parseBrandingContextFlags(row.dismissed_flags_json),
 			updatedAt: String(row.updated_at)
 		};
 	}
@@ -236,6 +387,8 @@ export function openBrandingReviewStore(
 				research_status: input.researchStatus ?? 'pending',
 				research_json: JSON.stringify(input.research ?? {}),
 				is_premiere: input.isPremiere ? 1 : 0,
+				content_tags_json: JSON.stringify(normalizeBrandingContentTags(input.contentTags)),
+				dismissed_flags_json: JSON.stringify(normalizeBrandingContextFlags(input.dismissedFlags)),
 				updated_at: now
 			});
 			const saved = getRecord(input.sourceSha256);

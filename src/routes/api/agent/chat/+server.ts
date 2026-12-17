@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
-import { coinReceiptId } from '@nexartis/receipts';
+// SPDX-License-Identifier: MIT
+import { coinReceiptId } from '$lib/platform/contracts/receipts';
 import { z } from 'zod';
 import type { RequestHandler } from './$types';
 import { refusalBody } from '$lib/server/api-response';

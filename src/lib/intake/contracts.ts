@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import type { FinishingProfile } from '../finishing/contracts.ts';
 
 export type IntakeSourceSystem = 'showrunner' | 'upload' | 'watched-folder';

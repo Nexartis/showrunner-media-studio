@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary -->
+<!-- SPDX-License-Identifier: MIT -->
 <script lang="ts">
 	import { onDestroy, onMount, tick, untrack } from 'svelte';
 	import { SvelteMap, SvelteSet } from 'svelte/reactivity';
@@ -96,7 +96,9 @@
 	interface Props {
 		initialSubView?: SubView;
 		showrunnerBaseUrl?: string | null;
+		desktopNeedsReconnect?: boolean;
 		onOpenConnect?: () => void;
+		onRefreshConnection?: () => void;
 		onActiveCompChange?: (compId: string | null) => void;
 		onDraftStateChange?: (state: { dirty: boolean; summary?: string }) => void;
 		onNavigateStation?: (station: string, options?: { finalReview?: boolean; projectId?: string; tab?: string }) => void;
@@ -107,7 +109,9 @@
 	let {
 		initialSubView = 'order',
 		showrunnerBaseUrl = null,
+		desktopNeedsReconnect = false,
 		onOpenConnect,
+		onRefreshConnection,
 		onActiveCompChange,
 		onDraftStateChange,
 		onNavigateStation,
@@ -159,6 +163,46 @@
 	// Progressive-disclosure menus, boundary overrides, and resizable splitters
 	let subnavMenuOpen = $state(false);
 	let openCueMenuKey = $state<string | null>(null);
+	let openTagMenuKey = $state<string | null>(null);
+	let savingQuickTagId = $state<string | null>(null);
+	const QUICK_TAG_OPTIONS: ReadonlyArray<{ id: string; label: string }> = [
+		{ id: 'short_film', label: 'Short Film' },
+		{ id: 'episodic_short', label: 'Episodic Short' },
+		{ id: 'bumper', label: 'Bumper' },
+		{ id: 'drug_use', label: 'Drug Use' },
+		{ id: 'explicit_language', label: 'Explicit Language' },
+		{ id: 'suggestive_nudity', label: 'Partial Nudity' },
+		{ id: 'sexually_explicit', label: 'Sexually Explicit' },
+		{ id: 'violence', label: 'Violence' }
+	];
+
+	async function toggleQuickTag(itemId: string, tagId: string) {
+		if (reviewOnly || savingQuickTagId) return;
+		const existing = catalogItems.find((entry) => entry.id === itemId);
+		const currentTags = Array.isArray(existing?.tags) ? existing.tags.map((t) => String(t)) : [];
+		const hasTag = currentTags.some((t) => t.toLowerCase() === tagId);
+		const nextTags = hasTag
+			? currentTags.filter((t) => t.toLowerCase() !== tagId)
+			: [...currentTags, tagId];
+		savingQuickTagId = `${itemId}:${tagId}`;
+		try {
+			const res = await fetch('/api/local/show-compiler/quick-tag', {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({ itemId, tags: nextTags })
+			});
+			const data = (await res.json()) as { ok?: boolean; tags?: string[] };
+			if (res.ok && data?.ok && Array.isArray(data.tags)) {
+				catalogItems = catalogItems.map((entry) =>
+					entry.id === itemId ? { ...entry, tags: data.tags } : entry
+				);
+			}
+		} catch {
+			// Best-effort quick tag
+		} finally {
+			savingQuickTagId = null;
+		}
+	}
 	let revealedBoundaries = new SvelteSet<number>();
 	let resizingCatalog = $state(false);
 	let resizingMonitor = $state(false);
@@ -2184,18 +2228,43 @@
 		if (closeAfter) expandedCueKey = null;
 	}
 
-	async function loadBroadcastState(poll = false) {
+	let lastChannelsBaseUrl: string | null = null;
+	let lastNeedsReconnect = false;
+
+	$effect(() => {
+		const nextBase = showrunnerBaseUrl?.replace(/\/+$/u, '').toLowerCase() ?? null;
+		const reconnected = lastNeedsReconnect && !desktopNeedsReconnect;
+		if (nextBase !== lastChannelsBaseUrl || reconnected) {
+			lastChannelsBaseUrl = nextBase;
+			broadcastChannels = [];
+			defaultChannelId = null;
+			if (nextBase && !desktopNeedsReconnect) {
+				void loadBroadcastState(false, true);
+			}
+		}
+		lastNeedsReconnect = desktopNeedsReconnect;
+	});
+
+	async function loadBroadcastState(poll = false, forceChannels = false) {
 		try {
+			const shouldFetchChannels =
+				!desktopNeedsReconnect && (forceChannels || broadcastChannels.length === 0);
 			const [statusRes, chRes] = await Promise.all([
 				showCompilerApi.fetchBroadcastStatus({ poll }),
-				broadcastChannels.length === 0 ? showCompilerApi.fetchBroadcastChannels() : Promise.resolve(null)
+				shouldFetchChannels ? showCompilerApi.fetchBroadcastChannels() : Promise.resolve(null)
 			]);
 			if (statusRes.ok && statusRes.data.records) {
 				broadcastRecords = statusRes.data.records;
 			}
-			if (chRes && chRes.ok) {
-				broadcastChannels = chRes.data.channels ?? [];
-				defaultChannelId = chRes.data.defaultChannelId ?? null;
+			if (chRes) {
+				if (chRes.ok) {
+					broadcastChannels = chRes.data.channels ?? [];
+					defaultChannelId = chRes.data.defaultChannelId ?? null;
+				} else if (chRes.status === 401 || chRes.data?.needsReconnect) {
+					broadcastChannels = [];
+					defaultChannelId = null;
+					onRefreshConnection?.();
+				}
 			}
 		} catch {
 			// non-fatal offline check
@@ -2337,10 +2406,16 @@
 		try {
 			const res = await showCompilerApi.attachBroadcastChannel({ compId, channelId, channelName });
 			if (!res.ok || !res.data.record) {
+				if (res.status === 401 || res.data?.needsReconnect) {
+					onRefreshConnection?.();
+				}
 				setStatus(res.data.message ?? res.data.error ?? 'Could not attach channel.', 'error');
 				return;
 			}
 			broadcastRecords = { ...broadcastRecords, [compId]: res.data.record };
+			if (res.data.record.channelAttachStatus === 'deferred_pending_hls') {
+				startBroadcastPoll(compId);
+			}
 			setStatus(res.data.record.message, 'ok');
 		} finally {
 			busy = false;
@@ -2688,12 +2763,14 @@
 				comps = hydrated;
 				savedComps = new Map(hydrated.map((c) => [c.id, cloneComp(c)]));
 				externalRevisionNotice = null;
-				const [planRes, corrRes] = await Promise.all([
+				const [planRes, corrRes, catRes] = await Promise.all([
 					showCompilerApi.fetchPlan(),
-					showCompilerApi.fetchCorrections()
+					showCompilerApi.fetchCorrections(),
+					showCompilerApi.fetchCatalog()
 				]);
 				if (planRes.ok) planStatus = planRes.data;
 				if (corrRes.ok) corrections = corrRes.data;
+				if (catRes.ok) catalogItems = catRes.data.items ?? [];
 				setStatus(`Synced external update (r${serverRev}).`, 'info');
 			} else {
 				externalRevisionNotice = serverRev;
@@ -2767,10 +2844,11 @@
 		if (targetEl?.closest('.dock-stage, .dock-peek-shell, dialog')) return;
 		if (modal !== null) return;
 		if (e.key === 'Escape' && !e.metaKey && !e.ctrlKey && !e.altKey) {
-			if (subnavMenuOpen || openCueMenuKey !== null) {
+			if (subnavMenuOpen || openCueMenuKey !== null || openTagMenuKey !== null) {
 				e.preventDefault();
 				subnavMenuOpen = false;
 				openCueMenuKey = null;
+				openTagMenuKey = null;
 				return;
 			}
 			if (conceptDrawerOpen) {
@@ -4742,6 +4820,42 @@
 											>
 												Replace
 											</button>
+											<div class="overflow-menu-wrap" data-compiler-menu={`tag-${cueKey}`}>
+												<button
+													type="button"
+													class="btn-icon-ghost"
+													disabled={reviewOnly}
+													aria-expanded={openTagMenuKey === cueKey}
+													aria-haspopup="menu"
+													onclick={() => {
+														openTagMenuKey = openTagMenuKey === cueKey ? null : cueKey;
+														openCueMenuKey = null;
+														subnavMenuOpen = false;
+													}}
+													title="Quick-tag this video (Short Film, Episodic Short, Bumper, Advisory)"
+												>
+													Tag{#if (item?.tags ?? []).some((t) => QUICK_TAG_OPTIONS.some((q) => q.id === String(t).toLowerCase()))} •{/if}
+												</button>
+												{#if openTagMenuKey === cueKey}
+													<div class="dropdown-menu" role="menu">
+														{#each QUICK_TAG_OPTIONS as tagOpt (tagOpt.id)}
+															{@const activeTag = (item?.tags ?? []).some(
+																(t) => String(t).toLowerCase() === tagOpt.id
+															)}
+															<button
+																type="button"
+																class="dropdown-item"
+																role="menuitemcheckbox"
+																aria-checked={activeTag}
+																disabled={savingQuickTagId === `${cue.id}:${tagOpt.id}`}
+																onclick={() => void toggleQuickTag(cue.id, tagOpt.id)}
+															>
+																{activeTag ? '✓ ' : '+ '}{tagOpt.label}
+															</button>
+														{/each}
+													</div>
+												{/if}
+											</div>
 											<div class="overflow-menu-wrap" data-compiler-menu={`cue-${cueKey}`}>
 												<button
 													type="button"
@@ -4879,7 +4993,7 @@
 													type="text"
 													disabled={reviewOnly}
 													bind:value={inlineMetaDraft.contentDid}
-													placeholder="did:ric:…"
+													placeholder="did:webvh:…"
 													onchange={() => void saveInlineMeta(rawItem)}
 													onblur={() => void saveInlineMeta(rawItem)}
 												/>

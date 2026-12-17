@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 /**
  * Client-safe types for the environment badge, sign-in panel and Showrunner
  * picker. Nothing here imports `$lib/server`: the browser receives these shapes

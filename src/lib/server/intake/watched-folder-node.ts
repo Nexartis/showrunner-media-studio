@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import { readdir, stat } from 'node:fs/promises';
 import { isAbsolute, join, resolve } from 'node:path';
 
