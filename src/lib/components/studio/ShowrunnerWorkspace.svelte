@@ -129,6 +129,15 @@
 	let autopilotBusy = $state(false);
 	let configuredSources = $state<ConfiguredContentSource[]>([]);
 	let sourcesSummary = $state<SourceFetchSummary[]>([]);
+	let recentOnly = $state(false);
+	let refreshGeneration = 0;
+	let lastCatalogRead = $state('');
+	const incompleteCatalog = $derived(
+		commandSource !== 'live' ||
+			recentOnly ||
+			sourcesSummary.some((s) => !s.ok || s.assignmentsUnavailable) ||
+			contentItems.some((item) => item.assignmentStatus === 'unavailable')
+	);
 	let sourcesDrawerOpen = $state(false);
 	let sourcesBusy = $state(false);
 	let ocmeTagsDraft = $state('ocme, aimv');
@@ -365,6 +374,7 @@
 	}
 
 	async function loadLiveCommand(): Promise<void> {
+		const generation = ++refreshGeneration;
 		commandSource = 'connecting';
 		try {
 			const response = await fetch('/api/showrunner/command', {
@@ -374,13 +384,15 @@
 				source?: 'live' | 'preview';
 				items?: ShowrunnerContentItem[];
 				sourcesSummary?: SourceFetchSummary[];
+				recentOnly?: boolean;
 				code?: string;
 				message?: string;
 			};
-			if (Array.isArray(data.sourcesSummary)) {
-				sourcesSummary = data.sourcesSummary;
-			}
-			if (data.source === 'live' && Array.isArray(data.items)) {
+			if (generation !== refreshGeneration) return;
+			recentOnly = Boolean(data.recentOnly || data.sourcesSummary?.some((src) => src.recentOnly));
+			sourcesSummary = Array.isArray(data.sourcesSummary) ? data.sourcesSummary : [];
+			if (response.ok && data.source === 'live' && Array.isArray(data.items)) {
+				lastCatalogRead = new Date().toLocaleString();
 				const wasExpired = authExpired;
 				contentItems = data.items.map((item) => ({
 					...item,
@@ -404,7 +416,14 @@
 				if (wasExpired) onRefreshConnection?.();
 				return;
 			}
-			contentItems = [];
+			if (
+				response.status === 403 ||
+				response.status === 401 ||
+				data.code === 'showrunner_auth_required'
+			) {
+				contentItems = [];
+				lastCatalogRead = '';
+			}
 			commandErrorCode = data.code ?? 'showrunner_unreachable';
 			commandErrorMessage =
 				data.message ?? 'Could not load live submissions from your configured Showrunner.';
@@ -413,7 +432,7 @@
 				onRefreshConnection?.();
 			}
 		} catch {
-			contentItems = [];
+			if (generation !== refreshGeneration) return;
 			commandErrorCode = 'showrunner_unreachable';
 			commandErrorMessage = 'Could not reach the local Showrunner sync service.';
 			commandSource = 'preview';
@@ -425,6 +444,9 @@
 		const key = `${desktopConnection?.connected ? '1' : '0'}:${desktopConnection?.needsReconnect ? '1' : '0'}:${desktopConnection?.showrunnerBaseUrl ?? ''}:${desktopConnection?.updatedAt ?? ''}`;
 		if (key !== lastConnectionKey) {
 			lastConnectionKey = key;
+			contentItems = [];
+			sourcesSummary = [];
+			lastCatalogRead = '';
 			void loadLiveCommand();
 			void loadDownloads();
 			void loadAutopilot();
@@ -476,6 +498,14 @@
 	}
 
 	async function enqueueItems(items: ShowrunnerContentItem[]): Promise<void> {
+		if (
+			commandSource !== 'live' ||
+			(items.length > 1 && incompleteCatalog) ||
+			items.some((i) => i.assignmentStatus === 'unavailable')
+		) {
+			showToast('Refresh the catalog and confirm team access before downloading.');
+			return;
+		}
 		if (items.length === 0) {
 			showToast('No submissions available to download.');
 			return;
@@ -488,6 +518,9 @@
 				title: item.title,
 				creatorName: item.creatorName,
 				creatorEmail: item.creatorEmail,
+				creatorDid: item.creatorDid,
+				splitSheetId: item.splitSheetId,
+				description: item.description,
 				genre: item.genre,
 				sourceType: item.sourceType,
 				sourceBaseUrl: item.sourceBaseUrl,
@@ -524,6 +557,7 @@
 	let ingestCreatorDid = $state('');
 	let ingestGenre = $state('Cyberpunk / Synthwave');
 	let ingestFile = $state<File | null>(null);
+	let uploadPlan = $state<string | null>(null);
 	let intakeBusy = $state(false);
 	type IngestNotice = { code: string; message: string };
 	let ingestAnalysisNotice = $state<IngestNotice | null>(null);
@@ -564,6 +598,14 @@
 	}
 
 	const activeCompilationSplit = $derived.by(() => {
+		if (incompleteCatalog)
+			return {
+				status: 'unavailable' as const,
+				code: 'Refresh the full catalog and verify assignments before estimating splits.'
+			};
+		const approved = contentItems.filter((c) => c.status === 'approved');
+		if (!approved.length)
+			return { status: 'unavailable' as const, code: 'No approved submissions' };
 		const identityState = page.data.showrunnerIdentity;
 		if (!identityState || identityState.status !== 'resolved') {
 			return {
@@ -574,14 +616,11 @@
 		try {
 			return {
 				status: 'resolved' as const,
-				value: computeCompilationSplitSheet(
-					contentItems.filter((c) => c.status === 'approved'),
-					{
-						showrunnerIdentity: identityState.identity,
-						showrunnerFeePercent: curatorReservePercent,
-						mode: splitMode
-					}
-				)
+				value: computeCompilationSplitSheet(approved, {
+					showrunnerIdentity: identityState.identity,
+					showrunnerFeePercent: curatorReservePercent,
+					mode: splitMode
+				})
 			};
 		} catch (error) {
 			return {
@@ -686,7 +725,7 @@
 			!ingestTitle.trim() ||
 			!ingestArtist.trim() ||
 			!ingestCreatorEmail.trim().includes('@') ||
-			!ingestCreatorDid.trim().startsWith('did:')
+			(Boolean(ingestCreatorDid.trim()) && !ingestCreatorDid.trim().startsWith('did:'))
 		)
 			return;
 		if (!ingestFile) {
@@ -699,6 +738,14 @@
 			return;
 		}
 		const file = ingestFile;
+		uploadPlan = null;
+		const declaration = {
+			title: ingestTitle,
+			creatorName: ingestArtist,
+			creatorEmail: ingestCreatorEmail,
+			creatorDid: ingestCreatorDid.trim() || undefined,
+			genre: ingestGenre
+		};
 		intakeBusy = true;
 		intakeBrandingReady = null;
 		intakeBrandingError = null;
@@ -719,7 +766,8 @@
 			const headers: Record<string, string> = {
 				'content-type': file.type || 'application/octet-stream',
 				'x-source-file-name': file.name,
-				'x-source-sha256': sha256
+				'x-source-sha256': sha256,
+				'x-creator-declaration': encodeURIComponent(JSON.stringify(declaration))
 			};
 			const response = await fetch('/api/local/intake/source/stream', {
 				method: 'POST',
@@ -733,6 +781,8 @@
 					sourceSha256: string;
 					sourceByteLength: number;
 					brandingReady?: boolean;
+					creditStatus?: 'declared' | 'conflict' | 'unavailable';
+					uploadPlan?: Record<string, unknown>;
 					brandingErrorClass?: string;
 					probe?: { width?: number; height?: number; framesPerSecond?: number };
 				};
@@ -747,6 +797,9 @@
 				throw refusal;
 			}
 			const admitted = body.data;
+			if (admitted.creditStatus === 'declared' && admitted.uploadPlan) {
+				uploadPlan = JSON.stringify(admitted.uploadPlan, null, 2);
+			}
 			const probe = admitted.probe;
 			intakeBrandingReady = admitted.brandingReady !== false;
 			intakeBrandingError = admitted.brandingErrorClass ?? null;
@@ -755,12 +808,21 @@
 					? ` · ${probe.width}×${probe.height}${probe.framesPerSecond ? ` ${probe.framesPerSecond}fps` : ''}`
 					: '';
 			intakeNotice = {
-				code: 'intake_source_admitted',
+				code:
+					admitted.creditStatus === 'conflict' || admitted.creditStatus === 'unavailable'
+						? 'intake_credit_' + admitted.creditStatus
+						: 'intake_source_admitted',
 				message: `Admitted ${admitted.sourceFileName} · ${formatBytes(admitted.sourceByteLength)} · SHA-256 ${admitted.sourceSha256.slice(0, 12)}…${probeCopy}. ${
 					admitted.brandingReady === false
 						? `Label Review is not linked (${admitted.brandingErrorClass ?? 'incoming_root_unavailable'}).`
 						: 'Ready for Label Review.'
-				} Metadata fields remain declared, not verified.`
+				} ${
+					admitted.creditStatus === 'conflict'
+						? 'Existing attribution differs. Original credits were kept. Resolve before registering.'
+						: admitted.creditStatus === 'unavailable'
+							? 'Creator metadata could not be saved. Retry before registering.'
+							: 'Creator details are unverified. No Registry upload has been made.'
+				}`
 			};
 			showToast(`intake_source_admitted — ${admitted.sourceFileName}`);
 		} catch (error) {
@@ -941,7 +1003,7 @@
 			showrunnerName={showrunnerDisplayName}
 			{activeTab}
 			onConnect={onOpenConnect}
-			onDownloadAll={() => void enqueueItems(contentItems)}
+			onDownloadAll={incompleteCatalog ? undefined : () => void enqueueItems(contentItems)}
 			onViewDownloads={() =>
 				onNavigateStation ? onNavigateStation('downloads') : selectTab('downloads')}
 			onOpenBrandReview={openLabelReview}
@@ -1157,7 +1219,7 @@
 					availableSubmissionCount={contentItems.length}
 					busy={downloadBusy}
 					onConnect={onOpenConnect}
-					onDownloadAll={() => void enqueueItems(contentItems)}
+					onDownloadAll={incompleteCatalog ? undefined : () => void enqueueItems(contentItems)}
 					onRetry={(id) => void postDownloadAction({ action: 'retry', ...(id ? { id } : {}) })}
 					onCancel={(id) => void postDownloadAction({ action: 'cancel', ...(id ? { id } : {}) })}
 					onClearFinished={() => void postDownloadAction({ action: 'clear_finished' })}
@@ -1170,6 +1232,26 @@
 
 		{#if activeTab === 'submissions'}
 			<div data-oaei-target={oaeiStation === 'inbox' ? 'inbox-submissions-panel' : undefined}>
+				{#if lastCatalogRead && incompleteCatalog}
+					<div class="inline-download-banner" role="status">
+						Last catalog read {lastCatalogRead} · {commandSource === 'live'
+							? 'Partial results'
+							: 'Showing previous results'} · Bulk downloads and split estimates paused.
+						<button
+							type="button"
+							class="btn-ghost"
+							disabled={commandSource === 'connecting'}
+							onclick={() => void loadLiveCommand()}>Retry refresh</button
+						>
+					</div>
+				{/if}
+				{#if sourcesSummary.some((src) => src.assignmentsUnavailable) || contentItems.some((item) => item.assignmentStatus === 'unavailable')}
+					<div class="inline-download-banner" role="status">
+						{#if recentOnly}<strong>Recent page only for restricted sources.</strong>{/if}
+						Team access is unavailable for one or more sources. Their assignment and approval states are
+						unknown. Automatic downloads from those sources are paused.
+					</div>
+				{/if}
 				{#if activeDownloadsCount > 0}
 					<div class="inline-download-banner" role="status">
 						<span>
@@ -1209,7 +1291,7 @@
 					onRefresh={() => void loadLiveCommand()}
 					onConnect={onOpenConnect}
 					onDownloadItem={(item) => void enqueueItems([item])}
-					onDownloadAll={() => void enqueueItems(filteredContent)}
+					onDownloadAll={incompleteCatalog ? undefined : () => void enqueueItems(filteredContent)}
 					onInspect={inspectContent}
 				/>
 			</div>
@@ -1224,6 +1306,7 @@
 					bind:ingestCreatorDid
 					bind:ingestGenre
 					bind:ingestFile
+					{uploadPlan}
 					{intakeBusy}
 					{ingestAnalysisNotice}
 					{intakeNotice}

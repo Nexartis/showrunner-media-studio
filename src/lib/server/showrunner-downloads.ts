@@ -68,6 +68,7 @@ export interface ShowrunnerDownloadJob {
 	creatorName: string;
 	creatorEmail: string;
 	creatorDid?: string;
+	splitSheetId?: string;
 	description?: string;
 	genre: string;
 	keywords?: string[];
@@ -125,6 +126,7 @@ export interface EnqueueDownloadInput {
 	creatorName?: string;
 	creatorEmail?: string;
 	creatorDid?: string;
+	splitSheetId?: string;
 	description?: string;
 	genre?: string;
 	keywords?: string[];
@@ -556,6 +558,7 @@ export class ShowrunnerDownloadManager {
 				creatorName: item.creatorName?.trim() || 'Unknown creator',
 				creatorEmail: item.creatorEmail?.trim() || '',
 				creatorDid: item.creatorDid?.trim() || '',
+				splitSheetId: item.splitSheetId?.trim(),
 				description: item.description?.trim().slice(0, 4000) || '',
 				genre: item.genre?.trim() || '',
 				...(Array.isArray(item.keywords) && item.keywords.length > 0
@@ -1538,6 +1541,7 @@ export class ShowrunnerDownloadManager {
 						creatorName: job.creatorName,
 						creatorEmail: job.creatorEmail,
 						creatorDid: job.creatorDid || '',
+						splitSheetId: job.splitSheetId,
 						description: job.description || '',
 						handle: extracted[0]?.handle || '',
 						platform: extracted[0]?.platform || 'X',

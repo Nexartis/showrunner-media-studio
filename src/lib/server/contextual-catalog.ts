@@ -552,6 +552,12 @@ export async function syncContextualCatalog(
 		const contentDid = normalizeDid(b.contentDid);
 		const existing = findExisting(contentDid, b.sourceSha256, title, creatorName);
 		if (existing) {
+			// A title-only match is not proof that two sources share a review.
+			if (existing.sha256 === b.sourceSha256 || (contentDid && existing.contentDid === contentDid) ||
+				existing.localCatalogId === `local-${b.sourceSha256.slice(0, 16)}`) {
+				existing.reviewDecision = b.decision;
+				if (b.analysis) existing.safetyStatus = b.analysis.safetyStatus;
+			}
 			if (!existing.handle && b.label.handle) existing.handle = b.label.handle;
 			if (!existing.brandedPath && b.brandedPath) existing.brandedPath = b.brandedPath;
 			if (!existing.researchStatus && b.researchStatus) existing.researchStatus = b.researchStatus;

@@ -31,7 +31,8 @@ import {
 import { basename, dirname, join, resolve } from 'node:path';
 import {
 	didEquivalenceKey,
-	extractContentDidFromEncodedFileName
+	extractContentDidFromEncodedFileName,
+	parseOcmeWebvhDid
 } from '../did/ocme-did.ts';
 import { writeJsonAtomicSync } from './atomic-file.ts';
 import { logger } from './logger.ts';
@@ -270,6 +271,35 @@ function archiveRequired() {
 	return configured.length > 0;
 }
 
+/** Older single-channel receipts have no history. Once present, every destination must agree. */
+function destinationsPublished(rec: {
+	destinations?: unknown;
+	channelId?: unknown;
+	broadcastDid?: unknown;
+}): boolean {
+	if (rec.destinations === undefined) return true;
+	if (!Array.isArray(rec.destinations) || rec.destinations.length === 0) return false;
+	const channels = new Set<string>();
+	const broadcasts = new Set<string>();
+	let current = false;
+	for (const entry of rec.destinations) {
+		if (
+			entry?.status !== 'published' ||
+			entry.error != null ||
+			typeof entry.channelId !== 'string' ||
+			!entry.channelId.trim() ||
+			entry.channelId !== entry.channelId.trim() ||
+			channels.has(entry.channelId) ||
+			parseOcmeWebvhDid(entry.broadcastDid)?.entityType !== 'broadcast' ||
+			broadcasts.has(didEquivalenceKey(entry.broadcastDid))
+		) return false;
+		channels.add(entry.channelId);
+		broadcasts.add(didEquivalenceKey(entry.broadcastDid));
+		if (entry.channelId === rec.channelId && entry.broadcastDid === rec.broadcastDid) current = true;
+	}
+	return current;
+}
+
 function wheelReceipt(outDir: string, compId: string) {
 	if (!COMP_ID_RE.test(compId) || process.env.MEDIA_STUDIO_DISABLE_AUTOPILOT === '1') return null;
 	try {
@@ -287,6 +317,7 @@ function wheelReceipt(outDir: string, compId: string) {
 			rec.phase !== 'published_to_broadcaster' ||
 			rec.hlsStatus !== 'ready' ||
 			rec.channelAttachStatus !== 'published' ||
+			!destinationsPublished(rec) ||
 			rec.error ||
 			(rec.playlistCreateUnconfirmed !== undefined && rec.playlistCreateUnconfirmed !== false) ||
 			rec.unconfirmedPlaylistDid ||
@@ -586,6 +617,7 @@ function readPublishedCompIds(outDir: string): Set<string> {
 				rec.phase === 'published_to_broadcaster' &&
 				rec.hlsStatus === 'ready' &&
 				rec.channelAttachStatus === 'published' &&
+				destinationsPublished(rec) &&
 				typeof rec.broadcastDid === 'string' &&
 				rec.broadcastDid.trim() !== ''
 			) {

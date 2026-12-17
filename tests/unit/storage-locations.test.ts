@@ -124,6 +124,8 @@ describe('user-configured storage locations and role wiring', () => {
 		const delMaster = join(delDir, filename);
 		writeFileSync(master, media);
 		linkSync(master, delMaster);
+		const older = join(delDir, 'older-broadcast.mp4');
+		writeFileSync(older, 'prior version');
 		writeFileSync(join(compDir, 'compilation.json'), JSON.stringify({ compId, planDigest }));
 		writeFileSync(join(compDir, 'render-plan.json'), JSON.stringify({ digest: planDigest }));
 		writeFileSync(
@@ -186,6 +188,7 @@ describe('user-configured storage locations and role wiring', () => {
 		expect(res.archivedTo).toBeTruthy();
 		expect(existsSync(master)).toBe(false);
 		expect(existsSync(delMaster)).toBe(false);
+		expect(existsSync(older)).toBe(true);
 		expect(readFileSync(join(res.archivedTo!, 'dj-sets-comp-09-mastered-broadcast.mp4'))).toEqual(
 			media
 		);

@@ -313,3 +313,105 @@ describe('Showrunner live command adapter', () => {
 		}
 	});
 });
+
+it('reads beyond 4,200 catalog rows for an authorized operator', async () => {
+	const seen: number[] = [];
+	const result = await fetchLiveShowrunnerCommand({
+		mode: 'cloud', baseUrl: 'https://gold.example.com', accessToken: 'fixture',
+		fetchFn: async (url, init) => {
+			const endpoint = new URL(String(url));
+			if (endpoint.pathname.endsWith('assignments')) return Response.json({ success: true, data: [] });
+			expect(new Headers(init?.headers).get('x-studio-credits')).toBe('1');
+			const offset = Number(endpoint.searchParams.get('offset'));
+			seen.push(offset);
+			return Response.json({ success: true, data: Array.from({ length: offset === 4200 ? 1 : 200 },
+				(_, i) => ({ ...content, did: 'did:content:' + (offset + i), splitSheetId: 'did:sheet:' + (offset + i) })) });
+		}
+	});
+	expect(seen.at(-1)).toBe(4200);
+	expect(result.items).toHaveLength(4201);
+	expect(result.items.at(-1)).toMatchObject({ splitSheetId: 'did:sheet:4200' });
+});
+
+it('keeps unknown branded statuses out of approved inventory', () => {
+	expect(mapLiveCommand([content], [{ contentDid: content.did, brandedMediaDid: 'did:media:brand' }])[0].status)
+		.toBe('pending_review');
+});
+
+it('limits team-restricted reads to an explicitly marked recent page without auto-enqueue eligibility', async () => {
+	let pages = 0;
+	const result = await fetchLiveShowrunnerCommand({
+		mode: 'cloud', baseUrl: 'https://gold.example.com', accessToken: 'fixture',
+		fetchFn: async (url) => {
+			if (String(url).includes('assignments')) return Response.json({}, { status: 403 });
+			pages++;
+			return Response.json({ success: true, data: Array.from({ length: 200 },
+				(_, i) => ({ ...content, did: 'did:content:' + i })) });
+		}
+	});
+	expect(pages).toBe(1);
+	expect(result).toMatchObject({ source: 'live', recentOnly: true, assignmentsUnavailable: true });
+	expect(result.items.every((item) => item.assignmentStatus === 'unavailable')).toBe(true);
+});
+
+it('adapts to large page failures at the same offset and never skips an approved work', async () => {
+	const result = await fetchLiveShowrunnerCommand({
+		mode: 'cloud', baseUrl: 'https://gold.example.com', accessToken: 'fixture',
+		fetchFn: async (url) => {
+			const page = new URL(String(url));
+			if (page.pathname.endsWith('assignments')) return Response.json({
+				success: true, data: [{ contentDid: 'did:content:200', status: 'branded_approved' }]
+			});
+			const offset = Number(page.searchParams.get('offset'));
+			const limit = Number(page.searchParams.get('limit'));
+			if (offset === 200 && limit === 200) return new Response(null, { status: 500 });
+			const length = Math.min(limit, 301 - offset);
+			return Response.json({ success: true, data: Array.from({ length },
+				(_, i) => ({ ...content, did: 'did:content:' + (offset + i) })) });
+		}
+	});
+	expect(result.items).toHaveLength(301);
+	expect(result.items[200].status).toBe('approved');
+	expect(result.items.at(-1)?.contentDid).toBe('did:content:300');
+}, 15000);
+
+it('limits an automated poll to the configured creation window and keeps manual reads complete', async () => {
+	const cutoff = Date.parse('2026-12-10T00:00:00Z');
+	const offsets: number[] = [];
+	const options = {
+		mode: 'cloud' as const, baseUrl: 'https://gold.example.com', accessToken: 'fixture',
+		fetchFn: async (url: Parameters<typeof fetch>[0]) => {
+			const page = new URL(String(url));
+			if (page.pathname.endsWith('assignments')) return Response.json({ success: true, data: [] });
+			const offset = Number(page.searchParams.get('offset'));
+			offsets.push(offset);
+			return Response.json({ success: true, data: Array.from({ length: offset ? 1 : 200 },
+				(_, i) => ({ ...content, did: 'did:content:' + (offset + i), createdAt: cutoff + (3 - i - offset) * 1000 })) });
+		}
+	};
+	expect((await fetchLiveShowrunnerCommand({ ...options, createdSinceMs: cutoff })).items).toHaveLength(4);
+	expect(offsets).toEqual([0]);
+	expect((await fetchLiveShowrunnerCommand(options)).items).toHaveLength(201);
+	expect(offsets).toEqual([0, 0, 200]);
+});
+
+it('does not multiply page attempts or refresh login after a database overload signal', async () => {
+	let attempts = 0;
+	const reply = await fetchLiveShowrunnerCommand({
+		mode: 'cloud', baseUrl: 'https://gold.example.com', accessToken: 'fixture',
+		fetchFn: async (url) => {
+			if (String(url).includes('assignments')) return Response.json({success: true, data: []});
+			attempts++;
+			return new Response(null, { status: 503, headers: { 'retry-after': '20' } });
+		}
+	});
+	expect(reply).toMatchObject({source: 'preview', code: 'showrunner_unreachable', items: []});
+	expect(reply.message).toContain('20 seconds');
+	expect(attempts).toBe(1);
+});
+
+it('excludes withdrawn and pending deletion records before presenting drafts', () => {
+	for (const state of [{status: 'pending_deletion'}, {status:'archived'}, {deactivated:true}, {permanentlyDeletedAt:'2026-11-18'}]) {
+		expect(mapLiveCommand([{...content, ...state}], [])).toEqual([]);
+	}
+});

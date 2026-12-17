@@ -94,12 +94,36 @@ export interface CompilationBroadcastRecord {
 	hlsEtaLabel: string | null;
 	channelId: string | null;
 	channelName: string | null;
+	destinations?: Array<{
+		channelId: string;
+		channelName: string;
+		status: 'published' | 'failed' | 'deferred_pending_hls';
+		broadcastDid?: string;
+		updatedAt: string;
+		error?: string | null;
+	}>;
 	channelAttachStatus: 'none' | 'deferred_pending_hls' | 'published' | 'failed';
 	broadcastDid?: string;
 	showrunnerBaseUrl: string | null;
 	startedAt: string;
 	updatedAt: string;
 	completedAt: string | null;
+}
+
+function saveDestination(rec: CompilationBroadcastRecord): void {
+	if (!rec.channelId || rec.channelAttachStatus === 'none') return;
+	const entry = {
+		channelId: rec.channelId,
+		channelName: rec.channelName || rec.channelId,
+		status: rec.channelAttachStatus,
+		broadcastDid: rec.broadcastDid,
+		updatedAt: rec.updatedAt,
+		error: rec.error
+	};
+	rec.destinations = [
+		...(rec.destinations ?? []).filter((d) => d.channelId !== entry.channelId),
+		entry
+	];
 }
 
 interface BroadcastStateFile {
@@ -122,6 +146,12 @@ function needsCreateReconciliation(record: CompilationBroadcastRecord): boolean 
 	// The old error formatter included a code only for typed refusals.
 	return !['REGISTRY_UNAVAILABLE', 'PLAYLIST_REGISTRATION_FAILED', 'PLAYLIST_REGISTRATION_CONFLICT']
 		.some((code) => record.error?.startsWith(`${REGISTRY_CREATE_ERROR} (${code})`));
+}
+
+function hasUnresolvedPlaylist(record: CompilationBroadcastRecord): boolean {
+	return needsCreateReconciliation(record) ||
+		Boolean(record.unconfirmedPlaylistDid) ||
+		Boolean(record.playlistId) !== Boolean(record.playlistDid);
 }
 
 function isPreInsertRegistryFailure(status: number, code?: string): boolean {
@@ -467,6 +497,7 @@ export interface StartWheelPublishParams {
 class ShowrunnerWheelPublishManager {
 	private activeJobs = new Map<string, CompilationBroadcastRecord>();
 	private startingJobs = new Map<string, Promise<CompilationBroadcastRecord>>();
+	private wheelTails = new Map<string, Promise<void>>();
 	private attachLocks = new Map<string, Promise<CompilationBroadcastRecord>>();
 	private writeLock: Promise<void> = Promise.resolve();
 	private hlsWatchers = new Map<string, ReturnType<typeof setInterval>>();
@@ -521,9 +552,7 @@ class ShowrunnerWheelPublishManager {
 		const existing =
 			this.activeJobs.get(this.jobKey(outDir, compId)) ?? readBroadcastStateFile(outDir)[compId];
 		// Auto-publish reports start failures here. Keep the original create receipt.
-		if (existing && (
-			needsCreateReconciliation(existing) || (existing.playlistId && !existing.playlistDid)
-		)) return;
+		if (existing && hasUnresolvedPlaylist(existing)) return;
 		const now = new Date().toISOString();
 		const record: CompilationBroadcastRecord = existing
 			? {
@@ -802,6 +831,7 @@ class ShowrunnerWheelPublishManager {
 							rec.completedAt = rec.completedAt ?? new Date().toISOString();
 						}
 						rec.updatedAt = new Date().toISOString();
+						if (hlsTerminallyFailed && rec.channelAttachStatus === 'failed') saveDestination(rec);
 						await this.persistRecord(outDir, rec);
 					} catch {
 						// Best-effort remote HLS poll
@@ -829,11 +859,21 @@ class ShowrunnerWheelPublishManager {
 		if (inFlight) {
 			return inFlight;
 		}
-		const op = this.attachChannelUnlocked(params).finally(() => {
-			if (this.attachLocks.get(lockKey) === op) {
-				this.attachLocks.delete(lockKey);
-			}
-		});
+		const wheelKey = this.jobKey(params.outDir, params.compId);
+		const prior = this.wheelTails.get(wheelKey) ?? Promise.resolve();
+		const op = prior
+			.then(() => this.attachChannelUnlocked(params))
+			.finally(() => {
+				if (this.wheelTails.get(wheelKey) === tail) this.wheelTails.delete(wheelKey);
+				if (this.attachLocks.get(lockKey) === op) {
+					this.attachLocks.delete(lockKey);
+				}
+			});
+		const tail = op.then(
+			() => undefined,
+			() => undefined
+		);
+		this.wheelTails.set(wheelKey, tail);
 		this.attachLocks.set(lockKey, op);
 		return op;
 	}
@@ -870,6 +910,49 @@ class ShowrunnerWheelPublishManager {
 			});
 			throw new Error(diagnostic);
 		}
+		if (
+			rec.channelAttachStatus === 'deferred_pending_hls' &&
+			rec.channelId &&
+			rec.channelId !== params.channelId
+		)
+			throw new Error('Wait for the pending HLS attachment before adding another destination.');
+		saveDestination(rec);
+		const confirmed = rec.destinations?.find(
+			(d) =>
+				d.channelId === params.channelId &&
+				d.status === 'published' &&
+				d.error == null &&
+				d.broadcastDid &&
+				parseOcmeWebvhDid(d.broadcastDid)?.entityType === 'broadcast'
+		);
+		if (confirmed) {
+			const attached: CompilationBroadcastRecord = {
+				...rec,
+				channelId: confirmed.channelId,
+				channelName: confirmed.channelName,
+				channelAttachStatus: 'published',
+				broadcastDid: confirmed.broadcastDid,
+				phase: 'published_to_broadcaster',
+				error: null,
+				message: 'Already attached. Check scheduling separately.'
+			};
+			// A resumed publish already persisted its attaching phase. Settle it
+			// from the matching receipt without treating that as proof of HLS.
+			if (rec.phase === 'attaching_channel' && rec.channelId === confirmed.channelId) {
+				attached.updatedAt = new Date().toISOString();
+				if (rec.hlsStatus === 'ready') {
+					attached.percent = 100;
+					attached.completedAt = attached.updatedAt;
+				} else {
+					attached.phase = 'encoding_hls';
+					attached.message = 'Already attached. Waiting for HLS readiness.';
+				}
+				Object.assign(rec, attached);
+				await this.persistRecord(params.outDir, rec);
+			}
+			return structuredClone(attached);
+		}
+		const previousName = rec.channelId === params.channelId ? rec.channelName : null;
 		let session = initialSession;
 		const callAddToChannel = async () => {
 			let refreshedOn401 = false;
@@ -925,7 +1008,7 @@ class ShowrunnerWheelPublishManager {
 					}
 					return response;
 				},
-				{ maxAttempts: 3, baseDelayMs: 800, maxDelayMs: 8_000 }
+				{ maxAttempts: 1, baseDelayMs: 800, maxDelayMs: 8_000 }
 			);
 			const body = ((await res.json().catch(() => null)) ?? {}) as {
 				success?: boolean;
@@ -942,11 +1025,25 @@ class ShowrunnerWheelPublishManager {
 			return { res, body };
 		};
 
-		let { res, body } = await callAddToChannel();
+		// A lost POST response is ambiguous. Read the exact destination before considering another write.
+		const { res, body } = await callAddToChannel().catch(
+			(): Awaited<ReturnType<typeof callAddToChannel>> => ({
+				res: new Response(null, { status: 502 }),
+				body: {
+					success: false,
+					code: 'attachment_unknown',
+					message: 'Attachment outcome unknown. Verify this channel before retrying.'
+				}
+			})
+		);
 		let confirmedBroadcastDid: string | undefined;
 
 		// Recover from a stuck non-published intent OR confirm already-published state on 409 CHANNEL_ATTACHED
-		if (res.status === 409 && body.code === 'CHANNEL_ATTACHED' && rec.hlsStatus === 'ready') {
+		if (
+			((res.status === 409 && body.code === 'CHANNEL_ATTACHED') ||
+				body.code === 'attachment_unknown') &&
+			rec.hlsStatus === 'ready'
+		) {
 			try {
 				const airRes = await fetchFn(
 					`${baseUrl}/api/showrunner/playlists/${encodeURIComponent(rec.playlistId)}/airings`,
@@ -969,26 +1066,9 @@ class ShowrunnerWheelPublishManager {
 				const exactPlaylist =
 					airRes.ok && airBody.success === true && airBody.data?.playlistDid === playlistDid;
 				const reportedState = airBody.data?.summary?.publicationState;
-				const pubState = exactPlaylist && typeof reportedState === 'string' ? reportedState : undefined;
-				if (pubState === 'not-channel-published') {
-					const rmRes = await fetchFn(`${baseUrl}/api/showrunner/playlists/remove-from-channel`, {
-						method: 'POST',
-						headers: {
-							...buildDesktopAuthHeaders(session),
-							'content-type': 'application/json'
-						},
-						body: JSON.stringify({
-							playlistId: rec.playlistId,
-							channelId: params.channelId
-						}),
-						redirect: 'error',
-						signal: AbortSignal.timeout(15_000)
-					});
-					session = absorbDesktopSetCookieRotation(rmRes, session);
-					if (rmRes.ok) {
-						({ res, body } = await callAddToChannel());
-					}
-				} else if (pubState?.startsWith('published') || pubState === 'aired') {
+				const pubState =
+					exactPlaylist && typeof reportedState === 'string' ? reportedState : undefined;
+				if (pubState?.startsWith('published') || pubState === 'aired') {
 					const records = airBody.data?.records;
 					confirmedBroadcastDid = (Array.isArray(records) ? records : []).find(
 						(row) =>
@@ -1011,13 +1091,14 @@ class ShowrunnerWheelPublishManager {
 			(body.deferred === true || (body.code === 'WHEEL_NOT_READY' && rec.hlsStatus === 'pending'));
 		if (waitingForHls) {
 			rec.channelId = params.channelId;
-			rec.channelName = params.channelName ?? rec.channelName ?? params.channelId;
+			rec.channelName = params.channelName ?? previousName ?? params.channelId;
 			rec.channelAttachStatus = 'deferred_pending_hls';
 			delete rec.broadcastDid;
 			rec.phase = 'encoding_hls';
 			rec.error = null;
 			rec.message = `Queued for ${rec.channelName} — auto-publishes when HLS encoding finishes.`;
 			rec.updatedAt = new Date().toISOString();
+			saveDestination(rec);
 			await this.persistRecord(params.outDir, rec);
 			this.ensureHlsWatcher(params.outDir, fetchFn);
 			return structuredClone(rec);
@@ -1045,6 +1126,8 @@ class ShowrunnerWheelPublishManager {
 				markDesktopSessionNeedsReconnect(session.email, session.plane);
 			}
 			const unconfirmed = res.ok && body.success !== false;
+			rec.channelId = params.channelId;
+			rec.channelName = params.channelName ?? previousName ?? params.channelId;
 			rec.channelAttachStatus = 'failed';
 			delete rec.broadcastDid;
 			rec.error = unconfirmed
@@ -1055,25 +1138,28 @@ class ShowrunnerWheelPublishManager {
 				rec.message = `HLS ready, but channel attach failed: ${rec.error}`;
 			}
 			rec.updatedAt = new Date().toISOString();
+			saveDestination(rec);
 			await this.persistRecord(params.outDir, rec);
 			throw Object.assign(new Error(rec.error), {
 				status: res.ok ? 502 : res.status,
 				code: unconfirmed
 					? 'attach_channel_unconfirmed'
-					: body.code || (res.status === 401 ? 'showrunner_auth_required' : 'attach_channel_failed'),
+					: body.code ||
+						(res.status === 401 ? 'showrunner_auth_required' : 'attach_channel_failed'),
 				...(res.status === 401 ? { needsReconnect: true } : {})
 			});
 		}
 		rec.channelId = params.channelId;
-		rec.channelName = params.channelName ?? rec.channelName ?? params.channelId;
+		rec.channelName = params.channelName ?? previousName ?? params.channelId;
 		rec.error = null;
 		rec.broadcastDid = confirmedBroadcastDid;
 		rec.channelAttachStatus = 'published';
 		rec.phase = 'published_to_broadcaster';
 		rec.percent = 100;
 		rec.completedAt = rec.completedAt ?? new Date().toISOString();
-		rec.message = `Live on ${rec.channelName} (${confirmedBroadcastDid}) and ready to schedule.`;
+		rec.message = `Attached to ${rec.channelName} (${confirmedBroadcastDid}). Check scheduling separately.`;
 		rec.updatedAt = new Date().toISOString();
+		saveDestination(rec);
 		await this.persistRecord(params.outDir, rec);
 		// Attachment alone cannot prove that a reused compilation slot still
 		// contains the published master. Defer cleanup to the verified sweep.
@@ -1130,7 +1216,9 @@ class ShowrunnerWheelPublishManager {
 			normalizeShowrunnerBaseUrl(prior?.showrunnerBaseUrl) === normalizedResolvedBaseUrl;
 		const samePlan =
 			sameTenantPrior && prior.planDigest === params.planDigest && prior.title === params.title;
-		const needsReconciliation = samePlan && needsCreateReconciliation(prior);
+		// One durable receipt per compilation. A new title, plan or session must
+		// never replace evidence that an earlier create may have committed.
+		const needsReconciliation = prior && hasUnresolvedPlaylist(prior);
 		const canReusePlaylist = Boolean(samePlan && prior.playlistId && !needsReconciliation);
 
 		// New playlists request approval. Only a live tenant binding can authorize it.
@@ -1172,11 +1260,6 @@ class ShowrunnerWheelPublishManager {
 				status: 409, code: 'showrunner_playlist_registration_required'
 			});
 		}
-		if (canReusePlaylist && !prior?.playlistDid) {
-			throw Object.assign(new Error(`Playlist ${prior.playlistId} is awaiting registration. Have an admin review it in Showrunner before retrying this wheel.`), {
-				status: 409, code: 'showrunner_playlist_registration_required'
-			});
-		}
 
 		const record: CompilationBroadcastRecord = {
 			compId: params.compId,
@@ -1207,6 +1290,24 @@ class ShowrunnerWheelPublishManager {
 			updatedAt: now,
 			completedAt: null
 		};
+
+		// A retry may reuse the playlist even when its media changed. Only the
+		// same tenant, registered playlist, plan and master own the old receipts.
+		if (
+			canResume &&
+			prior.compId === params.compId &&
+			!prior.unconfirmedPlaylistDid &&
+			prior.masterSha256 === params.masterSha256 &&
+			/^[a-f0-9]{64}$/u.test(params.masterSha256) &&
+			/^[a-f0-9]{64}$/u.test(params.planDigest) &&
+			parseOcmeWebvhDid(prior.playlistDid)?.entityType === 'playlist' &&
+			typeof prior.playlistId === 'string' &&
+			prior.playlistId.trim() &&
+			(!prior.playlistId.startsWith('did:') || areWebvhDidsEquivalent(prior.playlistId, prior.playlistDid))
+		) {
+			if (prior.destinations === undefined) saveDestination(prior);
+			record.destinations = structuredClone(prior.destinations);
+		}
 
 		this.activeJobs.set(jobKey, record);
 		await this.persistRecord(params.outDir, record);

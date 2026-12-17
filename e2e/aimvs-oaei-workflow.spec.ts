@@ -333,9 +333,19 @@ test.describe('AIMVS Media Studio — End-to-End 5-Station & OAEI Workflow', () 
 			.locator('.catalog-row', { hasText: 'Solar Echo' })
 			.getByRole('button', { name: 'Add to order' })
 			.click();
-		await expect.poll(() => fixture.savedUpdates.length, { timeout: 5_000 }).toBeGreaterThanOrEqual(1);
+		await expect
+			.poll(() => fixture.savedUpdates.length, { timeout: 5_000 })
+			.toBeGreaterThanOrEqual(1);
 		expect(fixture.savedUpdates[0]).toMatchObject({ revision: 1 });
 
+		await page.getByRole('button', { name: 'Compare cues' }).first().click();
+		const diff = page.getByRole('dialog', { name: 'Compare cues and credits' });
+		await expect(diff).toContainText('Neon Signal');
+		await expect(diff).toContainText('Solar Echo');
+		await diff.getByRole('button', { name: 'Check running order splits' }).click();
+		await expect(diff.getByRole('status')).toContainText('Locked');
+		await diff.getByRole('button', { name: 'Join 1', exact: true }).click();
+		await expect(diff).not.toBeVisible();
 		// 4. Open Metadata Corrections drawer via cue overflow menu & close
 		const neonRow = page.locator('.cue-row', { hasText: 'Neon Signal' });
 		await neonRow.getByRole('button', { name: 'More cue actions' }).dispatchEvent('click');

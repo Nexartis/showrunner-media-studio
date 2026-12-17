@@ -39,6 +39,10 @@ export interface BrandingAnalysisSummary {
 }
 
 export interface BrandingInventoryItem {
+	registryHold?: boolean;
+	creditNameReview?: boolean;
+	creditRevision?: number;
+	rightsSide?: string;
 	sourceSha256: string;
 	fileName: string;
 	filePath: string;
@@ -55,6 +59,8 @@ export interface BrandingInventoryItem {
 	suggestedContentTags?: BrandingContentTag[];
 	contentDid?: string | null;
 	creatorDid?: string | null;
+	splitSheetId?: string;
+	creditStatus?: 'declared';
 	showrunnerName?: string | null;
 	showrunnerBaseUrl?: string | null;
 	contextFlags?: string[];
@@ -221,6 +227,17 @@ function inferLabel(fileName: string): BrandingInventoryLabel {
 }
 
 interface SidecarMeta {
+	registryContentStatus?: string;
+	registryCredit?: {
+		contentStatus?: string;
+		sourceSha256?: string;
+		nameReview?: boolean;
+		version?: number;
+		rightsSide?: string;
+	};
+	splitSheetId?: string;
+	creditStatus?: string;
+	sourceSha256?: string;
 	title?: string;
 	description?: string;
 	creatorName?: string;
@@ -236,6 +253,19 @@ interface SidecarMeta {
 	platform?: string;
 }
 
+function creditHeld(meta: SidecarMeta | null, hash?: string): boolean {
+	// Local reconciliation may restrict an asset but never grants rights.
+	const credit = meta?.registryCredit;
+	return Boolean(
+		(meta?.registryContentStatus && meta.registryContentStatus !== 'active') ||
+		(credit && (credit.contentStatus !== 'active' || (hash && credit.sourceSha256 !== hash)))
+	);
+}
+
+export function sourceOnRegistryHold(filePath: string, hash: string): boolean {
+	return creditHeld(readSidecarMeta(filePath), hash);
+}
+
 function readSidecarMeta(filePath: string): SidecarMeta | null {
 	const sidecarPath = `${filePath}.meta.json`;
 	if (!existsSync(sidecarPath)) return null;
@@ -249,7 +279,10 @@ function readSidecarMeta(filePath: string): SidecarMeta | null {
 	}
 }
 
-function readCachedAnalysis(artifactRoot: string | undefined, sha256: string): BrandingAnalysisSummary | null {
+export function readCachedAnalysis(
+	artifactRoot: string | undefined,
+	sha256: string
+): BrandingAnalysisSummary | null {
 	if (!artifactRoot) return null;
 	const recordPath = join(artifactRoot, 'analysis', `${sha256}.json`);
 	if (!existsSync(recordPath)) return null;
@@ -449,6 +482,12 @@ export function clearBrandingProbeCache(): void {
 	probeCache.clear();
 }
 
+/** Reuse inventory metadata for manual and batch render admission. */
+export function missingVideoStream(filePath: string): boolean {
+	const stat = statSync(filePath);
+	return probe(filePath, stat.size, stat.mtimeMs).error === 'missing_video_stream';
+}
+
 function probe(filePath: string, size: number, mtimeMs: number): ProbeResult {
 	const cached = probeCache.get(filePath);
 	if (cached && cached.size === size && cached.mtimeMs === mtimeMs) {
@@ -471,7 +510,7 @@ function probe(filePath: string, size: number, mtimeMs: number): ProbeResult {
 				'-v',
 				'error',
 				'-show_entries',
-				'format=duration:stream=codec_type,codec_name,width,height:stream_tags=rotate:stream_side_data=rotation',
+				'format=duration:stream=codec_type,codec_name,width,height:stream_tags=rotate:stream_side_data=rotation:stream_disposition=attached_pic',
 				'-of',
 				'json',
 				filePath
@@ -523,10 +562,13 @@ function probe(filePath: string, size: number, mtimeMs: number): ProbeResult {
 					VideoStreamProbeLike & {
 						codec_type?: string;
 						codec_name?: string;
+						disposition?: { attached_pic?: number };
 					}
 				>;
 			};
-			const video = parsed.streams?.find((stream) => stream.codec_type === 'video');
+			const video = parsed.streams?.find(
+				(stream) => stream.codec_type === 'video' && !stream.disposition?.attached_pic
+			);
 			const audio = parsed.streams?.find((stream) => stream.codec_type === 'audio');
 			const duration = Number(parsed.format?.duration);
 			const display = resolveDisplayDimensions(video);
@@ -536,7 +578,7 @@ function probe(filePath: string, size: number, mtimeMs: number): ProbeResult {
 				height: display.height,
 				codec: video?.codec_name ?? null,
 				audioCodec: audio?.codec_name ?? null,
-				error: null
+				error: video ? null : 'missing_video_stream'
 			};
 		} catch {
 			probeResult = {
@@ -631,7 +673,7 @@ function collectVideoFiles(root: string, maxDepth = 4): Array<{ name: string; fi
 
 export function scanIncomingVideos(
 	root: string,
-	options: { artifactRoot?: string } = {}
+	options: { artifactRoot?: string; onlyPath?: string } = {}
 ): {
 	root: string;
 	manifestPath: string | null;
@@ -645,6 +687,7 @@ export function scanIncomingVideos(
 	const items: BrandingInventoryItem[] = [];
 	for (const entry of entries) {
 		const filePath = entry.filePath;
+		if (options.onlyPath && filePath !== options.onlyPath) continue;
 		let stat: ReturnType<typeof statSync>;
 		try {
 			stat = statSync(filePath);
@@ -652,7 +695,7 @@ export function scanIncomingVideos(
 			// File vanished or was archived mid-scan; skip cleanly without aborting the batch.
 			continue;
 		}
-		const sidecar = readSidecarMeta(filePath);
+		let sidecar = readSidecarMeta(filePath);
 		const probeResult =
 			stat.size > 0
 				? probe(filePath, stat.size, stat.mtimeMs)
@@ -672,6 +715,18 @@ export function scanIncomingVideos(
 			continue;
 		}
 		if (!before || before.sha256 !== hash) hashCacheDirty = true;
+		if (sidecar?.creditStatus === 'declared') {
+			// Do not treat an operator-entered DID/email as verified lookup evidence.
+			sidecar =
+				sidecar.sourceSha256 === hash
+					? {
+							title: sidecar.title,
+							creatorName: sidecar.creatorName,
+							genre: sidecar.genre,
+							creditStatus: 'declared'
+						}
+					: null;
+		}
 		const label = labelFor(filePath, entry.name, manifest, sidecar);
 		const classified = classifyContentTemplateAndTags({
 			title: label.title,
@@ -695,6 +750,14 @@ export function scanIncomingVideos(
 			probeError: probeResult.error
 		});
 		items.push({
+			...(creditHeld(sidecar, hash) ? { registryHold: true } : {}),
+			...(typeof sidecar?.registryCredit?.version === 'number'
+				? { creditRevision: sidecar.registryCredit.version }
+				: {}),
+			...(typeof sidecar?.registryCredit?.rightsSide === 'string'
+				? { rightsSide: sidecar.registryCredit.rightsSide }
+				: {}),
+			...(sidecar?.registryCredit?.nameReview === true ? { creditNameReview: true } : {}),
 			sourceSha256: hash,
 			fileName: entry.name,
 			filePath,
@@ -722,9 +785,12 @@ export function scanIncomingVideos(
 					: undefined,
 			suggestedContentTags: classified.contentTags,
 			contentDid: typeof sidecar?.contentDid === 'string' ? sidecar.contentDid : null,
+			...(sidecar?.creditStatus === 'declared' ? { creditStatus: 'declared' as const } : {}),
+			...(typeof sidecar?.splitSheetId === 'string' && sidecar.splitSheetId.startsWith('did:')
+				? { splitSheetId: sidecar.splitSheetId }
+				: {}),
 			creatorDid: typeof sidecar?.creatorDid === 'string' ? sidecar.creatorDid : null,
-			showrunnerName:
-				typeof sidecar?.showrunnerName === 'string' ? sidecar.showrunnerName : null,
+			showrunnerName: typeof sidecar?.showrunnerName === 'string' ? sidecar.showrunnerName : null,
 			showrunnerBaseUrl:
 				typeof sidecar?.showrunnerBaseUrl === 'string' ? sidecar.showrunnerBaseUrl : null,
 			contextFlags,

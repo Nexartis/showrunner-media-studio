@@ -1,5 +1,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 <script lang="ts">
+	import RundownCheck from './show-compiler/RundownCheck.svelte';
+ import { cueBlocker } from '$lib/show-compiler/cue-eligibility';
 	import { onDestroy, onMount, tick, untrack } from 'svelte';
 	import { SvelteMap, SvelteSet } from 'svelte/reactivity';
 	import { TimelineRulerHeader, VideoScrubOverlay, WorkspaceHeader } from '$lib/components/shared';
@@ -463,6 +465,10 @@
 		);
 	}
 
+	function cueProblem(item: CatalogItem): string | null {
+		return cueBlocker(effectiveCatalogById.get(item.id) ?? item, corrections.entries[item.id]?.review?.state === 'sent_back');
+	}
+
 	function buildBalancedDraftItems(existing: CompItemRef[], targetSeconds = 3540): CompItemRef[] {
 		const usedIds = new SvelteSet<string>(existing.map((c) => c.id));
 		let totalSec = existing.reduce((sum, c) => sum + (catalogById.get(c.id)?.durationSeconds ?? 0), 0);
@@ -472,10 +478,7 @@
 			.filter((raw) => {
 				if (raw.kind !== 'clip') return false;
 				if (usedIds.has(raw.id)) return false;
-				const corr = corrections.entries[raw.id];
-				if (corr?.review?.state === 'sent_back') return false;
-				const safety = (raw.safetyStatus ?? raw.safety ?? 'unknown').toLowerCase();
-				if (safety === 'blocked') return false;
+				if (cueProblem(raw)) return false;
 				return (raw.durationSeconds ?? 0) >= 45 && (raw.durationSeconds ?? 0) <= 720;
 			})
 			.sort((a, b) => {
@@ -495,8 +498,7 @@
 
 		const eligibleBumpers = catalogItems.filter((raw) => {
 			if (raw.kind !== 'bumper') return false;
-			const safety = (raw.safetyStatus ?? raw.safety ?? 'unknown').toLowerCase();
-			return safety !== 'blocked' && (raw.durationSeconds ?? 0) > 0;
+			return !cueProblem(raw);
 		});
 
 		const premiereBumper = eligibleBumpers.find((b) =>
@@ -591,7 +593,7 @@
 				explicitStationCues: true
 			}));
 			const added = built.length - existing.length;
-			setStatus(`Auto-built running order (+${added} cues, diverse creators, QC-clear).`, 'ok');
+			setStatus(`Auto-built running order (+${added} cues, blocked and sent-back cues excluded).`, 'ok');
 		} finally {
 			autoBuilding = false;
 		}
@@ -908,6 +910,11 @@
 			}
 			return (ea.title || ea.name).localeCompare(eb.title || eb.name);
 		});
+	});
+
+	$effect(() => {
+		const lastPage = Math.max(0, Math.ceil(filteredLocalCatalog.length / LOCAL_PAGE_SIZE) - 1);
+		if (localPage > lastPage) localPage = lastPage;
 	});
 
 	const pagedLocalCatalog = $derived(
@@ -1262,8 +1269,7 @@
 			.filter((item) => {
 				if (item.kind !== wantKind) return false;
 				if (replacingId && item.id === replacingId) return false;
-				const safety = (item.safetyStatus ?? item.safety ?? '').toLowerCase();
-				if (safety === 'blocked') return false;
+				if (cueProblem(item)) return false;
 				return matchesCatalogSearch(item, pickerQuery, corrections.entries[item.id]);
 			})
 			.slice(0, 200);
@@ -1837,6 +1843,11 @@
 		mode: 'replace' | 'insert' = 'replace'
 	) {
 		if (reviewOnly) return;
+		const problem = cueProblem(item);
+		if (problem) {
+			setStatus(`${item.title || item.name} · ${problem}. Review the clip before adding it.`, 'error');
+			return;
+		}
 		mutateActiveComp((draft) => {
 			const items = [...(draft.items ?? [])];
 			const nextItem: CompItemRef = {
@@ -2404,7 +2415,10 @@
 	async function handleAttachChannel(compId: string, channelId: string, channelName: string | null) {
 		busy = true;
 		try {
-			const res = await showCompilerApi.attachBroadcastChannel({ compId, channelId, channelName });
+			const expectedDigest=planByCompId.get(compId)?.plan?.digest;
+   const expectedMasterSha256=broadcastRecords[compId]?.masterSha256;
+   if(!expectedDigest||!expectedMasterSha256||dirtyIds.has(compId)){setStatus('Reload the saved plan and current wheel before attaching.', 'error');return;}
+   const res = await showCompilerApi.attachBroadcastChannel({ compId,channelId,channelName,expectedDigest,expectedMasterSha256 });
 			if (!res.ok || !res.data.record) {
 				if (res.status === 401 || res.data?.needsReconnect) {
 					onRefreshConnection?.();
@@ -2689,7 +2703,16 @@
 		}
 	}
 
-	function handleVideoEnded() {
+	function listenAcrossJoin(index:number){
+  if(index<0||index>=activeItems.length-1)return;
+  ensureMonitorVisible();
+  const same=playerSource==='playlist'&&!auditionItem&&playerIndex===index;
+  auditionItem=null;
+  playerSource='playlist';playerIndex=index;
+  pendingSeekSeconds=null;pendingSeekAction='outro';pendingAutoplay=true;
+  if(same&&videoEl&&videoEl.readyState>=1)handleVideoLoadedMetadata();
+ }
+ function handleVideoEnded() {
 		isPlaying = false;
 		if (auditionItem || playerSource !== 'playlist') return;
 		if (playerIndex + 1 < activeItems.length) {
@@ -4307,7 +4330,7 @@
 									{:else if dirtyIds.size > 0 && dirtyIds.has(activeComp.id)}
 										<span class="chip info" role="status">Saving…</span>
 									{:else if activePubCurrent && activePub?.phase === 'published_to_broadcaster'}
-										<span class="chip signal">On Broadcaster</span>
+										<span class="chip signal">Attached · verify schedule</span>
 									{:else if activePubCurrent && activePub?.phase === 'failed'}
 										<span class="chip danger">Publish failed</span>
 									{:else if activePubCurrent && activePub?.phase === 'encoding_hls'}
@@ -4323,8 +4346,21 @@
 									{:else}
 										<span class="chip">Draft</span>
 									{/if}
-									{#if activeShowAnalytics}
-										<button
+									{#if activeSummary?.plan && !dirtyIds.has(activeComp.id)}
+          {#key activeSummary.plan.digest}
+           <RundownCheck summary={activeSummary} catalog={effectiveCatalogById} onJoin={listenAcrossJoin}/>
+          {/key}
+         {/if}
+         {#if activePubCurrent && activePub?.destinations?.length}
+          <details class="destination-list">
+           <summary>{activePub.destinations.length} destination(s)</summary>
+           {#each activePub.destinations as receipt (receipt.channelId)}
+            <p><strong>{receipt.channelName}</strong> · {receipt.status==='published'?'Attached':receipt.status==='deferred_pending_hls'?'Waiting for HLS':'Needs attention'} · {receipt.broadcastDid??receipt.error??'Check encoding'}</p>
+           {/each}
+          </details>
+         {/if}
+         {#if activeShowAnalytics}
+          <button
 											type="button"
 											class="chip clickable-chip"
 											class:warn={activeShowAnalytics.openAdvisoryCount > 0}
@@ -5657,7 +5693,10 @@
 
 					{#if isLocalLibraryView}
 						<div class="list-meta">
-							<span>Showing {pagedLocalCatalog.length} of {filteredLocalCatalog.length}</span>
+							<span aria-live="polite">
+								{filteredLocalCatalog.length ? localPage * LOCAL_PAGE_SIZE + 1 : 0}–{localPage * LOCAL_PAGE_SIZE + pagedLocalCatalog.length}
+								of {filteredLocalCatalog.length} · {formatDuration(filteredLocalCatalog.reduce((total, row) => total + (row.durationSeconds || 0), 0))}
+							</span>
 							{#if filteredLocalCatalog.length > LOCAL_PAGE_SIZE}
 								<span class="pager-btns">
 									<button
@@ -5758,7 +5797,7 @@
 									class:auditioning={auditionItem?.id === rawItem.id}
 									data-oaei-target="compiler-catalog-item"
 									data-oaei-item-id={item.id}
-									draggable={!reviewOnly}
+									draggable={!reviewOnly && !cueProblem(rawItem)}
 									ondragstart={() => (dragPayload = { kind: 'catalog', itemId: rawItem.id })}
 									ondragend={() => {
 										dragPayload = null;
@@ -5800,7 +5839,9 @@
 												{#if (item.airingCount ?? 0) > 0} · {item.airingCount}×{/if}
 												{#if formatShortUploadDate(item)} · {formatShortUploadDate(item)}{/if}
 											</span>
-											{#if inActive}
+											{#if cueProblem(rawItem)}
+												<span class="mini-badge warn">{cueProblem(rawItem)}</span>
+											{:else if inActive}
 												<span class="mini-badge ok">In order</span>
 											{:else if otherComps.length > 0}
 												<span
@@ -5837,10 +5878,10 @@
 										<button
 											type="button"
 											class="btn-icon-ghost cat-add-btn"
-											disabled={reviewOnly || !activeComp}
+											disabled={reviewOnly || !activeComp || Boolean(cueProblem(rawItem))}
 											onclick={() => addCueToActive(rawItem)}
 											aria-label="Add to order"
-											title="Add to running order"
+											title={cueProblem(rawItem) ?? 'Add to running order'}
 										>
 											<StudioIcon name="plus" size={13} />
 										</button>
@@ -5852,6 +5893,10 @@
 							<p class="hint">
 								No local media cataloged yet. Connect your Showrunner or configure storage locations in
 								Settings to import videos.
+							</p>
+						{:else if filteredLocalCatalog.length === 0}
+							<p class="hint">No matching clips.
+								<button type="button" class="btn-mini" onclick={() => { clearLocalFilters(); librarySource = 'local'; }}>Clear all filters</button>
 							</p>
 						{/if}
 					{:else if librarySource === 'external_drive'}
@@ -7058,7 +7103,9 @@
 		border-color: var(--color-status-warn-border);
 		color: var(--color-status-warn);
 	}
-	.delivery-box {
+	.destination-list {max-width:100%;overflow-wrap:anywhere;font-size:.8rem;}
+ .destination-list summary {cursor:pointer;}
+ .delivery-box {
 		background: var(--color-surface-raised);
 		border: 1px solid var(--color-accent-signal);
 		border-radius: var(--radius-sm);

@@ -52,24 +52,23 @@
 		};
 	});
 
-	type Filter =
-		| 'review'
-		| 'no_handle'
-		| 'flagged'
-		| 'premiere'
-		| 'bumper'
-		| 'short_film'
-		| 'episodic_short'
-		| 'advisory'
-		| 'held'
-		| 'approved'
-		| 'branded'
-		| 'all'
-		| 'test';
+	import {
+		approvalBlocker,
+		isFlagged,
+		matchesReview,
+		queryReviews,
+		reviewSignals,
+		reviewSorts,
+		type ReviewFilter as Filter,
+		type ReviewQuery
+	} from '$lib/review-queue/branding';
 	type FocusZone = 'monitor' | 'queue';
 
 	const FILTERS: Array<{ id: Filter; label: string }> = [
+		{ id: 'weekend', label: 'Weekend' },
 		{ id: 'review', label: 'Needs review' },
+		{ id: 'ready', label: 'QC clear' },
+		{ id: 'needs_correction', label: 'Corrections' },
 		{ id: 'no_handle', label: 'No handle' },
 		{ id: 'flagged', label: 'Flagged' },
 		{ id: 'premiere', label: 'Premieres' },
@@ -78,6 +77,8 @@
 		{ id: 'episodic_short', label: 'Episodic shorts' },
 		{ id: 'advisory', label: 'Advisory' },
 		{ id: 'held', label: 'Held' },
+		{ id: 'rejected', label: 'Rejected' },
+		{ id: 'unbranded', label: 'Unbranded' },
 		{ id: 'approved', label: 'Approved' },
 		{ id: 'branded', label: 'Branded' },
 		{ id: 'all', label: 'All' },
@@ -123,16 +124,10 @@
 		{
 			id: 'violence',
 			label: 'Violence',
-			title: 'Content warning: violence or graphic imagery — visible in Show Compiler for programming'
+			title:
+				'Content warning: violence or graphic imagery — visible in Show Compiler for programming'
 		}
 	];
-	const ADVISORY_TAG_SET = new Set<BrandingContentTag>([
-		'drug_use',
-		'explicit_language',
-		'suggestive_nudity',
-		'sexually_explicit',
-		'violence'
-	]);
 	const CONTENT_TAG_LABEL: Record<BrandingContentTag, string> = {
 		bumper: 'Bumper',
 		short_film: 'Short Film',
@@ -157,6 +152,8 @@
 		duration_over_10m: 'Long (>10m)',
 		duration_under_30s: 'Short (<30s)',
 		missing_audio_stream: 'No audio',
+		missing_video_stream: 'No video stream',
+		registry_hold: 'Registry hold',
 		below_720p: 'Below 720p',
 		vertical_aspect: 'Vertical',
 		probe_error: 'Probe error'
@@ -190,15 +187,6 @@
 		if (status === 'unavailable') return 'danger';
 		if (status === 'unverified') return 'muted';
 		return 'neutral';
-	}
-
-	function isFlagged(item: BrandingReviewItem): boolean {
-		return (
-			Boolean(item.contextFlags?.length) ||
-			Boolean(item.probeError) ||
-			item.analysis?.safetyStatus === 'needs_review' ||
-			item.analysis?.safetyStatus === 'blocked'
-		);
 	}
 
 	function readResearchLinks(): Record<string, string> {
@@ -237,6 +225,67 @@
 	let loading = $state(true);
 	let error = $state('');
 	let filter = $state<Filter>('review');
+	let queueSort = $state<NonNullable<ReviewQuery['sort']>>('inventory');
+	let queueSignal = $state<NonNullable<ReviewQuery['signal']> | ''>('');
+	let conflictSha = $state('');
+	let recoveredNote = $state('');
+	let weekend = $state<{ id: string; total: number; missing: number[] } | null>(null);
+	let batchWarning = $state('');
+	let noteInput = $state<HTMLInputElement | null>(null);
+	let batchLoaded = false;
+	const pendingWeekend = $derived(queryReviews(items, { filter: 'weekend' }));
+	const remainingSeconds = $derived(
+		pendingWeekend.reduce((sum, i) => sum + (i.durationSeconds ?? 0), 0)
+	);
+	function restoreBatch() {
+		if (!weekend) return;
+		filter = 'weekend';
+		search = '';
+		queueSignal = '';
+		queueSort = 'inventory';
+		autoPlayOnSwitch = false;
+		let resume: string | null = null;
+		try {
+			resume = localStorage.getItem('studio.review.' + weekend.id);
+		} catch {
+			batchWarning = 'Resume unavailable in this browser.';
+		}
+		const target = pendingWeekend.findIndex((row) => row.sourceSha256 === resume);
+		selectByIndex(Math.max(0, target), false);
+	}
+	$effect(() => {
+		if (!weekend || filter !== 'weekend' || !selectedItem || loading) return;
+		try {
+			localStorage.setItem('studio.review.' + weekend.id, selectedItem.sourceSha256);
+		} catch {
+			batchWarning = 'Resume unavailable in this browser.';
+		}
+	});
+	async function timeNote() {
+		if (!selectedItem) return;
+		const note = [selectedItem.note.trimEnd(), '[' + formatDuration(currentTime) + '] ']
+			.filter(Boolean)
+			.join(' ');
+		if (note.length > 2000) {
+			error = 'Curator notes are limited to 2,000 characters.';
+			return;
+		}
+		detailsOpen = true;
+		updateField(selectedItem.sourceSha256, 'note', note);
+		await tick();
+		noteInput?.focus();
+		noteInput?.setSelectionRange(note.length, note.length);
+	}
+
+	const queueSortLabels = {
+		inventory: 'Intake order',
+		priority: 'Flagged first',
+		updated: 'Recently edited',
+		artist: 'Artist A–Z',
+		title: 'Title A–Z',
+		longest: 'Longest first',
+		shortest: 'Shortest first'
+	};
 	let search = $state('');
 	let selectedSha = $state('');
 	let selected = new SvelteSet<string>();
@@ -347,48 +396,14 @@
 		baseline = Object.fromEntries(rows.map((item) => [item.sourceSha256, editableSignature(item)]));
 	}
 
-	const visible = $derived.by(() => {
-		const needle = search.trim().toLowerCase();
-		return items.filter((item) => {
-			if (filter === 'branded' && !item.brandedPath) return false;
-			if (
-				filter === 'no_handle' &&
-				(Boolean(item.label.handle.trim()) ||
-					item.decision === 'approved' ||
-					item.decision === 'held')
-			)
-				return false;
-			if (filter === 'review' && !['pending', 'needs_correction'].includes(item.decision))
-				return false;
-			if (filter === 'held' && item.decision !== 'held') return false;
-			if (filter === 'premiere' && !item.isPremiere) return false;
-			if (
-				filter === 'bumper' &&
-				item.label.template !== 'bumper' &&
-				!(item.contentTags ?? []).includes('bumper')
-			)
-				return false;
-			if (filter === 'short_film' && !(item.contentTags ?? []).includes('short_film')) return false;
-			if (filter === 'episodic_short' && !(item.contentTags ?? []).includes('episodic_short'))
-				return false;
-			if (
-				filter === 'advisory' &&
-				!(item.contentTags ?? []).some((t) => ADVISORY_TAG_SET.has(t))
-			)
-				return false;
-			if (filter === 'approved' && item.decision !== 'approved') return false;
-			if (filter === 'flagged' && (!isFlagged(item) || item.decision === 'approved')) return false;
-			if (filter === 'test' && !item.isTest) return false;
-			if (filter !== 'test' && item.isTest) return false;
-			if (!needle) return true;
-			const tagText = (item.contentTags ?? [])
-				.map((t) => `${t} ${CONTENT_TAG_LABEL[t] ?? t}`)
-				.join(' ');
-			return `${item.label.title} ${item.label.artist} ${item.label.handle} ${item.fileName} ${tagText}`
-				.toLowerCase()
-				.includes(needle);
-		});
-	});
+	const visible = $derived(
+		queryReviews(items, {
+			filter,
+			query: search,
+			sort: queueSort,
+			signal: queueSignal || undefined
+		})
+	);
 
 	let selectedFilePath = $state<string | null>(null);
 	const selectedIndex = $derived(
@@ -396,43 +411,21 @@
 			selectedFilePath ? item.filePath === selectedFilePath : item.sourceSha256 === selectedSha
 		)
 	);
-	const selectedItem = $derived(
-		visible[selectedIndex] ?? visible[0] ?? null
-	);
+	const selectedItem = $derived(visible[selectedIndex] ?? visible[0] ?? null);
 
 	const realItems = $derived(items.filter((item) => !item.isTest));
-	const filterCounts = $derived.by(() => {
-		const count = (matcher: (item: BrandingReviewItem) => boolean) => items.filter(matcher).length;
-		return {
-			review: count((item) => !item.isTest && ['pending', 'needs_correction'].includes(item.decision)),
-			no_handle: count(
-				(item) =>
-					!item.isTest &&
-					!item.label.handle.trim() &&
-					item.decision !== 'approved' &&
-					item.decision !== 'held'
-			),
-			flagged: count((item) => !item.isTest && isFlagged(item) && item.decision !== 'approved'),
-			premiere: count((item) => !item.isTest && Boolean(item.isPremiere)),
-			bumper: count(
-				(item) =>
-					!item.isTest &&
-					(item.label.template === 'bumper' || (item.contentTags ?? []).includes('bumper'))
-			),
-			short_film: count((item) => !item.isTest && (item.contentTags ?? []).includes('short_film')),
-			episodic_short: count(
-				(item) => !item.isTest && (item.contentTags ?? []).includes('episodic_short')
-			),
-			advisory: count(
-				(item) => !item.isTest && (item.contentTags ?? []).some((t) => ADVISORY_TAG_SET.has(t))
-			),
-			held: count((item) => !item.isTest && item.decision === 'held'),
-			approved: count((item) => !item.isTest && item.decision === 'approved'),
-			branded: count((item) => !item.isTest && Boolean(item.brandedPath)),
-			all: realItems.length,
-			test: count((item) => item.isTest)
-		} satisfies Record<Filter, number>;
-	});
+	const filterCounts = $derived(
+		Object.fromEntries(
+			FILTERS.map(({ id }) => [id, items.filter((item) => matchesReview(item, id)).length])
+		) as Record<Filter, number>
+	);
+	const blockedReason = $derived(
+		filter === 'weekend' && selectedItem?.weekendChanged
+			? 'This preview or credit changed. Recheck it outside the saved collection.'
+			: selectedItem
+				? approvalBlocker(selectedItem)
+				: null
+	);
 
 	const readyCount = $derived(
 		realItems.filter(
@@ -558,10 +551,11 @@
 			signalDrawerOpen = false;
 		} else if (cmd.type === 'set_filter') {
 			const nextFilter = cmd.payload.filter;
-			if (
-				typeof nextFilter === 'string' &&
-				FILTERS.some((entry) => entry.id === nextFilter)
-			) {
+			const sort = reviewSorts.find((key) => key === cmd.payload.sort);
+			if (sort) queueSort = sort;
+			if (cmd.payload.signal !== undefined)
+				queueSignal = reviewSignals.find((key) => key === cmd.payload.signal) ?? '';
+			if (typeof nextFilter === 'string' && FILTERS.some((entry) => entry.id === nextFilter)) {
 				filter = nextFilter as Filter;
 			}
 			if (typeof cmd.payload.search === 'string') {
@@ -610,7 +604,7 @@
 	);
 	const previewSrc = $derived(
 		selectedItem
-			? `/api/branding/media?sha=${encodeURIComponent(selectedItem.sourceSha256)}&variant=${effectivePreviewVariant}&v=${mediaVersion}`
+			? `/api/branding/media?sha=${encodeURIComponent(selectedItem.sourceSha256)}&variant=${effectivePreviewVariant}&v=${mediaVersion}${effectivePreviewVariant === 'branded' && selectedItem.previewSha256 ? '&preview=' + selectedItem.previewSha256 : ''}`
 			: ''
 	);
 	const effectiveDuration = $derived(
@@ -647,7 +641,16 @@
 	async function scrollActiveRowIntoView(): Promise<void> {
 		await tick();
 		const activeEl = queueListEl?.querySelector<HTMLElement>('.queue-row.active');
-		activeEl?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+		// Scroll only the list. Scrolling all its ancestors on narrow screens hid the player.
+		if (!queueListEl || !activeEl) return;
+		const list = queueListEl.getBoundingClientRect();
+		const row = activeEl.getBoundingClientRect();
+		if (row.top < list.top) queueListEl.scrollTop += row.top - list.top;
+		else if (row.bottom > list.bottom) queueListEl.scrollTop += row.bottom - list.bottom;
+		if (window.matchMedia('(max-width: 1080px)').matches && filter === 'weekend') {
+			const grid = queueListEl.closest<HTMLElement>('.studio-grid');
+			if (grid) grid.scrollTop = 0;
+		}
 	}
 
 	function flushPendingAutosave(): void {
@@ -703,39 +706,44 @@
 
 	async function quickTriage(
 		item: BrandingReviewItem,
-		decision: 'approved' | 'held',
+		decision: BrandingReviewItem['decision'],
 		advance = true
 	): Promise<void> {
 		if (savingSha === item.sourceSha256) return;
-		if (decision === 'approved' && !item.brandedPath) {
-			error = 'Render a branded preview before approving for broadcast (click Save & Re-render).';
-			return;
+		if (decision === 'approved') {
+			const reason =
+				filter === 'weekend' && item.weekendChanged
+					? 'Review changed media or credits outside this collection.'
+					: approvalBlocker(item);
+			if (reason) {
+				error = reason;
+				return;
+			}
 		}
-		if (decision === 'approved' && !item.label.handle.trim()) {
-			error = 'Add a verified creator social handle before approving for broadcast.';
-			return;
-		}
-		if (decision === 'approved' && !researchReady(item.researchStatus)) {
-			error = 'Validate the label before approving.';
-			return;
-		}
-		const currentIdx = selectedIndex;
+		// Capture the successor before saving. An updated row may move under the active sort.
+		const currentIdx = visible.findIndex((row) => row.sourceSha256 === item.sourceSha256);
+		const successor = visible[currentIdx + 1]?.sourceSha256;
 		const ok = await saveItem(item, decision, { silent: true });
 		if (!ok) return;
-		flashSeekPulse(decision === 'approved' ? 'Approved' : 'Held');
-		if (decision === 'approved') {
-			showToast(
-				`Approved "${item.label.title}" — moved out of active review & queued for Showrunner Branded Library.`
+		const label = {
+			approved: 'Approved',
+			held: 'Held',
+			rejected: 'Rejected',
+			pending: 'Reopened',
+			needs_correction: 'Needs correction'
+		}[decision];
+		flashSeekPulse(label);
+		showToast(`${label} · ${item.label.title}`);
+		if (
+			advance &&
+			visible.length &&
+			(!selectedSha || selectedSha === item.sourceSha256 || selectedIndex < 0)
+		) {
+			const next = visible.findIndex((row) => row.sourceSha256 === successor);
+			selectByIndex(
+				next >= 0 ? next : Math.min(Math.max(0, currentIdx), visible.length - 1),
+				autoPlayOnSwitch
 			);
-		} else {
-			showToast(`Moved "${item.label.title}" to Held.`);
-		}
-		if (advance && visible.length > 0) {
-			const nextIdx =
-				filter === 'review' || filter === 'no_handle' || filter === 'flagged'
-					? Math.min(Math.max(0, currentIdx), visible.length - 1)
-					: Math.min(currentIdx + 1, visible.length - 1);
-			selectByIndex(nextIdx, autoPlayOnSwitch);
 		}
 	}
 
@@ -943,8 +951,26 @@
 			}
 			return;
 		}
+		if (event.repeat) return;
+		if (
+			selectedItem &&
+			!onInteractiveControl &&
+			['c', 'r', 't'].includes(event.key.toLowerCase())
+		) {
+			event.preventDefault();
+			if (event.key.toLowerCase() === 't') void timeNote();
+			else if (event.key.toLowerCase() === 'c') void quickTriage(selectedItem, 'needs_correction');
+			else if (window.confirm('Reject “' + selectedItem.label.title + '” and advance?'))
+				void quickTriage(selectedItem, 'rejected');
+			return;
+		}
 		// Rapid single-key triage: A = Approve & Next, H = Hold & Next
-		if ((event.key === 'a' || event.key === 'A') && !event.metaKey && !event.ctrlKey && !event.altKey) {
+		if (
+			(event.key === 'a' || event.key === 'A') &&
+			!event.metaKey &&
+			!event.ctrlKey &&
+			!event.altKey
+		) {
 			if (
 				selectedItem &&
 				selectedResearchReady &&
@@ -1310,6 +1336,17 @@
 			if (!response.ok || !data.ok) throw new Error(data.message ?? 'Branding review unavailable');
 			items = data.items;
 			rememberBaseline(items);
+			weekend = data.weekend ?? null;
+			batchWarning = data.weekendError ?? '';
+			if (
+				!batchLoaded &&
+				weekend &&
+				!pendingSelectSha &&
+				!pendingSelectFilePath &&
+				pendingWeekend.length
+			)
+				restoreBatch();
+			batchLoaded = true;
 			if (pendingSelectSha || pendingSelectFilePath) {
 				const deferred = items.find(
 					(item) =>
@@ -1352,16 +1389,42 @@
 			if (field === 'note' || field === 'reviewerName') {
 				return { ...item, saved: false, [field]: value };
 			}
-			return { ...item, saved: false, label: { ...item.label, [field]: value } };
+			return {
+				...item,
+				saved: false,
+				brandedPath: null,
+				label: { ...item.label, [field]: value },
+				...(item.decision === 'approved' ? { decision: 'pending' as const } : {}),
+				...(['title', 'artist', 'handle'].includes(field)
+					? { researchStatus: 'pending' as const, research: null }
+					: {})
+			};
 		});
 		scheduleAutosave(sha, 850);
 	}
 
 	function setDecision(item: BrandingReviewItem, decision: BrandingReviewItem['decision']): void {
-		items = items.map((row) =>
-			row.sourceSha256 === item.sourceSha256 ? { ...row, decision, saved: false } : row
-		);
-		scheduleAutosave(item.sourceSha256, 700);
+		void quickTriage(item, decision, false);
+	}
+
+	async function reloadConflictingRow(keepNote = false): Promise<void> {
+		const sha = conflictSha;
+		if (!sha || savingSha) return;
+		try {
+			const response = await fetch('/api/branding/review', { cache: 'no-store' });
+			const data = await response.json();
+			const row = data.items?.find((entry: BrandingReviewItem) => entry.sourceSha256 === sha);
+			if (!response.ok || !row) throw new Error('The saved video is unavailable.');
+			const draft = items.find((entry) => entry.sourceSha256 === sha)?.note ?? '';
+			if (keepNote && draft && draft !== row.note) recoveredNote = draft;
+			items = items.map((entry) => (entry.sourceSha256 === sha ? row : entry));
+			baseline = { ...baseline, [sha]: editableSignature(row) };
+			conflictSha = '';
+			error = '';
+			showToast('Loaded the latest saved review.');
+		} catch (cause) {
+			error = cause instanceof Error ? cause.message : String(cause);
+		}
 	}
 
 	async function togglePremiere(item: BrandingReviewItem): Promise<void> {
@@ -1539,29 +1602,41 @@
 					isPremiere: Boolean(item.isPremiere),
 					contentTags: item.contentTags ?? [],
 					dismissedFlags: item.dismissedFlags ?? [],
-					expectedUpdatedAt: item.updatedAt
+					expectedUpdatedAt: item.updatedAt,
+					expectedPreviewSha256: item.previewSha256,
+					expectedBatchId: filter === 'weekend' ? weekend?.id : undefined
 				})
 			});
 			const data = await response.json();
+			if (response.status === 409) conflictSha = item.sourceSha256;
 			if (!response.ok || !data.ok) throw new Error(data.message ?? 'Label save refused');
-			const nextItems = items.map((row) =>
-				row.sourceSha256 === item.sourceSha256
-					? {
-							...row,
-							saved: true,
-							decision: data.saved.decision,
-							isPremiere: Boolean(data.saved.isPremiere),
-							contentTags: Array.isArray(data.saved.contentTags) ? data.saved.contentTags : [],
-							dismissedFlags: Array.isArray(data.saved.dismissedFlags)
-								? data.saved.dismissedFlags
-								: [],
-							updatedAt: data.saved.updatedAt
-						}
-					: row
+			if (conflictSha === item.sourceSha256) conflictSha = '';
+			const submitted = {
+				...item,
+				decision: data.saved.decision,
+				approvalRefresh: undefined,
+				isPremiere: Boolean(data.saved.isPremiere),
+				contentTags: data.saved.contentTags ?? item.contentTags,
+				dismissedFlags: data.saved.dismissedFlags ?? item.dismissedFlags,
+				researchStatus: data.saved.researchStatus ?? item.researchStatus,
+				updatedAt: data.saved.updatedAt,
+				reviewerName: data.saved.reviewerName ?? item.reviewerName,
+				saved: true
+			};
+			const changedDuringSave = items.some(
+				(row) =>
+					row.sourceSha256 === item.sourceSha256 &&
+					editableSignature(row) !== editableSignature(item)
 			);
-			items = nextItems;
-			const savedRow = nextItems.find((row) => row.sourceSha256 === item.sourceSha256);
-			if (savedRow) baseline = { ...baseline, [item.sourceSha256]: editableSignature(savedRow) };
+			items = items.map((row) => {
+				if (row.sourceSha256 !== item.sourceSha256) return row;
+				return changedDuringSave
+					? { ...row, decision: submitted.decision, updatedAt: submitted.updatedAt }
+					: submitted;
+			});
+			// Only acknowledge the fields actually sent. Never mark keystrokes typed in flight as saved.
+			baseline = { ...baseline, [item.sourceSha256]: editableSignature(submitted) };
+			if (changedDuringSave) scheduleAutosave(item.sourceSha256);
 			if (options.silent) {
 				autoSavedSha = item.sourceSha256;
 			} else {
@@ -1584,6 +1659,14 @@
 	}
 
 	async function saveAndRerender(item: BrandingReviewItem): Promise<void> {
+		if (item.registryHold || item.probeError) {
+			error = approvalBlocker(item) ?? 'Check the source before rendering.';
+			return;
+		}
+		if (item.decision === 'held' || item.decision === 'rejected') {
+			error = 'Reopen this video before rendering a new preview.';
+			return;
+		}
 		if (!item.label.handle.trim()) {
 			error = 'Add a verified creator social handle before rendering a branded video.';
 			return;
@@ -1828,13 +1911,15 @@
 			},
 			{ id: 'all', label: 'All', ...(filterCounts.all > 0 ? { badge: filterCounts.all } : {}) }
 		]}
-		activeId={filter === 'review' ||
-		filter === 'flagged' ||
-		filter === 'approved' ||
-		filter === 'branded' ||
-		filter === 'all'
-			? filter
-			: 'all'}
+		activeId={filter === 'weekend'
+			? 'review'
+			: filter === 'review' ||
+				  filter === 'flagged' ||
+				  filter === 'approved' ||
+				  filter === 'branded' ||
+				  filter === 'all'
+				? filter
+				: 'all'}
 		onSelect={(id) => {
 			filter = id as Filter;
 			focusZone = 'queue';
@@ -2335,12 +2420,48 @@
 	{#if error}
 		<div class="error-banner" role="alert">
 			<span>{error}</span>
-			<button type="button" class="banner-dismiss" aria-label="Dismiss error" onclick={() => (error = '')}>
+			{#if conflictSha}
+				<button
+					type="button"
+					class="btn-mini"
+					onclick={() => void reloadConflictingRow(true)}
+					disabled={Boolean(savingSha)}>Reload and keep my note separately</button
+				>
+				<button
+					type="button"
+					class="btn-mini"
+					onclick={() => void reloadConflictingRow()}
+					disabled={Boolean(savingSha)}
+				>
+					Discard my edits to this video and reload
+				</button>
+			{/if}
+			<button
+				type="button"
+				class="banner-dismiss"
+				aria-label="Dismiss error"
+				onclick={() => (error = '')}
+			>
 				×
 			</button>
 		</div>
 	{/if}
 
+	{#if recoveredNote}
+		<div class="status-banner" role="status">
+			<label
+				>Recovered note · unsaved <input
+					aria-label="Recovered note"
+					readonly
+					value={recoveredNote}
+					onclick={(event) => event.currentTarget.select()}
+				/></label
+			>
+			<button type="button" class="btn-mini" onclick={() => (recoveredNote = '')}
+				>Dismiss note</button
+			>
+		</div>
+	{/if}
 	{#if job}
 		<div class="job-strip" aria-label="Re-brand job">
 			<div class="job-strip-meta">
@@ -2395,6 +2516,19 @@
 						onmousedown={() => (focusZone = 'monitor')}
 					>
 						<!-- All player controls sit strictly ABOVE the video frame so nothing ever covers the labels -->
+						{#if filter === 'weekend' && weekend}
+							<div class="mobile-progress">
+								<strong>Weekend · {selectedItem.weekendPosition} / {weekend.total}</strong>
+								{#if selectedItem.weekendChanged}
+									<span>Preview or credits changed. Recheck before deciding.</span>
+								{:else if selectedItem.creditNameReview}
+									<span
+										>Check credit · {selectedItem.creditProfile ?? selectedItem.label.artist} / {selectedItem.creditSheetName ??
+											'source sheet'}</span
+									>
+								{/if}
+							</div>
+						{/if}
 						<div class="player-bar">
 							<div class="source-tabs" role="tablist" aria-label="Video version">
 								<button
@@ -2547,7 +2681,7 @@
 								<video
 									bind:this={previewVideoEl}
 									src={previewSrc}
-									autoplay={autoPlayOnSwitch}
+									autoplay={autoPlayOnSwitch && filter !== 'weekend'}
 									muted={playerMuted}
 									preload="auto"
 									playsinline
@@ -2560,7 +2694,7 @@
 											const nextCmd = pendingPlayerCmd;
 											pendingPlayerCmd = null;
 											applyPlayerCommand(nextCmd);
-										} else if (pendingAutoPlay || autoPlayOnSwitch) {
+										} else if (pendingAutoPlay || (autoPlayOnSwitch && filter !== 'weekend')) {
 											pendingAutoPlay = false;
 											void el.play().catch(() => {});
 										}
@@ -2658,13 +2792,22 @@
 										</button>
 									</span>
 								{/each}
+								{#if selectedItem.approvalRefresh}
+									<span class="badge warn" role="status">
+										{selectedItem.approvalRefresh === 'legacy' ? 'Earlier approval lacks a preview hash' : 'Preview changed'}
+										· Review again
+									</span>
+								{/if}
 								{#if selectedItem.label.template === 'bumper'}
 									<span class="badge accent">Bumper · Handle only</span>
 								{/if}
 								{#if selectedItem.analysis}
 									<span class="badge {safetyBadgeClass(selectedItem.analysis.safetyStatus)}">
-										{SAFETY_LABEL[selectedItem.analysis.safetyStatus] ??
-											selectedItem.analysis.safetyStatus}
+										{selectedItem.analysis.safetyReasons?.includes('gore_not_modelled_locally') &&
+										selectedItem.analysis.safetyStatus === 'clear'
+											? 'NSFW clear · Check violence'
+											: (SAFETY_LABEL[selectedItem.analysis.safetyStatus] ??
+												selectedItem.analysis.safetyStatus)}
 									</span>
 								{:else}
 									<span class="badge neutral">QC pending</span>
@@ -2785,6 +2928,7 @@
 								<select
 									aria-label={`${selectedItem.fileName} decision`}
 									value={selectedItem.decision}
+									disabled={savingSha === selectedItem.sourceSha256}
 									onchange={(event) =>
 										setDecision(
 											selectedItem,
@@ -2792,29 +2936,30 @@
 										)}
 								>
 									<option value="pending">Pending</option>
-									<option value="approved">Approved</option>
+									<option value="approved" disabled={Boolean(blockedReason)}>Approved</option>
 									<option value="needs_correction">Needs correction</option>
 									<option value="held">Held</option>
+									<option value="rejected">Rejected</option>
 								</select>
 							</label>
 						</div>
 
+						{#if blockedReason}
+							<span class="review-help" role="status">{blockedReason}</span>
+						{/if}
 						<div class="editor-footer">
 							<div class="editor-primary-actions">
 								<button
 									type="button"
 									class="btn-primary"
 									onclick={() => void saveAndRerender(selectedItem)}
-									disabled={
+									disabled={Boolean(selectedItem.registryHold || selectedItem.probeError) ||
 										rerenderingSha === selectedItem.sourceSha256 ||
 										savingSha === selectedItem.sourceSha256 ||
-										job?.status === 'running'
-									}
-									title={
-										job?.status === 'running'
-											? 'Wait for the active re-brand job to finish'
-											: 'Save edits and re-render this video (⌘↵)'
-									}
+										job?.status === 'running'}
+									title={job?.status === 'running'
+										? 'Wait for the active re-brand job to finish'
+										: 'Save edits and re-render this video (⌘↵)'}
 								>
 									{rerenderingSha === selectedItem.sourceSha256
 										? 'Starting render…'
@@ -2856,24 +3001,27 @@
 									type="button"
 									class="btn-approve"
 									onclick={() => void quickTriage(selectedItem, 'approved', true)}
-									disabled={
-										savingSha === selectedItem.sourceSha256 ||
-										!selectedResearchReady ||
-										!selectedItem.brandedPath ||
-										!selectedItem.label.handle.trim()
-									}
-									title={
-										!selectedItem.brandedPath
-											? 'Render a branded preview before approving for broadcast'
-											: !selectedItem.label.handle.trim()
-												? 'Add a creator social handle before approving for broadcast'
-												: !selectedResearchReady
-													? 'Run SIGNAL validation before approving for broadcast'
-													: 'Approve for broadcast & advance (A)'
-									}
+									disabled={savingSha === selectedItem.sourceSha256 || Boolean(blockedReason)}
+									title={blockedReason ?? 'Approve for broadcast and advance (A)'}
 								>
 									Approve &amp; Next
 								</button>
+								{#if selectedItem.decision === 'rejected'}
+									<button
+										type="button"
+										class="btn-ghost"
+										disabled={Boolean(savingSha)}
+										onclick={() => void quickTriage(selectedItem, 'pending')}>Reopen</button
+									>
+								{:else}
+									<button
+										type="button"
+										class="btn-ghost btn-reject"
+										disabled={Boolean(savingSha)}
+										title="Move to Rejected. Reopen from the Rejected tab."
+										onclick={() => void quickTriage(selectedItem, 'rejected')}>Reject</button
+									>
+								{/if}
 								{#if selectedItem.decision !== 'held'}
 									<button
 										type="button"
@@ -2899,6 +3047,18 @@
 
 						{#if detailsOpen}
 							<div class="details-drawer">
+								{#if selectedItem.creditStatus === 'declared'}
+									<p class="review-help">
+										Creator declared locally. Verify registration and credits before delivery.
+									</p>
+								{:else if selectedItem.splitSheetId}
+									<p class="review-help">Source split sheet · {selectedItem.splitSheetId}</p>
+								{/if}
+								<p class="review-help">
+									QC · {selectedItem.analysis?.safetyStatus ?? 'Not analyzed'} &nbsp; Editorial · {selectedItem.decision}
+									&nbsp; Rights · {selectedItem.rightsSide ?? 'Check source'} &nbsp; Delivery · verify
+									per destination
+								</p>
 								<div class="details-grid">
 									<label class="field">
 										<span>Label style</span>
@@ -2919,9 +3079,17 @@
 										</select>
 									</label>
 									<label class="field">
-										<span>Curator note</span>
+										<span class="field-head"
+											>Curator note <button
+												type="button"
+												class="link-btn"
+												onclick={() => void timeNote()}>+ Timecode (T)</button
+											></span
+										>
 										<input
 											aria-label={`${selectedItem.fileName} note`}
+											bind:this={noteInput}
+											maxlength="2000"
 											placeholder="Optional review note"
 											value={selectedItem.note}
 											oninput={(event) =>
@@ -3064,11 +3232,47 @@
 				onmousedown={() => (focusZone = 'queue')}
 			>
 				<div class="queue-controls">
+					{#if batchWarning}<span role="alert" class="review-help">{batchWarning}</span>{/if}
+					{#if weekend && filter === 'weekend'}
+						<section class="weekend-summary" aria-label="Weekend progress">
+							<strong>Weekend · {selectedItem?.weekendPosition ?? '–'} / {weekend.total}</strong>
+							<button
+								type="button"
+								class="btn-mini"
+								onclick={() => selectByIndex(selectedIndex + 1, false)}
+								disabled={selectedIndex < 0 || selectedIndex + 1 >= visible.length}
+								>Next only</button
+							>
+							<span
+								>{pendingWeekend.length} pending · {formatDuration(Math.round(remainingSeconds))} · {pendingWeekend.filter(
+									(i) => i.researchStatus !== 'verified'
+								).length} labels · {pendingWeekend.filter((i) => i.creditNameReview).length} names</span
+							>
+							{#if weekend.missing.length}<span role="alert"
+									>Missing original positions {weekend.missing.join(', ')}</span
+								>{/if}
+							{#if selectedItem?.weekendChanged}<span role="alert"
+									>Media or credit changed. Recheck before approval.</span
+								>
+							{:else if selectedItem?.creditNameReview}
+								<span class="credit-check"
+									>Check credit · {selectedItem.creditProfile ??
+										selectedItem.label.artist}{selectedItem.creditSheetName
+										? ' / ' + selectedItem.creditSheetName
+										: ' / source sheet'}</span
+								>
+							{/if}
+							<span>Reviewer · {selectedItem?.reviewerName?.trim() || 'Unassigned'}</span>
+							<span class="desktop-keys"
+								>↑ ↓ Browse · T Note · A Approve · H Hold · C Correct · R Reject</span
+							>
+						</section>
+					{/if}
 					<div class="queue-search-row">
 						<input
 							class="search-input"
 							type="search"
-							placeholder="Search title, artist, or handle…"
+							placeholder="Title, artist, flag, reviewer or note…"
 							aria-label="Search branding review"
 							value={search}
 							oninput={(event) => (search = event.currentTarget.value)}
@@ -3083,15 +3287,42 @@
 							Reload
 						</button>
 					</div>
+					<div class="queue-search-row">
+						<select
+							disabled={filter === 'weekend'}
+							class="search-input"
+							aria-label="Sort review queue"
+							bind:value={queueSort}
+						>
+							{#each reviewSorts as key (key)}
+								<option value={key}
+									>{filter === 'weekend' && key === 'inventory'
+										? 'Saved order'
+										: queueSortLabels[key]}</option
+								>
+							{/each}
+						</select>
+						<select class="search-input" aria-label="Filter by QC flag" bind:value={queueSignal}>
+							<option value="">All QC flags</option>
+							{#each reviewSignals as key (key)}
+								<option value={key}
+									>{CONTEXT_FLAG_LABEL[key] ?? SAFETY_LABEL[key] ?? 'Not analyzed'}</option
+								>
+							{/each}
+						</select>
+					</div>
 					<div class="filter-tabs" role="tablist" aria-label="Filter queue">
 						{#each FILTERS as option (option.id)}
-							{#if option.id !== 'test' || filterCounts.test > 0}
+							{#if (option.id !== 'test' || filterCounts.test > 0) && (option.id !== 'weekend' || weekend)}
 								<button
 									type="button"
 									role="tab"
 									aria-selected={filter === option.id}
 									class:active={filter === option.id}
-									onclick={() => (filter = option.id)}
+									onclick={() => {
+										if (option.id === 'weekend') restoreBatch();
+										else filter = option.id;
+									}}
 								>
 									{option.label}
 									<span class="tab-count">{filterCounts[option.id]}</span>
@@ -3102,7 +3333,11 @@
 				</div>
 
 				<div class="queue-meta">
-					<span>Showing {visible.length} of {filter === 'test' ? filterCounts.test : realItems.length}</span>
+					<span aria-live="polite"
+						>Showing {visible.length} of {filter === 'test'
+							? filterCounts.test
+							: realItems.length}</span
+					>
 					<div class="queue-meta-right">
 						<span class="zone-chip" class:active={focusZone === 'queue'}>
 							{focusZone === 'queue' ? '← Intro · → Outro' : 'Click for Intro/Outro'}
@@ -3137,25 +3372,35 @@
 								onclick={(event) => event.stopPropagation()}
 								onchange={() => toggleSelected(item.sourceSha256)}
 							/>
-							<button
-								type="button"
-								class="row-main"
-								onclick={() => selectItem(item, 'queue')}
-							>
+							<button type="button" class="row-main" onclick={() => selectItem(item, 'queue')}>
 								<div class="row-top">
 									<strong class="row-title" title={item.label.title}>{item.label.title}</strong>
 									<span class="row-dur">{formatDuration(item.durationSeconds)}</span>
 								</div>
-								<div class="row-sub" title={item.label.handle ? `${item.label.artist} · ${item.label.handle}` : item.label.artist}>
+								<div
+									class="row-sub"
+									title={item.label.handle
+										? `${item.label.artist} · ${item.label.handle}`
+										: item.label.artist}
+								>
 									<span>
-										{item.label.artist}{#if item.label.handle} · {item.label.handle}{/if}
+										{item.label.artist}{#if item.label.handle}
+											· {item.label.handle}{/if}
 									</span>
 								</div>
+								{#if item.reviewerName && item.reviewerName !== 'Auto-Pilot'}
+									<div class="row-sub" title={item.note}>
+										{item.reviewerName}{item.note ? ` · ${item.note}` : ''}
+									</div>
+								{/if}
 								<div class="row-pills">
 									{#if item.brandedPath}
 										<span class="mini-pill ok">Branded</span>
 									{:else}
 										<span class="mini-pill neutral">Raw</span>
+									{/if}
+									{#if item.creditStatus === 'declared'}
+										<span class="mini-pill warn">Credit unverified</span>
 									{/if}
 									{#if item.isPremiere}
 										<span class="mini-pill accent">★ Premiere</span>
@@ -3171,6 +3416,14 @@
 											{SAFETY_LABEL[item.analysis.safetyStatus] ?? item.analysis.safetyStatus}
 										</span>
 									{/if}
+									{#if item.registryHold}
+										<span class="mini-pill danger">Registry hold</span>
+									{:else if item.creditNameReview}
+										<span class="mini-pill warn">Check credit name</span>
+									{/if}
+									{#if item.probeError === 'missing_video_stream'}
+										<span class="mini-pill danger">No video stream</span>
+									{/if}
 									{#if flagged}
 										{#each item.contextFlags ?? [] as flag (flag)}
 											<span class="mini-pill warn">{CONTEXT_FLAG_LABEL[flag] ?? flag}</span>
@@ -3178,6 +3431,8 @@
 									{/if}
 									{#if item.decision === 'approved'}
 										<span class="mini-pill accent">Approved</span>
+									{:else if item.decision === 'rejected'}
+										<span class="mini-pill danger">Rejected</span>
 									{:else if item.decision === 'held'}
 										<span class="mini-pill warn">Held</span>
 									{:else if item.decision === 'needs_correction'}
@@ -3190,7 +3445,20 @@
 							</span>
 						</li>
 					{:else}
-						<li class="queue-empty">No videos in this view.</li>
+						<li class="queue-empty">
+							{filter === 'weekend' && !pendingWeekend.length
+								? 'No pending videos left in this collection.'
+								: 'No videos in this view.'}
+							<button
+								class="btn-mini"
+								type="button"
+								onclick={() => {
+									filter = 'all';
+									search = '';
+									queueSignal = '';
+								}}>Clear filters</button
+							>
+						</li>
 					{/each}
 				</ul>
 			</aside>
@@ -3805,6 +4073,11 @@
 		outline-offset: 1px;
 		border-color: var(--color-accent-interactive);
 	}
+	.review-help {
+		overflow-wrap: anywhere;
+		color: var(--color-text-secondary);
+		font-size: var(--text-caption);
+	}
 	.editor-footer {
 		display: flex;
 		justify-content: space-between;
@@ -3925,6 +4198,35 @@
 		overflow: hidden;
 		transition: border-color 140ms ease;
 	}
+	.weekend-summary {
+		display: grid;
+		grid-template-columns: 1fr auto;
+		align-items: center;
+		gap: 0.25rem;
+		padding: 0.5rem 0.6rem;
+		border-radius: var(--radius-md);
+		border: 1px solid var(--color-border-subtle);
+		font-size: 0.78rem;
+		line-height: 1.4;
+		background: var(--color-surface-card);
+	}
+	.weekend-summary span {
+		grid-column: 1/-1;
+		overflow-wrap: anywhere;
+	}
+	.weekend-summary strong {
+		font-size: 0.92rem;
+	}
+	.weekend-summary .credit-check {
+		color: var(--color-status-warn);
+		font-weight: 600;
+	}
+	.queue-search-row .search-input {
+		min-width: 0;
+	}
+	.btn-ghost.btn-reject {
+		color: var(--color-status-danger);
+	}
 	.queue-controls {
 		display: grid;
 		gap: 0.5rem;
@@ -4024,6 +4326,7 @@
 		cursor: pointer;
 	}
 	.row-main {
+		grid-template-columns: minmax(0, 1fr);
 		border: 0;
 		background: transparent;
 		color: inherit;
@@ -4036,12 +4339,14 @@
 		min-width: 0;
 	}
 	.row-top {
+		min-width: 0;
 		display: flex;
 		justify-content: space-between;
 		align-items: baseline;
 		gap: 0.4rem;
 	}
 	.row-title {
+		min-width: 0;
 		font-size: var(--text-xs);
 		font-weight: 600;
 		color: var(--color-text-primary);
@@ -4331,17 +4636,50 @@
 		font-size: var(--text-xs);
 		color: var(--color-text-muted);
 	}
+	.mobile-progress {
+		display: none;
+	}
 	@media (max-width: 1080px) {
+		.desktop-keys {
+			display: none;
+		}
+		.mobile-progress {
+			display: grid;
+			gap: 0.25rem;
+			font-size: var(--text-xs);
+			line-height: 1.35;
+			overflow-wrap: anywhere;
+		}
+		.mobile-progress span {
+			color: var(--color-status-warn);
+		}
+		.caption-title {
+			min-width: 0;
+		}
 		.studio-grid {
-			grid-template-columns: 1fr;
+			grid-template-columns: minmax(0, 1fr);
+			grid-auto-rows: max-content;
+			align-content: start;
 			overflow: auto;
 		}
 		.stage-pane {
+			min-width: 0;
 			overflow: visible;
 		}
 		.queue-pane {
-			overflow: visible;
-			max-height: none;
+			min-width: 0;
+			overflow: hidden;
+		}
+		.queue-list {
+			flex: none;
+			max-height: 60vh;
+		}
+		.queue-row {
+			flex-shrink: 0;
+		}
+		.queue-meta,
+		.editor-head {
+			flex-wrap: wrap;
 		}
 		.editor-fields,
 		.details-grid {

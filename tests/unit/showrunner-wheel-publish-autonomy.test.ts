@@ -83,132 +83,207 @@ describe('showrunner-wheel-publish autonomous 1-approval pipeline', () => {
 		expect(result.channels[0]?.id).toBe('channel-prod-default');
 	});
 
-	it.each([
-		{ deferred: true },
-		{ code: 'WHEEL_NOT_READY', informational: true }
-	])('waits after HTTP 409 %j and auto-attaches when HLS hits ready', async (pendingReply) => {
-		const outDir = join(workDir, 'out');
-		const playlistId = 'did:webvh:test:playlist:auto1';
-		const seedRecord: CompilationBroadcastRecord = {
-			compId: 'comp-99',
-			title: 'Friday Features | Autonomy Test',
-			planDigest: 'a'.repeat(64),
-			masterSha256: 'b'.repeat(64),
-			masterPath: join(workDir, 'master.mp4'),
-			phase: 'encoding_hls',
-			percent: 92,
-			message: 'HLS encoding in progress',
-			error: null,
-			playlistId,
-			playlistDid: playlistId,
-			wheelContentDid: 'did:webvh:prod.ocmeregistry.com:content:upload-test',
-			wheelMediaDid: 'did:webvh:prod.ocmeregistry.com:media:upload-test',
-			wheelStorageKey: 'creators/test/master.mp4',
-			hlsStatus: 'pending',
-			hlsPercent: 40,
-			hlsStageLabel: 'Transcoding',
-			hlsEtaLabel: '2m',
-			channelId: 'channel-prod-default',
-			channelName: 'The AI Music and Video Channel',
-			channelAttachStatus: 'none',
-			showrunnerBaseUrl: 'https://musicvideoshow.ai',
-			startedAt: new Date().toISOString(),
-			updatedAt: new Date().toISOString(),
-			completedAt: null
-		};
-		const { mkdirSync } = await import('node:fs');
-		mkdirSync(outDir, { recursive: true });
-		writeFileSync(
-			join(outDir, 'broadcast-publish-state.json'),
-			JSON.stringify({
-				schema: 'aimvs-broadcast-publish-state/v1',
+	it.each([{ deferred: true }, { code: 'WHEEL_NOT_READY', informational: true }])(
+		'waits after HTTP 409 %j and auto-attaches when HLS hits ready',
+		async (pendingReply) => {
+			const outDir = join(workDir, 'out');
+			const playlistId = 'did:webvh:test:playlist:auto1';
+			const seedRecord: CompilationBroadcastRecord = {
+				compId: 'comp-99',
+				title: 'Friday Features | Autonomy Test',
+				planDigest: 'a'.repeat(64),
+				masterSha256: 'b'.repeat(64),
+				masterPath: join(workDir, 'master.mp4'),
+				phase: 'encoding_hls',
+				percent: 92,
+				message: 'HLS encoding in progress',
+				error: null,
+				playlistId,
+				playlistDid: playlistId,
+				wheelContentDid: 'did:webvh:prod.ocmeregistry.com:content:upload-test',
+				wheelMediaDid: 'did:webvh:prod.ocmeregistry.com:media:upload-test',
+				wheelStorageKey: 'creators/test/master.mp4',
+				hlsStatus: 'pending',
+				hlsPercent: 40,
+				hlsStageLabel: 'Transcoding',
+				hlsEtaLabel: '2m',
+				channelId: 'channel-prod-default',
+				channelName: 'The AI Music and Video Channel',
+				channelAttachStatus: 'none',
+				showrunnerBaseUrl: 'https://musicvideoshow.ai',
+				startedAt: new Date().toISOString(),
 				updatedAt: new Date().toISOString(),
-				records: { 'comp-99': seedRecord }
-			})
-		);
+				completedAt: null
+			};
+			const { mkdirSync } = await import('node:fs');
+			mkdirSync(outDir, { recursive: true });
+			writeFileSync(
+				join(outDir, 'broadcast-publish-state.json'),
+				JSON.stringify({
+					schema: 'aimvs-broadcast-publish-state/v1',
+					updatedAt: new Date().toISOString(),
+					records: { 'comp-99': seedRecord }
+				})
+			);
 
-		let hlsReady = false;
-		let attachmentReply: unknown = {};
-		let addCalls = 0;
-		const mockFetch: typeof fetch = async (resource) => {
-			const url = typeof resource === 'string' ? resource : resource instanceof URL ? resource.href : resource.url;
-			if (url.endsWith('/api/showrunner/playlists/add-to-channel')) {
-				addCalls += 1;
-				if (!hlsReady) {
+			let hlsReady = false;
+			let attachmentReply: unknown = {};
+			let addCalls = 0;
+			const mockFetch: typeof fetch = async (resource) => {
+				const url =
+					typeof resource === 'string'
+						? resource
+						: resource instanceof URL
+							? resource.href
+							: resource.url;
+				if (url.endsWith('/api/showrunner/playlists/add-to-channel')) {
+					addCalls += 1;
+					if (!hlsReady) {
+						return new Response(
+							JSON.stringify({
+								success: false,
+								...pendingReply,
+								error: 'Queued — retry Add to Channel after HLS is ready.'
+							}),
+							{ status: 409, headers: { 'content-type': 'application/json' } }
+						);
+					}
+					return Response.json(attachmentReply);
+				}
+				if (url.includes('/wheel/transcode-status')) {
 					return new Response(
 						JSON.stringify({
-							success: false,
-							...pendingReply,
-							error: 'Queued — retry Add to Channel after HLS is ready.'
+							success: true,
+							hlsStatus: hlsReady ? 'ready' : 'pending',
+							job: { percent: hlsReady ? 100 : 50, stageLabel: 'Transcoding' }
 						}),
-						{ status: 409, headers: { 'content-type': 'application/json' } }
+						{ status: 200, headers: { 'content-type': 'application/json' } }
 					);
 				}
-				return Response.json(attachmentReply);
+				return new Response(JSON.stringify({ ok: true }), { status: 200 });
+			};
+
+			const mgr = getShowrunnerWheelPublishManager();
+			const deferred = await mgr.attachChannel({
+				outDir,
+				compId: 'comp-99',
+				channelId: 'channel-prod-default',
+				channelName: 'The AI Music and Video Channel',
+				fetchFn: mockFetch
+			});
+			expect(deferred.channelAttachStatus).toBe('deferred_pending_hls');
+			expect(deferred.phase).toBe('encoding_hls');
+			expect(deferred.error).toBeNull();
+			expect(addCalls).toBe(1);
+
+			// Flip HLS to ready -> polling automatically triggers add-to-channel!
+			hlsReady = true;
+			const status = await mgr.getStatus(outDir, 'comp-99', {
+				pollRemoteHls: true,
+				fetchFn: mockFetch
+			});
+			expect(addCalls).toBe(2);
+			expect(status['comp-99']?.phase).toBe('ready_for_broadcast');
+			expect(status['comp-99']?.channelAttachStatus).toBe('failed');
+			expect(status['comp-99']?.broadcastDid).toBeUndefined();
+			expect(archiveAndPrunePublishedWheelAsync).not.toHaveBeenCalled();
+
+			const attach = () =>
+				mgr.attachChannel({
+					outDir,
+					compId: 'comp-99',
+					channelId: 'channel-prod-default',
+					fetchFn: mockFetch
+				});
+			const broadcastDid = 'did:webvh:prod.ocmeregistry.com:broadcast:auto-live-1';
+			const channelId = 'channel-prod-default';
+			const broadcast = { id: broadcastDid, broadcastDid, channelId };
+			for (const partialReply of [
+				{ success: true, deferred: false, data: { playlistId: 'other', channelId, broadcast } },
+				{ success: true, deferred: false, data: { playlistId, broadcast } },
+				{ success: true, deferred: false, data: { channelId, broadcast } },
+				{
+					success: true,
+					deferred: false,
+					data: { playlistId, channelId, broadcast: { ...broadcast, channelId: 'other' } }
+				},
+				{
+					success: true,
+					deferred: false,
+					data: { playlistId, channelId, broadcast: { ...broadcast, id: 'other' } }
+				},
+				{ success: true, deferred: false },
+				{ success: true, deferred: false, data: { broadcast: { id: 'opaque-id' } } },
+				{
+					success: true,
+					deferred: false,
+					data: {
+						channelId: 'wrong',
+						broadcast: {
+							broadcastDid: 'did:webvh:prod.ocmeregistry.com:broadcast:wrong-channel'
+						}
+					}
+				}
+			]) {
+				attachmentReply = partialReply;
+				await expect(attach()).rejects.toMatchObject({
+					status: 502,
+					code: 'attach_channel_unconfirmed'
+				});
 			}
-			if (url.includes('/wheel/transcode-status')) {
-				return new Response(
-					JSON.stringify({
-						success: true,
-						hlsStatus: hlsReady ? 'ready' : 'pending',
-						job: { percent: hlsReady ? 100 : 50, stageLabel: 'Transcoding' }
-					}),
-					{ status: 200, headers: { 'content-type': 'application/json' } }
-				);
-			}
-			return new Response(JSON.stringify({ ok: true }), { status: 200 });
-		};
+			expect(archiveAndPrunePublishedWheelAsync).not.toHaveBeenCalled();
 
-		const mgr = getShowrunnerWheelPublishManager();
-		const deferred = await mgr.attachChannel({
-			outDir,
-			compId: 'comp-99',
-			channelId: 'channel-prod-default',
-			channelName: 'The AI Music and Video Channel',
-			fetchFn: mockFetch
-		});
-		expect(deferred.channelAttachStatus).toBe('deferred_pending_hls');
-		expect(deferred.phase).toBe('encoding_hls');
-		expect(deferred.error).toBeNull();
-		expect(addCalls).toBe(1);
-
-		// Flip HLS to ready -> polling automatically triggers add-to-channel!
-		hlsReady = true;
-		const status = await mgr.getStatus(outDir, 'comp-99', { pollRemoteHls: true, fetchFn: mockFetch });
-		expect(addCalls).toBe(2);
-		expect(status['comp-99']?.phase).toBe('ready_for_broadcast');
-		expect(status['comp-99']?.channelAttachStatus).toBe('failed');
-		expect(status['comp-99']?.broadcastDid).toBeUndefined();
-		expect(archiveAndPrunePublishedWheelAsync).not.toHaveBeenCalled();
-
-		const attach = () => mgr.attachChannel({
-			outDir, compId: 'comp-99', channelId: 'channel-prod-default', fetchFn: mockFetch
-		});
-		const broadcastDid = 'did:webvh:prod.ocmeregistry.com:broadcast:auto-live-1';
-		const channelId = 'channel-prod-default';
-		const broadcast = { id: broadcastDid, broadcastDid, channelId };
-		for (const partialReply of [
-			{ success: true, deferred: false, data: { playlistId: 'other', channelId, broadcast } },
-			{ success: true, deferred: false, data: { playlistId, broadcast } },
-			{ success: true, deferred: false, data: { channelId, broadcast } },
-			{ success: true, deferred: false, data: { playlistId, channelId, broadcast: { ...broadcast, channelId: 'other' } } },
-			{ success: true, deferred: false, data: { playlistId, channelId, broadcast: { ...broadcast, id: 'other' } } },
-			{ success: true, deferred: false },
-			{ success: true, deferred: false, data: { broadcast: { id: 'opaque-id' } } },
-			{ success: true, deferred: false, data: { channelId: 'wrong', broadcast: {
-				broadcastDid: 'did:webvh:prod.ocmeregistry.com:broadcast:wrong-channel'
-			} } }
-		]) {
-			attachmentReply = partialReply;
-			await expect(attach()).rejects.toMatchObject({ status: 502, code: 'attach_channel_unconfirmed' });
+			attachmentReply = {
+				success: true,
+				deferred: false,
+				data: { playlistId, channelId, broadcast }
+			};
+			const attached = await attach();
+			expect(attached).toMatchObject({
+				phase: 'published_to_broadcaster',
+				channelAttachStatus: 'published',
+				broadcastDid
+			});
+			expect(archiveAndPrunePublishedWheelAsync).not.toHaveBeenCalled();
+			const confirmedCalls = addCalls;
+			await attach();
+			expect(addCalls).toBe(confirmedCalls);
+			const other = { outDir, compId: 'comp-99', channelId: 'studio-two' };
+			await expect(mgr.attachChannel({ ...other, fetchFn: mockFetch })).rejects.toThrow(
+				/confirmed/
+			);
+			const receipts = mgr.getPersistedRecords(outDir)['comp-99'].destinations!;
+			expect(receipts).toMatchObject([
+				{ channelId, status: 'published', broadcastDid },
+				{ channelId: 'studio-two', status: 'failed' }
+			]);
+			const secondDid = 'did:webvh:prod.ocmeregistry.com:broadcast:destination2';
+			let posts = 0;
+			const recovered = await mgr.attachChannel({
+				...other,
+				fetchFn: async (url) => {
+					if (String(url).endsWith('/add-to-channel')) {
+						posts++;
+						throw new Error('response dropped');
+					}
+					if (String(url).endsWith('/airings'))
+						return Response.json({
+							success: true,
+							data: {
+								playlistDid: playlistId,
+								summary: { publicationState: 'aired' },
+								records: [
+									{ playlistDid: playlistId, channelId: 'studio-two', broadcastDid: secondDid }
+								]
+							}
+						});
+					throw Error('unexpected endpoint');
+				}
+			});
+			expect(posts).toBe(1);
+			expect(recovered.destinations?.map((d) => d.broadcastDid)).toEqual([broadcastDid, secondDid]);
 		}
-		expect(archiveAndPrunePublishedWheelAsync).not.toHaveBeenCalled();
-
-		attachmentReply = { success: true, deferred: false, data: { playlistId, channelId, broadcast } };
-		const attached = await attach();
-		expect(attached).toMatchObject({ phase: 'published_to_broadcaster', channelAttachStatus: 'published', broadcastDid });
-		expect(archiveAndPrunePublishedWheelAsync).not.toHaveBeenCalled();
-	});
+	);
 
 	it('does not reconcile, poll, attach or prune on disabled startup', async () => {
 		const outDir = join(workDir, 'disabled');

@@ -8,6 +8,7 @@ import { link, mkdir, mkdtemp, readFile, rename, rm, stat, statfs, writeFile } f
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Program, ProgramMedia, ProgramPlan } from './dj-sets-program.mts';
+import { RENDER_PCM } from './dj-sets-runtime.mjs';
 import { readSavedProduction } from './dj-sets-production-gate.mts';
 import {
 	acquireProductionLock,
@@ -24,7 +25,7 @@ const OUT = resolve(
 );
 const WIDTH = Number(process.env.DJ_SETS_WIDTH ?? 1920);
 const HEIGHT = Number(process.env.DJ_SETS_HEIGHT ?? 1080);
-const SAMPLE_RATE = 48_000;
+const SAMPLE_RATE = RENDER_PCM.sampleRate;
 const ENCODER =
 	process.env.DJ_SETS_VIDEO_ENCODER ??
 	(process.platform === 'darwin' ? 'h264_videotoolbox' : 'libx264');
@@ -139,7 +140,7 @@ async function renderSegment(options: {
 	].join(',');
 	const audio = [
 		'asetpts=PTS-STARTPTS',
-		`aresample=${SAMPLE_RATE}`,
+		`aresample=${SAMPLE_RATE}:osf=flt`,
 		...(gainDb ? [`volume=${gainDb}dB`] : []),
 		...(audioFadeInSec > 0 ? [`afade=t=in:d=${audioFadeInSec}`] : []),
 		...(audioFadeOutSec > 0 ? [`afade=t=out:st=${endFade}:d=${audioFadeOutSec}:curve=${audioCurve}`] : []),
@@ -177,11 +178,13 @@ async function renderSegment(options: {
 		'-map',
 		'[a]',
 		'-c:a',
-		'pcm_s24le',
+		RENDER_PCM.format,
 		'-ar',
 		String(SAMPLE_RATE),
 		'-ac',
-		'2',
+		String(RENDER_PCM.channels),
+		'-rf64',
+		'auto',
 		audioPath
 	]);
 	const [videoStreams, audioStreams] = await Promise.all([
@@ -333,7 +336,7 @@ export async function renderComp(
 						gainDb,
 						width: WIDTH,
 						height: HEIGHT,
-						sampleRate: SAMPLE_RATE,
+						pcm: RENDER_PCM,
 						encoder: ENCODER,
 						bitrate: VIDEO_BITRATE
 					})
@@ -454,11 +457,13 @@ export async function renderComp(
 				'-map',
 				'[a_pcm]',
 				'-c:a',
-				'pcm_s24le',
+				RENDER_PCM.format,
 				'-ar',
 				String(SAMPLE_RATE),
 				'-ac',
-				'2',
+				String(RENDER_PCM.channels),
+				'-rf64',
+				'auto',
 				pcm,
 				'-map',
 				'[v_final]',
@@ -514,6 +519,8 @@ export async function renderComp(
 				'0:a:0',
 				'-c:a',
 				'copy',
+				'-rf64',
+				'auto',
 				pcm
 			]);
 			await ffmpeg([
@@ -579,12 +586,24 @@ export async function renderComp(
 		}
 		const { size, mtimeMs } = await stat(draft);
 		const pcmInfo = await stat(pcm);
-		const pcmStreams = await probeStreams<{ codec_type: string; duration_ts: number }>(pcm);
+		const pcmStreams = await probeStreams<{
+			codec_type: string;
+			codec_name: string;
+			duration_ts: number;
+			time_base: string;
+			channels: number;
+		}>(pcm);
 		const pcmStream = pcmStreams.find((stream) => stream.codec_type === 'audio');
 		const effectiveTargetFrames = hasVisualXfade ? expectedVideoFrames : plan.targetFrames;
-		const effectivePcmSamples = hasVisualXfade
-			? (pcmStream?.duration_ts ?? sampleCount)
-			: audio.duration_ts;
+		if (
+			pcmStream?.codec_name !== RENDER_PCM.format ||
+			pcmStream.channels !== RENDER_PCM.channels ||
+			pcmStream.time_base !== `1/${SAMPLE_RATE}` ||
+			pcmStream.duration_ts !== sampleCount
+		) {
+			throw new Error('render_programme_pcm_mismatch');
+		}
+		const effectivePcmSamples = pcmStream.duration_ts;
 		const evidence = {
 			schema: 'aimvs-compilation/v1',
 			compId: comp.id,
@@ -600,7 +619,8 @@ export async function renderComp(
 				path: 'programme-audio.wav',
 				samples: effectivePcmSamples,
 				sampleRate: SAMPLE_RATE,
-				format: 'pcm_s24le',
+				format: pcmStream.codec_name,
+				version: RENDER_PCM.version,
 				bytes: pcmInfo.size,
 				mtimeMs: pcmInfo.mtimeMs
 			},

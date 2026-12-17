@@ -41,11 +41,10 @@ export function cascadeHandleToCreatorVideos(
 			continue;
 		}
 		try {
-			const nextDecision =
-				item.decision === 'needs_correction' &&
-				['verified', 'needs_review'].includes(item.researchStatus)
-					? 'approved'
-					: item.decision;
+			if (item.decision === 'approved') {
+				skippedCount += 1;
+				continue;
+			}
 			saveBrandingReview(runtime, {
 				sourceSha256: item.sourceSha256,
 				sourcePath: item.filePath,
@@ -54,7 +53,7 @@ export function cascadeHandleToCreatorVideos(
 				handle: handle.trim(),
 				platform: platform || item.label.platform || 'X',
 				template: item.label.template || 'collection-standard',
-				decision: nextDecision,
+				decision: item.decision,
 				note: item.note,
 				reviewerName: item.reviewerName || 'Curator',
 				expectedUpdatedAt: item.updatedAt

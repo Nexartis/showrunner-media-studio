@@ -1,12 +1,24 @@
 // SPDX-License-Identifier: MIT
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { BrandingReviewItem } from '../../src/lib/server/branding-service';
 import {
+	ShowrunnerBrandedUploadManager,
+	brandedVariantAction,
 	buildBrandedDescription,
 	buildBrandedPublishMetadata,
+	confirmedPendingVariant,
 	isRemoteUpToDate,
+	matchesVariantReceipt,
 	resolveOriginalContentDid
 } from '../../src/lib/server/showrunner-branded-upload';
+
+vi.mock('../../src/lib/server/local-showrunner-session', () => ({
+	readStoredDesktopSession: () => ({ plane: 'dev', showrunnerBaseUrl: 'https://test.invalid' }),
+	ensureFreshDesktopSession: async ({ session }: { session: unknown }) => ({ ok: true, session })
+}));
+vi.mock('../../src/lib/server/branding-service', () => ({
+	listBrandingReviews: () => ({ items: [] })
+}));
 
 function makeReviewItem(overrides: Partial<BrandingReviewItem> = {}): BrandingReviewItem {
 	return {
@@ -164,5 +176,72 @@ describe('showrunner-branded-upload helpers', () => {
 				item
 			)
 		).toBe(false);
+	});
+});
+
+it('accepts only an exact registered or approved variant receipt', () => {
+	const hash = 'a'.repeat(64);
+	const receipt = { contentDid: 'did:content:clip', status: 'branded_approved',
+		brandedMediaDid: 'did:media:brand', brandedFileHash: hash.toUpperCase() };
+	const matches = (row: typeof receipt) => matchesVariantReceipt(row, receipt.contentDid, hash,
+		'branded_approved', receipt.brandedMediaDid);
+	expect(matches(receipt)).toBe(true);
+	for (const changed of [{ contentDid: 'did:content:other' }, { status: 'branded_pending_approval' },
+		{ brandedMediaDid: 'did:media:other' }, { brandedFileHash: 'b'.repeat(64) }]) {
+		expect(matches({ ...receipt, ...changed })).toBe(false);
+	}
+});
+
+describe('pending branded variants require review in Showrunner', () => {
+	const item = makeReviewItem();
+	const contentDid = item.contentDid!;
+	const mediaDid = 'did:media:published';
+	const hash = 'a'.repeat(64);
+	const pending = {
+		contentDid,
+		status: 'branded_pending_approval',
+		brandedMediaDid: mediaDid,
+		brandedFileHash: hash.toUpperCase(),
+		brandedTitle: item.label.title,
+		brandedCreatorName: item.label.artist
+	};
+
+	it('requires the publisher DID and preserves both identifiers on a mismatch', () => {
+		expect(confirmedPendingVariant(pending, contentDid, hash, mediaDid)).toEqual({ mediaDid, fileHash: hash });
+		const swapped = { ...pending, brandedMediaDid: 'did:media:substituted' };
+		expect(() => confirmedPendingVariant(swapped, contentDid, hash, mediaDid))
+			.toThrow(/did:media:published.*did:media:substituted/);
+		expect(brandedVariantAction(swapped, contentDid, hash, item)).toBe('hold');
+		for (const changed of [
+			{ status: 'branded_approved' }, { status: 'branded_rejected' }, { brandedMediaDid: '' },
+			{ contentDid: 'did:content:other' }, { brandedFileHash: 'b'.repeat(64) }
+		]) {
+			expect(() => confirmedPendingVariant({ ...pending, ...changed }, contentDid, hash, mediaDid))
+				.toThrow('Pending variant unconfirmed');
+		}
+	});
+
+	it('holds even byte-identical variants unless already approved', () => {
+		for (const status of [
+			'branded_pending_approval', 'branded_rejected', 'source_withdrawn', 'archived',
+			'completed', 'assigned', 'in-progress', 'unknown', undefined
+		]) {
+			expect(brandedVariantAction({ ...pending, status }, contentDid, hash, item)).toBe('hold');
+		}
+		const approved = { ...pending, status: 'branded_approved' };
+		expect(brandedVariantAction(approved, contentDid, hash, item)).toBe('already_synced');
+		expect(brandedVariantAction(approved, contentDid, 'b'.repeat(64), item)).toBe('hold');
+		expect(brandedVariantAction({ contentDid, status: 'assigned' }, contentDid, hash, item)).toBe('upload');
+		expect(brandedVariantAction(undefined, contentDid, hash, item)).toBe('upload');
+	});
+
+	it('does not allow any upload trigger to enable remote approval', async () => {
+		const fetchFn = vi.fn(async () => { throw new Error('unexpected request'); });
+		for (const trigger of ['autopilot', 'broadcast-delivery', 'manual'] as const) {
+			const manager = new ShowrunnerBrandedUploadManager();
+			const job = await manager.startUpload({ trigger, autoApprove: true, fetchFn });
+			expect(job.autoApprove).toBe(false);
+		}
+		expect(fetchFn).not.toHaveBeenCalled();
 	});
 });

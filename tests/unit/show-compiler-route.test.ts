@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 import { createHash } from 'node:crypto';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -250,6 +250,43 @@ describe('show-compiler SvelteKit engine & route', () => {
 		);
 		expect(staleRes.status).toBe(409);
 		expect((await staleRes.json()).error).toBe('corrections_revision_mismatch');
+	});
+
+	it('rebuilds a 24-bit render and reuses current float audio only in the requested output', async () => {
+		const { dir, engine } = await setupFixture();
+		const plan = (await (await engine.handle(...req('plan'))).json()).comps[0].plan;
+		const compDir = join(dir, 'review-renders', 'comp-01');
+		await mkdir(compDir, { recursive: true });
+		const draft = join(compDir, 'dj-sets-comp-01-v2.mp4');
+		await writeFile(draft, 'fixture');
+		await writeFile(join(compDir, 'render-plan.json'), JSON.stringify(plan));
+		const info = await stat(draft);
+		const setFormat = async (pcm: object) => writeFile(
+			join(compDir, 'compilation.json'),
+			JSON.stringify({
+				pcm,
+				planDigest: plan.digest,
+				targetFrames: plan.targetFrames,
+				totalFrames: plan.totalFrames,
+				artifact: { bytes: info.size, mtimeMs: info.mtimeMs }
+			})
+		);
+		const steps = async () => {
+			const res = await engine.handle(...req('render', {
+				method: 'POST',
+				body: JSON.stringify({ compId: 'comp-01', purpose: 'review', dryRun: true, audio: true })
+			}));
+			expect(res.status).toBe(200);
+			return (await res.json()).jobs[0].steps.map((step: { kind: string }) => step.kind);
+		};
+		const audio = join(compDir, 'programme-audio.wav');
+		await writeFile(audio, 'fixture');
+		await setFormat({ format: 'pcm_s24le' });
+		expect(await steps()).toEqual(['render', 'master']);
+		await setFormat({ format: 'pcm_f32le', version: 2 });
+		expect(await steps()).toEqual(['master']);
+		await rm(audio);
+		expect(await steps()).toEqual(['render', 'master']);
 	});
 
 	it('previews plans, runs render dryRun, enforces Range streaming on catalog media, and blocks showrunner-cache static reads', async () => {

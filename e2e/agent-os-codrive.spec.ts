@@ -112,6 +112,10 @@ test.describe('Agent OS OAEI Co-Driving & Streamable HTTP MCP', () => {
 		expect(listRes.ok()).toBe(true);
 		const listBody = (await listRes.json()) as { result: { tools: Array<{ name: string }> } };
 		expect(listBody.result.tools.length).toBeGreaterThanOrEqual(22);
+		expect(listBody.result.tools.map((tool) => tool.name)).toEqual(expect.arrayContaining([
+			'showrunner_list_submissions', 'showrunner_downloads_manage', 'branding_list_reviews',
+			'branding_save_label', 'branding_analyze_qc', 'branding_validate_signal', 'branding_start_rebrand'
+		]));
 
 		// 5. External MCP calls studio_codrive_point -> virtual Agent Spotlight Cursor renders on screen
 		const pointRes = await request.post('/api/mcp', {

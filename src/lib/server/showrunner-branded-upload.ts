@@ -13,8 +13,8 @@
 //   5. Publishes to RIC Registry if new (canonical DID reuse skips publish).
 //   6. Registers on the Showrunner (`POST /api/showrunner/branded/register`) with approved
 //      title, creator, attribution handle, duration, and thumbnail.
-//   7. Approves on the Showrunner (`POST /api/showrunner/branded/approve`) so the clip
-//      lands immediately in the Showrunner Branded & Labeled Library and triggers HLS encoding.
+//   7. Leaves registered variants pending for manual review in Showrunner. Remote
+//      approval requires an atomic comparison of the expected variant in Core.
 
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -22,6 +22,7 @@ import { existsSync, openAsBlob, statSync } from 'node:fs';
 import { basename } from 'node:path';
 import { promisify } from 'node:util';
 import {
+	areWebvhDidsEquivalent,
 	deriveFallbackSiteDid,
 	didEquivalenceKey,
 	isCanonicalContentDid,
@@ -31,10 +32,13 @@ import {
 import { RicHttpError, UploadPipeline } from './ric-upload-pipeline';
 import {
 	BRANDING_CONTENT_TAG_LABELS,
+	matchesApprovedPreview,
 	type BrandingContentTag
 } from './branding-reviews';
-import { listBrandingReviews, type BrandingReviewItem } from './branding-service';
-import { sha256FileSync } from './branding-inventory';
+import { approvalBlocker } from '../review-queue/branding';
+import { brandingStore, listBrandingReviews, previewVerifier, type BrandingReviewItem } from './branding-service';
+import { readCachedAnalysis, sha256FileSync } from './branding-inventory';
+import { resolveArtifactRoot } from './media-boundary';
 import {
 	absorbDesktopSetCookieRotation,
 	buildDesktopAuthHeaders,
@@ -378,7 +382,7 @@ function preferCanonicalDid(
 	return a || b;
 }
 
-async function fetchAllRemoteAssignments(
+export async function fetchAllRemoteAssignments(
 	baseUrl: string,
 	session: StoredDesktopShowrunnerSession,
 	fetchFn: typeof fetch
@@ -420,10 +424,15 @@ async function fetchAllRemoteAssignments(
 			throw new Error(`showrunner_assignments_http_${res.status}_page_${page}`);
 		}
 		const body = (await res.json()) as { success?: boolean; data?: RemoteAssignmentRow[] };
-		const rows = Array.isArray(body.data) ? body.data : [];
+		if (body?.success !== true || !Array.isArray(body.data) || body.data.length > pageSize) {
+			throw new Error('Incomplete assignment page.');
+		}
+		const rows = body.data;
 		let added = 0;
 		for (const row of rows) {
-			if (!row.contentDid) continue;
+			if (typeof row?.contentDid !== 'string' || !row.contentDid.trim()) {
+				throw new Error('Incomplete assignment row.');
+			}
 			if (row.siteDid) siteDid = preferCanonicalDid(siteDid, row.siteDid);
 			if (row.showrunnerDid) showrunnerDid = preferCanonicalDid(showrunnerDid, row.showrunnerDid);
 			const key = didEquivalenceKey(row.contentDid);
@@ -432,7 +441,8 @@ async function fetchAllRemoteAssignments(
 				added += 1;
 			}
 		}
-		if (rows.length < pageSize || added === 0) break;
+		if (rows.length < pageSize) break;
+		if (added === 0 || page === 14) throw new Error('Incomplete assignment pagination.');
 	}
 
 	if (!siteDid && session.siteDid?.trim()) {
@@ -445,6 +455,64 @@ async function fetchAllRemoteAssignments(
 	}
 
 	return { session: current, byContentDid, siteDid, showrunnerDid };
+}
+
+export function matchesVariantReceipt(
+	row: RemoteAssignmentRow | undefined,
+	contentDid: string,
+	sha256: string,
+	status: 'branded_pending_approval' | 'branded_approved',
+	mediaDid: string
+): boolean {
+	return Boolean(
+		row &&
+		areWebvhDidsEquivalent(row.contentDid, contentDid) &&
+		row.status === status &&
+		/^did:[a-z0-9-]+:[^\s]+$/u.test(mediaDid) &&
+		row.brandedMediaDid === mediaDid &&
+		/^[a-f0-9]{64}$/u.test(sha256) &&
+		typeof row.brandedFileHash === 'string' &&
+		row.brandedFileHash.toLowerCase() === sha256
+	);
+}
+
+export function confirmedPendingVariant(
+	row: RemoteAssignmentRow | undefined,
+	contentDid: string,
+	fileHash: string,
+	mediaDid: string
+): { mediaDid: string; fileHash: string } {
+	if (!matchesVariantReceipt(row, contentDid, fileHash, 'branded_pending_approval', mediaDid)) {
+		const received = row?.brandedMediaDid;
+		const observed = typeof received === 'string' && /^did:[a-z0-9-]+:[^\s]+$/u.test(received)
+			? received
+			: 'missing or invalid';
+		throw new Error(
+			`Pending variant unconfirmed. Expected ${mediaDid}, received ${observed}. Check Showrunner before retrying.`
+		);
+	}
+	// Keep the caller's independently established DID, never one substituted by a response.
+	return { mediaDid, fileHash };
+}
+
+export function brandedVariantAction(
+	row: RemoteAssignmentRow | undefined,
+	contentDid: string,
+	fileHash: string,
+	item: BrandingReviewItem
+): 'upload' | 'already_synced' | 'hold' {
+	if (!row) return 'upload';
+	if (!areWebvhDidsEquivalent(row.contentDid, contentDid)) return 'hold';
+	if (
+		row.brandedMediaDid &&
+		matchesVariantReceipt(row, contentDid, fileHash, 'branded_approved', row.brandedMediaDid) &&
+		isRemoteUpToDate(row, fileHash, item)
+	) return 'already_synced';
+	// Never adopt an unconfirmed DID from a later poll or re-register over an
+	// existing variant. Only an active, empty assignment can accept a new upload.
+	if ((row.status === 'assigned' || row.status === 'in-progress') &&
+		!row.brandedMediaDid && !row.brandedFileHash) return 'upload';
+	return 'hold';
 }
 
 export function isRemoteUpToDate(
@@ -578,7 +646,7 @@ export class ShowrunnerBrandedUploadManager {
 		const rawSession = readStoredDesktopSession();
 		const list = listBrandingReviews(runtime);
 		const approvedBranded = list.items.filter(
-			(item) => !item.isTest && item.decision === 'approved' && Boolean(item.brandedPath && existsSync(item.brandedPath))
+			(item) => !approvalBlocker(item) && item.decision === 'approved' && Boolean(item.brandedPath && existsSync(item.brandedPath))
 		);
 
 		if (!rawSession?.showrunnerBaseUrl) {
@@ -683,7 +751,7 @@ export class ShowrunnerBrandedUploadManager {
 			const reviewList = listBrandingReviews(options.runtime ?? {});
 			const shaFilter = options.sourceShas?.length ? new Set(options.sourceShas) : null;
 			const selected = reviewList.items.filter((item) => {
-				if (item.isTest) return false;
+				if (approvalBlocker(item)) return false;
 				if (item.decision !== 'approved') return false;
 				if (!item.brandedPath || !existsSync(item.brandedPath)) return false;
 				if (shaFilter && !shaFilter.has(item.sourceSha256)) return false;
@@ -697,7 +765,8 @@ export class ShowrunnerBrandedUploadManager {
 				showrunnerBaseUrl: baseUrl,
 				showrunnerDid: session.showrunnerDid,
 				siteDid: null,
-				autoApprove: options.autoApprove !== false,
+				// Core currently approves by source alone. No trigger can opt into that write.
+				autoApprove: false,
 				trigger: options.trigger ?? 'manual',
 				compId: options.compId ?? null,
 				startedAt: now,
@@ -740,7 +809,7 @@ export class ShowrunnerBrandedUploadManager {
 			}
 
 			// Run asynchronously in the background so API callers get immediate 202 + progress polling
-			void this.runJob(job, selected, session, baseUrl, gatewayUrl, fetchFn, controller);
+			void this.runJob(job, selected, session, baseUrl, gatewayUrl, fetchFn, controller, resolveArtifactRoot(options.runtime));
 			return this.getActiveJob()!;
 		} finally {
 			this.starting = false;
@@ -754,7 +823,8 @@ export class ShowrunnerBrandedUploadManager {
 		baseUrl: string,
 		gatewayUrl: string,
 		fetchFn: typeof fetch,
-		controller: AbortController
+		controller: AbortController,
+		artifactRoot: string
 	): Promise<void> {
 		const signal = controller.signal;
 		try {
@@ -826,6 +896,7 @@ export class ShowrunnerBrandedUploadManager {
 						updateSession: (s) => {
 							latestSession = s;
 						},
+						artifactRoot,
 						baseUrl,
 						gatewayUrl,
 						showrunnerDid,
@@ -888,6 +959,7 @@ export class ShowrunnerBrandedUploadManager {
 
 	private async processSingleItem(params: {
 		job: BrandedUploadJobSnapshot;
+		artifactRoot: string;
 		statusRow: BrandedUploadItemStatus;
 		reviewItem: BrandingReviewItem;
 		remoteAssignments: Map<string, RemoteAssignmentRow>;
@@ -923,6 +995,28 @@ export class ShowrunnerBrandedUploadManager {
 		};
 
 		try {
+			if (reviewItem.showrunnerBaseUrl &&
+				new URL(reviewItem.showrunnerBaseUrl).origin !== new URL(baseUrl).origin) {
+				throw new Error('This source belongs to a different Showrunner. Switch connections before uploading.');
+			}
+			const assertStillApproved = () => {
+				if (readCachedAnalysis(params.artifactRoot, reviewItem.sourceSha256)?.safetyStatus === 'blocked') {
+					throw new Error('Updated QC blocked this video. Review it before continuing.');
+				}
+				const latest = brandingStore().get(reviewItem.sourceSha256);
+				if (
+					!latest ||
+					!matchesApprovedPreview(latest, reviewItem.previewSha256) ||
+					latest.updatedAt !== reviewItem.updatedAt
+				) {
+					throw new Error('Review changed during upload. Recheck this clip before continuing.');
+				}
+			};
+			assertStillApproved();
+			const review = brandingStore().get(reviewItem.sourceSha256);
+			if (!review || !previewVerifier()(statusRow.brandedPath, review, true, reviewItem.filePath)) {
+				throw new Error('Branded preview changed. Render and approve a fresh copy.');
+			}
 			const originalContentDid = statusRow.contentDid;
 			if (!originalContentDid) {
 				touch({
@@ -940,11 +1034,23 @@ export class ShowrunnerBrandedUploadManager {
 				throw new Error('Branded output file is missing or empty.');
 			}
 			const localBrandedSha256 = sha256FileSync(filePath);
+			if (!matchesApprovedPreview(review, localBrandedSha256)) {
+				throw new Error('Branded preview changed. Review this exact file before uploading.');
+			}
 			statusRow.brandedSha256 = localBrandedSha256;
 
 			const existingRemote = remoteAssignments.get(didEquivalenceKey(originalContentDid));
 			const remoteAssignmentContentDid = existingRemote?.contentDid?.trim() || originalContentDid;
-			if (isRemoteUpToDate(existingRemote, localBrandedSha256, reviewItem)) {
+			const action = brandedVariantAction(existingRemote, originalContentDid, localBrandedSha256, reviewItem);
+			if (action === 'hold') {
+				touch({
+					phase: 'skipped',
+					percent: 100,
+					message: 'Check the assignment and review the exact variant in Showrunner before syncing.'
+				});
+				return;
+			}
+			if (action === 'already_synced') {
 				touch({
 					phase: 'already_synced',
 					percent: 100,
@@ -1002,14 +1108,7 @@ export class ShowrunnerBrandedUploadManager {
 				return;
 			}
 
-			// Fast path: already uploaded with exact SHA-256 and waiting for approval only
-			const alreadyUploadedExact =
-				Boolean(existingRemote?.brandedMediaDid) &&
-				existingRemote?.brandedFileHash?.toLowerCase() === localBrandedSha256.toLowerCase() &&
-				existingRemote?.brandedTitle?.trim() === reviewItem.label.title.trim() &&
-				existingRemote?.brandedCreatorName?.trim() === reviewItem.label.artist.trim();
-
-			if (!alreadyUploadedExact) {
+			{
 				const resolvedDurationSeconds =
 					typeof reviewItem.durationSeconds === 'number' &&
 					Number.isFinite(reviewItem.durationSeconds) &&
@@ -1182,6 +1281,10 @@ export class ShowrunnerBrandedUploadManager {
 					throw new Error('RIC upload finished without contentDid, storageKey, or fileHash.');
 				}
 
+				if (uploaded.fileHash.toLowerCase() !== localBrandedSha256) {
+					throw new Error('Gateway digest differs from the reviewed branded file. Registration stopped.');
+				}
+				assertStillApproved();
 				let brandedMediaDid = uploaded.contentDid;
 				if (!isCanonicalDid(uploaded.contentDid)) {
 					touch({ phase: 'publishing', percent: 97, message: 'Publishing branded variant to Registry…' });
@@ -1246,6 +1349,7 @@ export class ShowrunnerBrandedUploadManager {
 					);
 				}
 
+				assertStillApproved();
 				touch({ phase: 'registering', percent: 98, message: 'Registering in Showrunner Branded Library…' });
 				const registerRes = await showrunnerApiFetch({
 					url: `${baseUrl}/api/showrunner/branded/register`,
@@ -1276,73 +1380,22 @@ export class ShowrunnerBrandedUploadManager {
 					const errBody = await registerRes.text().catch(() => '');
 					throw new Error(`Showrunner register failed (HTTP ${registerRes.status}): ${errBody.slice(0, 180)}`);
 				}
-				statusRow.brandedMediaDid = brandedMediaDid;
-			} else {
-				statusRow.brandedMediaDid = existingRemote?.brandedMediaDid ?? undefined;
-			}
-
-			if (job.autoApprove) {
-				touch({ phase: 'approving', percent: 99, message: 'Approving in Showrunner Branded Library…' });
-				const approveRes = await showrunnerApiFetch({
-					url: `${baseUrl}/api/showrunner/branded/approve`,
-					init: {
-						method: 'POST',
-						headers: { 'content-type': 'application/json' },
-						body: JSON.stringify({
-							contentDids: [remoteAssignmentContentDid],
-							action: 'approve'
-						})
-					},
-					getSession,
-					forceRefreshSession,
-					updateSession,
-					fetchFn,
-					signal,
-					timeoutMs: 20_000,
-					maxAttempts: 3
+				const receipt = await registerRes.json() as { success?: boolean; assignment?: RemoteAssignmentRow };
+				if (receipt.success !== true) {
+					throw new Error('Registration did not confirm the pending reviewed variant. Check Showrunner before retrying.');
+				}
+				const pending = confirmedPendingVariant(
+					receipt.assignment,
+					remoteAssignmentContentDid,
+					localBrandedSha256,
+					brandedMediaDid
+				);
+				touch({
+					phase: 'completed',
+					percent: 100,
+					brandedMediaDid: pending.mediaDid,
+					message: 'Uploaded and registered. Review and approve the pending variant in Showrunner.'
 				});
-				if (!approveRes.ok) {
-					const errBody = await approveRes.text().catch(() => '');
-					throw new Error(`Showrunner approve failed (HTTP ${approveRes.status}): ${errBody.slice(0, 180)}`);
-				}
-				const approveBody = (await approveRes.json().catch(() => ({}))) as {
-					success?: boolean;
-					data?: unknown;
-					error?: string;
-				};
-				if (
-					approveBody.success === false ||
-					(Array.isArray(approveBody.data) && approveBody.data.length === 0)
-				) {
-					throw new Error(
-						approveBody.error ||
-							`Showrunner approve matched 0 assignments for ${remoteAssignmentContentDid}; refusing to mark clip cloud-verified.`
-					);
-				}
-			}
-
-			touch({
-				phase: 'completed',
-				percent: 100,
-				message: job.autoApprove
-					? 'Uploaded, registered & approved in Showrunner Branded Library.'
-					: 'Uploaded & registered (pending approval on Showrunner).'
-			});
-			if (job.autoApprove) {
-				try {
-					recordCloudVerifiedBranded(resolveDesktopIntakeRoot(), {
-						sourcePath: reviewItem.filePath,
-						brandedPath: filePath,
-						brandedIdentity: brandedFileIdentity(st),
-						brandedSha256: localBrandedSha256,
-						contentDid: originalContentDid,
-						title: reviewItem.label.title,
-						creatorName: reviewItem.label.artist,
-						verifiedAt: new Date().toISOString()
-					});
-				} catch {
-					// Non-fatal
-				}
 			}
 		} catch (cause) {
 			if (signal.aborted) {

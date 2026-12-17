@@ -1034,7 +1034,7 @@ export function draftCompilationFromConcept(
 	const eligible = store.items.filter((item) => {
 		if (item.kind !== 'clip') return false;
 		if (item.safetyStatus === 'blocked') return false;
-		if (item.reviewDecision === 'held') return false;
+		if (item.reviewDecision === 'held' || item.reviewDecision === 'rejected') return false;
 		if (item.localCatalogId && excludeIds.has(item.localCatalogId)) return false;
 		if (item.contentDid && excludeDids.has(item.contentDid)) return false;
 		if (excludeTitles.has(item.title.trim().toLowerCase())) return false;

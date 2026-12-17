@@ -86,11 +86,19 @@ async function loadFromTransformers(
 	module.env.cacheDir = modelDir;
 	module.env.localModelPath = modelDir;
 	module.env.allowRemoteModels = allowDownload;
-	const pipe = await module.pipeline('image-classification', modelId, {
+	// Pipeline auto-discovery can miss preprocessor_config.json in a pinned
+	// offline cache. Request both required components with the same revision.
+	const pretrained = {
 		revision: modelRevision,
-		dtype: 'q8',
+		dtype: 'q8' as const,
+		cache_dir: modelDir,
 		local_files_only: !allowDownload
-	});
+	};
+	const [model, processor] = await Promise.all([
+		module.AutoModelForImageClassification.from_pretrained(modelId, pretrained),
+		module.AutoProcessor.from_pretrained(modelId, pretrained)
+	]);
+	const pipe = new module.ImageClassificationPipeline({ task: 'image-classification', model, processor });
 	return async (input: string) => {
 		const output = await pipe(input, { top_k: 8 });
 		const list = Array.isArray(output) ? output : [output];
@@ -104,12 +112,18 @@ async function loadFromTransformers(
 }
 
 function nsfwScoreOf(labels: readonly ImageClassifierLabel[]): number {
-	let best = 0;
+	let best: number | undefined;
 	for (const label of labels) {
 		const normalized = label.label.trim().toLowerCase();
 		if (normalized === 'nsfw' || normalized === 'porn' || normalized === 'sexy' || normalized === 'hentai') {
-			best = Math.max(best, label.score);
+			if (!Number.isFinite(label.score) || label.score < 0 || label.score > 1) {
+				throw new LocalVisionError('analysis_classifier_inference_failed', 'Invalid local safety probability.');
+			}
+			best = Math.max(best ?? 0, label.score);
 		}
+	}
+	if (best === undefined) {
+		throw new LocalVisionError('analysis_classifier_inference_failed', 'Local safety model returned no recognized risk score.');
 	}
 	return best;
 }

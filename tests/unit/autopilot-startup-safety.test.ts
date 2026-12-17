@@ -11,10 +11,12 @@ const fixture = vi.hoisted(() => ({
 	catalog: vi.fn(),
 	sweep: vi.fn(() => ({ dryRun: false, freedBytes: 0 })),
 	protected: vi.fn<() => string[]>(() => []),
-	upload: vi.fn()
+	upload: vi.fn(),
+	inspect: vi.fn(),
+	startUpload: vi.fn(async () => ({ id: 'test' }))
 }));
 vi.mock('../../src/lib/server/local-showrunner-session', () => ({
-	readStoredDesktopSession: () => ({}),
+	readStoredDesktopSession: () => ({ showrunnerBaseUrl: 'https://showrunner.invalid' }),
 	resolveConfiguredSources: () => [{ id: 'test', enabled: true }],
 	resolveDesktopIntakeRoot: () => process.env.MEDIA_STUDIO_INTAKE_ROOT
 }));
@@ -35,6 +37,9 @@ vi.mock('../../src/lib/server/showrunner-downloads', () => ({
 vi.mock('../../src/lib/server/showrunner-branded-upload', () => ({
 	getShowrunnerBrandedUploadManager: () => ({
 		getActiveUploadPaths: () => ['upload.mp4'],
+		getActiveJob: () => null,
+		inspectSyncSummary: fixture.inspect,
+		startUpload: fixture.startUpload,
 		onJobCompleted: fixture.upload
 	})
 }));
@@ -46,7 +51,7 @@ vi.mock('../../src/lib/server/disk-hygiene', async (importOriginal) => ({
 describe('desktop startup and automatic disk maintenance', () => {
 	let dir: string;
 	let pilot: ShowrunnerAutopilot;
-	const healthy = { source: 'live', sourcesSummary: [{ ok: true }], items: [] };
+	const healthy = { source: 'live', sourcesSummary: [{ sourceId: 'test', ok: true }], items: [] };
 
 	beforeEach(() => {
 		vi.useFakeTimers();
@@ -134,6 +139,68 @@ describe('desktop startup and automatic disk maintenance', () => {
 		expect(() => pilot.runDiskSweep()).toThrow('compiler_cleanup_deferred');
 		await pilot.pollNow('scheduled');
 		expect(fixture.sweep).not.toHaveBeenCalled();
+	});
+
+	it.each([
+		{ assignmentsUnavailable: true },
+		{ sourcesSummary: [{ sourceId: 'test', ok: true, assignmentsUnavailable: true }] },
+		{ sourcesSummary: [...healthy.sourcesSummary, { sourceId: 'other', ok: false }] }
+	])('defers cleanup and uploads while assignment status is unknown', async (degraded) => {
+		pilot.updateConfig({ autoUploadBranded: true });
+		const upload = vi.spyOn(
+			pilot as unknown as { uploadApprovedBrandedLibrary(): Promise<void> },
+			'uploadApprovedBrandedLibrary'
+		).mockResolvedValue();
+		fixture.catalog.mockResolvedValueOnce({ ...healthy, ...degraded });
+		await pilot.pollNow('scheduled');
+		pilot.scheduleBrandedUploadSync(1);
+		await vi.advanceTimersByTimeAsync(1);
+		expect(fixture.sweep).not.toHaveBeenCalled();
+		expect(upload).not.toHaveBeenCalled();
+		const local = pilot as unknown as { processPendingIntake(): void; syncApprovedToShowCompiler(): void };
+		expect(local.processPendingIntake).toHaveBeenCalledOnce();
+		expect(local.syncApprovedToShowCompiler).toHaveBeenCalledTimes(2);
+		await pilot.pollNow('scheduled');
+		expect(upload).toHaveBeenCalledOnce();
+		expect(fixture.sweep).toHaveBeenCalledOnce();
+	});
+
+	it.each([
+		{ name: 'partial', result: { ...healthy, sourcesSummary: [...healthy.sourcesSummary, { sourceId: 'other', ok: false }] } },
+		{ name: 'missing', result: { ...healthy, sourcesSummary: [] } },
+		{ name: 'wrong source', result: { ...healthy, sourcesSummary: [{ sourceId: 'other', ok: true }] } },
+		{ name: 'preview', result: { source: 'preview', code: 'catalog_busy' } },
+		{ name: 'thrown', result: new Error('catalog unavailable') },
+		{ name: 'unavailable', result: { ...healthy, assignmentsUnavailable: true } }
+	])('discards queued and in-flight uploads across a $name catalog and recovery', async ({ result }) => {
+		pilot.updateConfig({ autoUploadBranded: true });
+		const ready = { connected: true, pendingUploadCount: 1, pendingApprovalCount: 0 };
+		let release!: () => void;
+		const pending = new Promise<void>((resolve) => { release = resolve; });
+		fixture.inspect.mockResolvedValue(ready).mockReturnValueOnce(pending.then(() => ready));
+		pilot.scheduleBrandedUploadSync(1);
+		await vi.advanceTimersByTimeAsync(1);
+		expect(fixture.inspect).not.toHaveBeenCalled();
+		await pilot.pollNow('manual', { safeCodriveOnly: true });
+		pilot.scheduleBrandedUploadSync(1);
+		await vi.advanceTimersByTimeAsync(1);
+		expect(fixture.inspect).toHaveBeenCalledOnce();
+
+		pilot.scheduleBrandedUploadSync(100);
+		if (result instanceof Error) fixture.catalog.mockRejectedValueOnce(result);
+		else fixture.catalog.mockResolvedValueOnce(result);
+		await pilot.pollNow('scheduled');
+		expect(fixture.inspect).toHaveBeenCalledOnce();
+		expect(fixture.startUpload).not.toHaveBeenCalled();
+		expect(fixture.sweep).not.toHaveBeenCalled();
+
+		await pilot.pollNow('scheduled');
+		expect(fixture.startUpload).toHaveBeenCalledOnce();
+		expect(fixture.sweep).toHaveBeenCalledOnce();
+		release();
+		await vi.advanceTimersByTimeAsync(100);
+		expect(fixture.inspect).toHaveBeenCalledTimes(2);
+		expect(fixture.startUpload).toHaveBeenCalledOnce();
 	});
 
 	it('aborts before sweeping when a branding manifest cannot be verified', async () => {

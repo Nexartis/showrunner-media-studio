@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+import { estimateWorkBytes, renderCapacity } from './capacity.ts';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import {
@@ -34,7 +35,7 @@ import {
 	listRenderJobs,
 	recoverActiveJobs
 } from '../../../../scripts/dj-sets-job-evidence.mjs';
-import { BROADCAST_MASTER, DJ_SETS_FPS, targetFramesForMinutes } from '../../../../scripts/dj-sets-runtime.mjs';
+import { BROADCAST_MASTER, DJ_SETS_FPS, isCurrentRenderPcm, targetFramesForMinutes } from '../../../../scripts/dj-sets-runtime.mjs';
 import {
 	assessDeliveryPackage,
 	buildRegisteredTrackList,
@@ -50,14 +51,21 @@ import {
 	type AnalyticsCompInput
 } from '../../show-compiler/analytics.ts';
 import { writeJsonAtomic } from '../atomic-file.ts';
-import { resolveDisplayDimensions, scanIncomingVideos, type VideoStreamProbeLike } from '../branding-inventory.ts';
-import { brandingStore, resolveIncomingRoot } from '../branding-service.ts';
+import { cueBlocker } from '../../show-compiler/cue-eligibility.ts';
+import {
+	readCachedAnalysis,
+	resolveDisplayDimensions,
+	scanIncomingVideos,
+	type VideoStreamProbeLike
+} from '../branding-inventory.ts';
+import { brandingStore, resolveIncomingRoot, previewVerifier } from '../branding-service.ts';
 import { resolveArtifactRoot, resolveMediaRoots } from '../media-boundary.ts';
 import { listExternalDriveEntries, probeExternalDriveVideo } from './external-drive.ts';
 import { getShowrunnerBrandedUploadManager } from '../showrunner-branded-upload.ts';
 import {
 	BRANDING_CONTENT_TAGS,
 	expandBrandingContentTagAliases,
+	matchesApprovedPreview,
 	normalizeBrandingContentTags,
 	openBrandingReviewStore,
 	resolveBrandingDatabasePath
@@ -439,6 +447,8 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 	let stateWrite: Promise<unknown> = Promise.resolve();
 	let recoveredPromise: Promise<void> | null = null;
 	let recoveredRenders = false;
+	const reservedBytes = new Map<symbol, number>();
+	const reservedTotal = () => Array.from(reservedBytes.values()).reduce((s, v) => s + v, 0);
 	const activeRenders = new Map<string, { log: string | null; local: boolean }>();
 
 	const jsonCache = new Map<string, { signature: string; value: any }>();
@@ -1521,7 +1531,40 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 			};
 		}
 		try {
-			return { plan: compileProgram(comp, inputs), refusal: null };
+			const plan = compileProgram(comp, inputs);
+			// Old saved orders may outlive an approval or the latest QC result.
+			const byId = new Map<string, any>(inputs.catalog.items.map((row: any) => [row.id, row]));
+			const artifactRoot = resolveArtifactRoot(process.env as Record<string, unknown>);
+			for (const cue of plan.segments) {
+				if (cue.kind !== 'clip' && cue.kind !== 'bumper') continue;
+				const row = byId.get(cue.id);
+				if (!row) continue;
+				let problem = cueBlocker(row);
+				if (row.originalSha256 && /^local-/.test(row.id)) {
+					const saved = brandingStore().get(row.originalSha256);
+					if (
+						!saved || !matchesApprovedPreview(saved, row.sha256) ||
+						!['verified', 'needs_review'].includes(saved.researchStatus) ||
+						(row.approvalUpdatedAt && row.approvalUpdatedAt !== saved.updatedAt)
+					) {
+						problem = 'Approval is missing or has changed';
+					} else if (
+						readCachedAnalysis(artifactRoot, row.originalSha256)?.safetyStatus === 'blocked'
+					) {
+						problem = 'Blocked by updated QC';
+					}
+				}
+				if (problem)
+					return {
+						plan: null,
+						refusal: {
+							code: 'compilation_review_required',
+							message: `${row.title || row.name || cue.id} · ${problem}. Review this cue and sync the library.`,
+							detail: { id: cue.id }
+						}
+					};
+			}
+			return { plan, refusal: null };
 		} catch (error: any) {
 			return {
 				plan: null,
@@ -1567,6 +1610,7 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 			rendered: true,
 			plan: verified ? plan : null,
 			audioMix: verified ? (evidence.audioMix ?? {}) : {},
+			pcmCurrent: Boolean(verified && isCurrentRenderPcm(evidence.pcm)),
 			artifact: verified ? { bytes: info.size, mtimeMs: info.mtimeMs } : null
 		};
 	}
@@ -1743,11 +1787,19 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 					? await readMaster(comp.id, reviewRender, 'broadcast', true)
 					: null;
 				const runtimeSeconds = plan ? plan.totalFrames / plan.fps : null;
+				const capacity = runtimeSeconds
+					? renderCapacity(
+							OUT,
+							estimateWorkBytes(runtimeSeconds, process.env.DJ_SETS_VIDEO_BITRATE),
+							reservedTotal()
+						)
+					: undefined;
 				return {
 					compId: comp.id,
 					name: comp.name,
 					title: cleanTitle(comp.title),
 					runtimeSeconds,
+					capacity,
 					targetSeconds: runtimeSeconds,
 					plan,
 					refusal,
@@ -2479,21 +2531,9 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 								return;
 							}
 							const id = `drive-${probed.sha256.slice(0, 16)}`;
-							const creatorDidByName = new Map<string, { did: string; handle?: string }>();
-							for (const item of existingItems) {
-								const cname = String(item.creatorName ?? item.artist ?? '').trim().toLowerCase();
-								const cdid = typeof item.creatorDid === 'string' ? item.creatorDid : '';
-								if (cname && cdid && !creatorDidByName.has(cname)) {
-									creatorDidByName.set(cname, {
-										did: cdid,
-										handle: typeof item.handle === 'string' ? item.handle : undefined
-									});
-								}
-							}
-							const matchedCreator = creatorDidByName.get(probed.artist.trim().toLowerCase());
-							const isHoliday = /holiday|christmas|santa|snow|tree|winter|friendsgiving|xmas/iu.test(
-								probed.title
-							);
+							// A matching display name does not establish creator identity or rights.
+							const isHoliday =
+								/holiday|christmas|santa|snow|tree|winter|friendsgiving|xmas/iu.test(probed.title);
 							const newItem: Record<string, unknown> = {
 								id,
 								path: resolvedReq,
@@ -2501,10 +2541,6 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 								title: probed.title,
 								artist: probed.artist,
 								creatorName: probed.artist,
-								...(matchedCreator?.did ? { creatorDid: matchedCreator.did } : {}),
-								...(matchedCreator?.handle
-									? { handle: matchedCreator.handle, brandingLabel: matchedCreator.handle }
-									: {}),
 								genre: probed.kind === 'bumper' ? 'bumper' : 'AI Music Video',
 								kind: probed.kind,
 								durationSeconds: probed.durationSeconds,
@@ -2515,7 +2551,7 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 								videoCodec: probed.videoCodec,
 								audioCodec: probed.audioCodec ?? undefined,
 								hasAudio: probed.hasAudio,
-								safetyStatus: 'clear',
+								safetyStatus: 'unknown',
 								uploadedAt: new Date(probed.mtimeMs).toISOString(),
 								...(isHoliday ? { seasonalTags: ['holiday'] } : {}),
 								tags: [
@@ -2623,16 +2659,18 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 							// (2) cached Showrunner library index, and (3) connected Showrunner assignments
 							// so synced tracks have complete broadcast custody metadata without false gaps.
 							const creatorDidByContentDid = new Map<string, string>();
-							const creatorDidByName = new Map<string, string>();
-							const recordDidMapping = (contentDid?: unknown, creatorName?: unknown, creatorDid?: unknown) => {
-								const did = typeof creatorDid === 'string' && creatorDid.startsWith('did:') ? creatorDid.trim() : '';
+							const recordDidMapping = (
+								contentDid?: unknown,
+								_creatorName?: unknown,
+								creatorDid?: unknown
+							) => {
+								const did =
+									typeof creatorDid === 'string' && creatorDid.startsWith('did:')
+										? creatorDid.trim()
+										: '';
 								if (!did) return;
 								if (typeof contentDid === 'string' && contentDid.startsWith('did:')) {
 									creatorDidByContentDid.set(contentDid.trim(), did);
-								}
-								if (typeof creatorName === 'string' && creatorName.trim()) {
-									const key = creatorName.trim().toLowerCase();
-									if (!creatorDidByName.has(key)) creatorDidByName.set(key, did);
 								}
 							};
 							for (const sItem of scanned.items) {
@@ -2669,7 +2707,7 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 								);
 							}
 							const needsRemoteDidLookup = scanned.items.some((s) => {
-								if (s.isTest || s.probeError || !s.contentDid) return false;
+								if (s.isTest || s.registryHold || s.probeError || !s.contentDid) return false;
 								const missingCreator = !s.creatorDid && !creatorDidByContentDid.has(s.contentDid);
 								const missingUploaded = !uploadedAtByContentDid.has(s.contentDid);
 								return missingCreator || missingUploaded;
@@ -2751,74 +2789,99 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 								}
 							}
 
+							const verifyPreview = previewVerifier();
 							for (const item of scanned.items) {
-								if (item.isTest || item.probeError || !item.durationSeconds) continue;
 								// Always register intake stem so non-approved/held items can never
 								// leak back in via the standalone _branded* directory scan below.
 								syncedStems.add(basename(item.filePath, extname(item.filePath)));
 								const id = `local-${item.sourceSha256.slice(0, 16)}`;
 								const savedReview = store ? store.get(item.sourceSha256) : null;
 								const effectiveDecision = savedReview?.decision ?? 'pending';
-								if (effectiveDecision !== 'approved' || item.analysis?.safetyStatus === 'blocked') {
+								if (
+									item.isTest ||
+									item.registryHold ||
+									item.probeError ||
+									!item.durationSeconds ||
+									!item.brandedPath ||
+									!savedReview?.handle.trim() ||
+									!['verified', 'needs_review'].includes(savedReview.researchStatus) ||
+									effectiveDecision !== 'approved' ||
+									!savedReview.approvedPreviewSha256 ||
+									item.analysis?.safetyStatus === 'blocked'
+								) {
 									byKey.delete(id);
 									continue;
 								}
-								const usingBranded = Boolean(item.brandedPath && existsSync(item.brandedPath));
-								const preferredPath = usingBranded ? item.brandedPath! : item.filePath;
+								if (
+									!existsSync(item.brandedPath) ||
+									!verifyPreview(item.brandedPath, savedReview, false, item.filePath)
+								) {
+									byKey.delete(id);
+									continue;
+								}
+								const preferredPath = item.brandedPath;
 								const existingEntry = byKey.get(id);
 								const title = savedReview?.title || item.label.title;
 								const artist = savedReview?.artist || item.label.artist;
 								const handle = savedReview?.handle || item.label.handle || undefined;
 								const effectiveTemplate = savedReview?.template || item.label.template || 'standard';
 
-								// CRITICAL: Compute actual sha256 + ffprobe metadata of the BRANDED file
-								// (cached by path + size + mtime) so Show Compiler's render_source_changed
-								// and render_source_clock_mismatch guards match the file on disk!
-								let effectiveSha256 = item.sourceSha256;
+								// Probe metadata can be reused only for identical, approved bytes.
+								let effectiveSha256: string;
 								let effectiveDuration = item.durationSeconds;
 								let effectiveWidth = item.width ?? undefined;
 								let effectiveHeight = item.height ?? undefined;
 								let effectiveCodec = item.codec ?? undefined;
 								let effectiveAudioCodec = item.audioCodec ?? undefined;
-								let fileStatSig = '';
-								if (usingBranded) {
-									try {
-										const st = statSync(preferredPath);
-										if (st.size <= 0) continue;
-										fileStatSig = `${preferredPath}:${st.size}:${Math.trunc(st.mtimeMs)}`;
-										const cachedSig =
-											typeof existingEntry?.brandedStatSig === 'string'
-												? existingEntry.brandedStatSig
-												: '';
-										if (
-											cachedSig === fileStatSig &&
-											typeof existingEntry?.sha256 === 'string' &&
-											typeof existingEntry?.durationSeconds === 'number' &&
-											existingEntry.durationSeconds > 0
-										) {
-											effectiveSha256 = existingEntry.sha256;
-											effectiveDuration = existingEntry.durationSeconds;
-											effectiveWidth = (existingEntry.width as number | undefined) ?? effectiveWidth;
-											effectiveHeight =
-												(existingEntry.height as number | undefined) ?? effectiveHeight;
-											effectiveCodec =
-												(existingEntry.videoCodec as string | undefined) ?? effectiveCodec;
-											effectiveAudioCodec =
-												(existingEntry.audioCodec as string | undefined) ?? effectiveAudioCodec;
-										} else {
-											effectiveSha256 = sha256LocalFile(preferredPath);
-											const probed = probeLocalVideo(preferredPath);
-											if (probed) {
-												effectiveDuration = probed.durationSeconds;
-												effectiveWidth = probed.width ?? effectiveWidth;
-												effectiveHeight = probed.height ?? effectiveHeight;
-												effectiveCodec = probed.codec ?? effectiveCodec;
-												effectiveAudioCodec = probed.audioCodec ?? effectiveAudioCodec;
-											}
-										}
-									} catch {
+								let fileStatSig: string;
+								try {
+									const st = lstatSync(preferredPath);
+									if (!st.isFile() || st.size <= 0) {
+										byKey.delete(id);
 										continue;
 									}
+									// Never rely on a path/mtime cache for operator approval evidence.
+									effectiveSha256 = sha256LocalFile(preferredPath);
+									const receiptSha = verifyPreview.digests.get(preferredPath);
+									if (
+										!matchesApprovedPreview(savedReview, effectiveSha256) ||
+										(receiptSha && receiptSha !== effectiveSha256)
+									) {
+										byKey.delete(id);
+										continue;
+									}
+									fileStatSig = `${preferredPath}:${st.size}:${Math.trunc(st.mtimeMs)}`;
+									const cachedSig =
+										typeof existingEntry?.brandedStatSig === 'string'
+											? existingEntry.brandedStatSig
+											: '';
+									if (
+										cachedSig === fileStatSig &&
+										existingEntry?.sha256 === effectiveSha256 &&
+										typeof existingEntry?.durationSeconds === 'number' &&
+										existingEntry.durationSeconds > 0
+									) {
+										effectiveDuration = existingEntry.durationSeconds;
+										effectiveWidth = (existingEntry.width as number | undefined) ?? effectiveWidth;
+										effectiveHeight =
+											(existingEntry.height as number | undefined) ?? effectiveHeight;
+										effectiveCodec =
+											(existingEntry.videoCodec as string | undefined) ?? effectiveCodec;
+										effectiveAudioCodec =
+											(existingEntry.audioCodec as string | undefined) ?? effectiveAudioCodec;
+									} else {
+										const probed = probeLocalVideo(preferredPath);
+										if (probed) {
+											effectiveDuration = probed.durationSeconds;
+											effectiveWidth = probed.width ?? effectiveWidth;
+											effectiveHeight = probed.height ?? effectiveHeight;
+											effectiveCodec = probed.codec ?? effectiveCodec;
+											effectiveAudioCodec = probed.audioCodec ?? effectiveAudioCodec;
+										}
+									}
+								} catch {
+									byKey.delete(id);
+									continue;
 								}
 
 								const isBumper =
@@ -2828,12 +2891,15 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 								const resolvedCreatorDid =
 									item.creatorDid ||
 									(item.contentDid ? creatorDidByContentDid.get(item.contentDid) : undefined) ||
-									(artist ? creatorDidByName.get(artist.trim().toLowerCase()) : undefined) ||
-									(typeof existingEntry?.creatorDid === 'string' ? existingEntry.creatorDid : undefined);
+									(typeof existingEntry?.creatorDid === 'string'
+										? existingEntry.creatorDid
+										: undefined);
 
 								const resolvedUploadedAt =
 									(item.contentDid ? uploadedAtByContentDid.get(item.contentDid) : undefined) ||
-									(typeof existingEntry?.uploadedAt === 'string' ? existingEntry.uploadedAt : undefined) ||
+									(typeof existingEntry?.uploadedAt === 'string'
+										? existingEntry.uploadedAt
+										: undefined) ||
 									item.modifiedAt ||
 									undefined;
 								const isPremiere = Boolean(savedReview?.isPremiere);
@@ -2845,7 +2911,7 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 								);
 								const tags = [
 									...new Set([
-										...(usingBranded ? ['branded'] : ['intake']),
+										'branded',
 										...(isBumper ? ['bumper'] : []),
 										...(isPremiere ? ['premiere'] : []),
 										...contentTagAliases,
@@ -2859,6 +2925,8 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 									path: preferredPath,
 									originalPath: item.filePath,
 									originalSha256: item.sourceSha256,
+									splitSheetId: item.splitSheetId || undefined,
+									approvalUpdatedAt: savedReview.updatedAt,
 									...(fileStatSig ? { brandedStatSig: fileStatSig } : {}),
 									...(resolvedUploadedAt ? { uploadedAt: resolvedUploadedAt } : {}),
 									name: title || basename(preferredPath),
@@ -4430,11 +4498,11 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 						originalCsv: csvText,
 						channelId: typeof body.channelId === 'string' ? body.channelId : null,
 						channelName: typeof body.channelName === 'string' ? body.channelName : null,
-						publishToBroadcaster: body.publishToBroadcaster !== false,
+						publishToBroadcaster: body.publishToBroadcaster === true,
 						fetchFn: options.fetchFn
 					});
 					// Start optional branded sync only after wheel admission succeeds.
-					if (body?.syncBrandedLibrary !== false) {
+					if (body?.syncBrandedLibrary === true) {
 						void getShowrunnerBrandedUploadManager()
 							.startUpload({
 								runtime: { ...process.env },
@@ -4476,6 +4544,23 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 					return jsonResponse(400, { ok: false, error: 'attach_channel_request_invalid' });
 				}
 				try {
+					const prior = getShowrunnerWheelPublishManager().getPersistedRecords(OUT)[compId];
+					const state = await readJson(STATE_FILE);
+					const comp = state.comps.find((entry: { id: string }) => entry.id === compId);
+					if (
+						!prior?.masterSha256 ||
+						!prior.planDigest ||
+						!comp ||
+						currentPlan(comp, await programmingInputs()).plan?.digest !== prior.planDigest ||
+						(body.expectedDigest !== undefined && body.expectedDigest !== prior.planDigest) ||
+						(body.expectedMasterSha256 !== undefined &&
+							body.expectedMasterSha256 !== prior.masterSha256)
+					)
+						return jsonResponse(409, {
+							ok: false,
+							error: 'delivery_plan_changed',
+							message: 'The saved order or master changed. Review the latest wheel.'
+						});
 					const record = await getShowrunnerWheelPublishManager().attachChannel({
 						outDir: OUT,
 						compId,
@@ -4877,7 +4962,7 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 						| { started: true; jobId: string; total: number }
 						| { started: false; reason: string }
 						| undefined;
-					if (body?.syncBrandedLibrary !== false) {
+					if (body?.syncBrandedLibrary === true) {
 						try {
 							const uploadJob = await getShowrunnerBrandedUploadManager().startUpload({
 								runtime: { ...process.env },
@@ -4970,7 +5055,8 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 					comps.map(async (compId) => {
 						const previous = await readRenderedPlan(compId, review);
 						const plan = plans.get(compId)!.plan;
-						const digestMatches = previous.plan?.digest === plan.digest;
+						// Explicit renders must regenerate integer intermediates, even with an unchanged order.
+						const digestMatches = previous.pcmCurrent && previous.plan?.digest === plan.digest;
 						const master =
 							digestMatches && (audio || video) ? await readMaster(compId, previous, target, review) : null;
 						const reuseMaster = Boolean(
@@ -4979,7 +5065,9 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 						// Only reuse a prior render when mastering is either unnecessary, already reusable,
 						// or programme-audio.wav is still present on disk (since post-master cleanup removes it).
 						const needsMasterStep = (audio || video) && !reuseMaster;
-						const hasProgrammeAudio = realFile(join(OUT, compId, 'programme-audio.wav'));
+						const hasProgrammeAudio = realFile(
+							join(review ? join(OUT, 'review-renders') : OUT, compId, 'programme-audio.wav')
+						);
 						const reuseRender = digestMatches && (!needsMasterStep || hasProgrammeAudio);
 						return {
 							compId,
@@ -5003,6 +5091,18 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 						};
 					})
 				);
+				const workBytes = jobs.reduce((sum, j) => {
+					if (!j.steps.length) return sum;
+					const plan = plans.get(j.compId)!.plan;
+					return (
+						sum +
+						estimateWorkBytes(
+							plan.totalFrames / plan.fps,
+							process.env.DJ_SETS_VIDEO_BITRATE,
+							j.steps.some((s) => s.kind === 'render') ? 2 : 1
+						)
+					);
+				}, 0);
 				if (body?.dryRun === true) {
 					const dryIssues = comps.flatMap((compId) =>
 						sourceProblems(plans.get(compId)!.plan, inputs.catalog, {
@@ -5019,15 +5119,27 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 					}
 					const { entries } = await readCorrections();
 					const deliveryReadiness = Object.fromEntries(
-						comps.map((id) => [id, assessDeliveryPackage(plans.get(id)!.plan, inputs.catalog, entries)])
+						comps.map((id) => [
+							id,
+							assessDeliveryPackage(plans.get(id)!.plan, inputs.catalog, entries)
+						])
 					);
-					return jsonResponse(200, { ok: true, dryRun: true, revision: state.revision, deliveryReadiness, jobs });
+					return jsonResponse(200, {
+						ok: true,
+						dryRun: true,
+						revision: state.revision,
+						capacity: renderCapacity(OUT, workBytes, reservedTotal()),
+						deliveryReadiness,
+						jobs
+					});
 				}
 				if (APPROVAL_PENDING && !review) {
 					return jsonResponse(409, { ok: false, error: 'running_order_approval_pending' });
 				}
 				const autoPublish = !review && body?.autoPublish === true && target === 'broadcast';
 				const autoChannelId = typeof body?.channelId === 'string' ? body.channelId : null;
+				if (autoPublish && !autoChannelId?.trim())
+					return jsonResponse(400, { ok: false, error: 'explicit_channel_required' });
 				const autoChannelName = typeof body?.channelName === 'string' ? body.channelName : null;
 				if (jobs.every((entry) => entry.steps.length === 0)) {
 					if (autoPublish) {
@@ -5070,9 +5182,21 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 				}
 				// Reserve activeRenders BEFORE awaiting multi-GB cloud hydration to prevent
 				// overlapping POST /render requests from spawning duplicate ffmpeg workers.
+				const reservationKey = Symbol();
+				const estimate = renderCapacity(OUT, workBytes, reservedTotal());
+				if (!estimate.ok)
+					return jsonResponse(507, {
+						ok: false,
+						error: 'render_space_low',
+						capacity: estimate,
+						message:
+							'Insufficient render space. Free space or select fewer compilations before retrying.'
+					});
+				reservedBytes.set(reservationKey, workBytes);
 				const reservation: { log: string | null; local: boolean } = { log: null, local: true };
 				for (const compId of selectedWork) activeRenders.set(compId, reservation);
 				const release = () => {
+					reservedBytes.delete(reservationKey);
 					for (const compId of selectedWork) {
 						if (activeRenders.get(compId) === reservation) activeRenders.delete(compId);
 					}
@@ -5083,10 +5207,25 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 						.map(({ compId }) => compId);
 					let activeCatalog = inputs.catalog;
 					if (compsNeedingRender.length > 0) {
-						const hydratedCount = await hydrateMissingCloudSources(compsNeedingRender, plans, activeCatalog);
+						const hydratedCount = await hydrateMissingCloudSources(
+							compsNeedingRender,
+							plans,
+							activeCatalog
+						);
 						if (hydratedCount > 0) {
 							activeCatalog = (await programmingInputs()).catalog;
 						}
+					}
+					const currentSpace = renderCapacity(OUT, 0, reservedTotal());
+					if (!currentSpace.ok) {
+						release();
+						return jsonResponse(507, {
+							ok: false,
+							error: 'render_space_low',
+							capacity: currentSpace,
+							message:
+								'Source downloads consumed the remaining workspace. Check disk usage before retrying.'
+						});
 					}
 					const technicalIssues = compsNeedingRender.flatMap((compId) =>
 						sourceProblems(plans.get(compId)!.plan, activeCatalog, {

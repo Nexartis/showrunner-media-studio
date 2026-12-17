@@ -100,6 +100,12 @@ test.describe('Showrunner Workspace & Workflow Automation E2E', () => {
 					ok: true,
 					data: {
 						sourceFileName: 'demo.mp4',
+						creditStatus: 'declared',
+						uploadPlan: {
+							kind: 'creator_video', localPath: 'demo.mp4', title: 'Neon Horizon', genre: 'Pop',
+							creatorName: 'CyberDreamer', creatorEmail: 'creator@example.com',
+							expectedSha256: 'a'.repeat(64), dryRun: true
+						},
 						sourceSha256: 'a'.repeat(64),
 						sourceByteLength: 12,
 						sourceMediaType: 'video/mp4',
@@ -123,8 +129,27 @@ test.describe('Showrunner Workspace & Workflow Automation E2E', () => {
 		await expect(page.locator('.ingest-notice')).toContainText('1920×1080 24fps');
 		await expect(page.getByRole('button', { name: 'Open Label Review' })).toBeEnabled();
 		expect(capturedHeaders['x-source-file-name']).toBe('demo.mp4');
+		expect(JSON.parse(decodeURIComponent(capturedHeaders['x-creator-declaration']))).toMatchObject({
+			title: 'Neon Horizon', creatorName: 'CyberDreamer', creatorEmail: 'creator@example.com',
+			creatorDid: 'did:webvh:prod.example.com:creator:demo'
+		});
 		expect(capturedHeaders['x-source-sha256']).toMatch(/^[a-f0-9]{64}$/);
 		expect(capturedBody?.toString()).toBe('fake-mp4-12');
+		const plan = page.getByLabel('Showrunner upload dry run');
+		await expect(plan).toBeVisible();
+		await page.getByRole('button', { name: 'Add contributor' }).click();
+		await expect(plan).toHaveCount(0);
+		const guest = page.getByRole('group', { name: 'Contributor 2' });
+		await guest.getByLabel('Name').fill('Guest');
+		await guest.getByLabel('Email').fill('CREATOR@example.com');
+		await guest.getByLabel('Share (%)').fill('16.67');
+		await expect(page.getByText('Use each creator email only once.')).toBeVisible();
+		await guest.getByLabel('Email').fill('guest@example.com');
+		await page.getByLabel('Assign reviewer by email').fill('editor@example.com');
+		expect(JSON.parse(await plan.inputValue())).toMatchObject({
+			dryRun: true, expectedSha256: 'a'.repeat(64), assignTo: 'editor@example.com',
+			allocations: [{ shares: 8333, role: 'primary' }, { shares: 1667, role: 'collaborator' }]
+		});
 	});
 
 	test('downloads tab renders real live video downloads monitor without preview stubs', async ({

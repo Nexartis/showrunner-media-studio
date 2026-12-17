@@ -28,11 +28,14 @@ export interface LiveCommandResult {
 	message?: string;
 	/** True when `content/list` succeeded while `assignments` returned HTTP 403 (degraded partial read). */
 	assignmentsUnavailable?: boolean;
+	recentOnly?: boolean;
 	checkedAt: string;
 	teamPreview: boolean;
 }
 
 export interface LiveCommandOptions {
+	/** Auto-Pilot only. Manual inventory always reads the full catalog. */
+	createdSinceMs?: number;
 	/** `cloud` requires a bearer and never sends a cookie. */
 	mode?: 'local' | 'cloud';
 	/** The resolved plane's Showrunner base URL. Never a client-supplied URL. */
@@ -45,6 +48,12 @@ export interface LiveCommandOptions {
 }
 
 interface LiveContent {
+	status?: string;
+	deactivated?: boolean | number;
+	deactivatedAt?: unknown;
+	permanentlyDeletedAt?: unknown;
+	splitSheetId?: string | null;
+	splitSheet?: ShowrunnerContentItem['splitSheet'];
 	did?: string;
 	title?: string;
 	description?: string | null;
@@ -307,7 +316,7 @@ function statusFor(assignment: LiveAssignment | undefined): ShowrunnerContentIte
 		case 'archived':
 			return 'published';
 		default:
-			return assignment?.brandedMediaDid ? 'approved' : 'draft';
+			return assignment?.brandedMediaDid ? 'pending_review' : 'draft';
 	}
 }
 
@@ -322,7 +331,7 @@ function mediaDid(content: LiveContent): string {
 }
 
 function createdAt(value: LiveContent['createdAt']): string {
-	if (typeof value === 'number') return new Date(value * 1000).toISOString();
+	if (typeof value === 'number') return new Date(value < 1e12 ? value * 1000 : value).toISOString();
 	if (typeof value === 'string' && value.trim()) return value;
 	return new Date().toISOString();
 }
@@ -338,7 +347,11 @@ export function mapLiveCommand(
 	);
 	return contents
 		.filter((content): content is LiveContent & { did: string } => {
-			if (!content.did) return false;
+			if (!content.did || content.deactivated || content.deactivatedAt != null ||
+				content.permanentlyDeletedAt != null ||
+				['deleted', 'pending_deletion', 'archived', 'deactivated', 'withdrawn'].includes(
+					content.status?.trim().toLowerCase() ?? ''
+				)) return false;
 			// Never re-ingest branded variants or derived branded outputs as raw uploads
 			if (content.surfaceClass && content.surfaceClass !== 'personal_upload') return false;
 			if (content.derivedFrom) return false;
@@ -350,6 +363,9 @@ export function mapLiveCommand(
 			const tags = parseContentTags(content);
 			return {
 				contentDid: content.did,
+				...(content.splitSheetId ? { splitSheetId: content.splitSheetId } : {}),
+				...(content.splitSheetId && Array.isArray(content.splitSheet?.allocations) ?
+					{ splitSheet: content.splitSheet } : {}),
 				mediaDid: mediaDid(content),
 				title: content.title ?? 'Untitled',
 				description: typeof content.description === 'string' ? content.description : '',
@@ -443,13 +459,24 @@ export async function fetchLiveShowrunnerCommand(
 		withRetry(
 			async () => {
 				const res = await fetchFn(url, {
-					headers: requestHeaders,
+					headers: url.includes('/api/showrunner/content/list?')
+						? { ...requestHeaders, 'x-studio-credits': '1' } : requestHeaders,
 					redirect: 'error',
 					cache: 'no-store',
 					signal: AbortSignal.timeout(SHOWRUNNER_LIVE_TIMEOUT_MS)
 				});
 				if (!res.ok) {
 					const info = classifyHttpStatus(res.status, res.headers.get('retry-after'), url);
+					// Avoid stacking SDK retries on top of D1 retries. A busy server
+					// should not trigger page shrinking or a sign-in refresh.
+					if (res.status === 503 && (info.retryAfterMs ?? 0) > 0) {
+						await res.body?.cancel().catch(() => {});
+						throw new ClassifiedError({
+							...info, disposition: 'permanent', code: 'catalog_busy',
+							message: 'Showrunner is busy. Keep the current queue and refresh after ' +
+								Math.ceil(info.retryAfterMs! / 1000) + ' seconds.'
+						});
+					}
 					if (info.disposition === 'transient') {
 						try {
 							await res.body?.cancel();
@@ -464,9 +491,40 @@ export async function fetchLiveShowrunnerCommand(
 			{ maxAttempts: 3, baseDelayMs: 600, maxDelayMs: 5_000 }
 		);
 
+	// The production library exceeds twenty pages. Preserve the actual offset
+	// if a large response needs a smaller page. Fail closed on incomplete operator reads.
+	// The Showrunner API defaults to descending creation time. Only stop at an
+	// explicit, valid, ordered boundary. Missing dates must not truncate a poll.
+	const pastLookback = (page: LiveContent[]) => {
+		const since = options.createdSinceMs;
+		if (!page.length || since === undefined || !Number.isFinite(since)) return false;
+		let previous = Infinity;
+		for (const row of page) {
+			if (!row.createdAt) return false;
+			const t = Date.parse(createdAt(row.createdAt));
+			if (!Number.isFinite(t) || t > previous) return false;
+			previous = t;
+		}
+		return previous < since;
+	};
+	const PAGE_SIZE = 200;
+	const MAX_EXTRA_PAGES = 500;
+	let contentPageSize = PAGE_SIZE;
+	const contentPage = async (offset: number, requestHeaders: Record<string, string>) => {
+		for (;;) {
+			const query = 'limit=' + contentPageSize + (offset ? '&offset=' + offset : '');
+			try {
+				return await fetchJsonEndpoint(base.baseUrl + '/api/showrunner/content/list?' + query, requestHeaders);
+			} catch (error) {
+				if (!(error instanceof ClassifiedError) || error.httpStatus !== 500 || contentPageSize <= 50) throw error;
+				contentPageSize /= 2;
+			}
+		}
+	};
+
 	const requestBoth = async (requestHeaders: Record<string, string>) =>
 		Promise.all([
-			fetchJsonEndpoint(`${base.baseUrl}/api/showrunner/content/list?limit=200`, requestHeaders),
+			contentPage(0, requestHeaders),
 			fetchJsonEndpoint(`${base.baseUrl}/api/showrunner/assignments?limit=200`, requestHeaders)
 		]);
 
@@ -555,6 +613,9 @@ export async function fetchLiveShowrunnerCommand(
 					data?: LiveAssignment[];
 				})
 			: { success: false, data: [] };
+		if (!assignmentsForbiddenOnly && (!assignmentBody.success || !Array.isArray(assignmentBody.data))) {
+			return preview('showrunner_response_invalid', 'Assignment state unavailable. Refresh before downloading.', transport);
+		}
 		if (!contentBody.success || !Array.isArray(contentBody.data)) {
 			return preview(
 				'showrunner_response_invalid',
@@ -564,17 +625,13 @@ export async function fetchLiveShowrunnerCommand(
 		}
 		const allContents: LiveContent[] = [...contentBody.data];
 		const seenDids = new Set(allContents.map((c) => didEquivalenceKey(c.did)).filter(Boolean));
-		// Paginate automatically when a Showrunner fills the initial 200-row page
-		// (e.g., active channels like musicvideoshow.ai), stopping early on short pages.
-		const PAGE_SIZE = 200;
-		const MAX_EXTRA_PAGES = 2;
-		if (contentBody.data.length >= PAGE_SIZE) {
+		// A role-restricted account can browse recent content, but cannot establish
+		// which older work was already accepted. Never auto-queue these rows.
+		const recentOnly = assignmentsForbiddenOnly && contentBody.data.length >= contentPageSize;
+		if (!assignmentsForbiddenOnly && contentBody.data.length >= contentPageSize && !pastLookback(contentBody.data)) {
+			let offset = contentBody.data.length;
 			for (let page = 1; page <= MAX_EXTRA_PAGES; page += 1) {
-				const offset = page * PAGE_SIZE;
-				const pageRes = await fetchJsonEndpoint(
-					`${base.baseUrl}/api/showrunner/content/list?limit=${PAGE_SIZE}&offset=${offset}`,
-					headers
-				);
+				const pageRes = await contentPage(offset, headers);
 				if (desktopSession) {
 					desktopSession = absorbDesktopSetCookieRotation(
 						pageRes,
@@ -590,9 +647,8 @@ export async function fetchLiveShowrunnerCommand(
 					pageRes,
 					SHOWRUNNER_LIVE_MAX_BODY_BYTES
 				)) as { success?: boolean; data?: LiveContent[] };
-				if (!pageBody.success || !Array.isArray(pageBody.data) || pageBody.data.length === 0) {
-					break;
-				}
+				if (!pageBody.success || !Array.isArray(pageBody.data)) throw new Error('Incomplete content page.');
+				if (!pageBody.data.length) break;
 				let added = 0;
 				for (const row of pageBody.data) {
 					const rowKey = didEquivalenceKey(row.did);
@@ -601,7 +657,9 @@ export async function fetchLiveShowrunnerCommand(
 					allContents.push(row);
 					added += 1;
 				}
-				if (pageBody.data.length < PAGE_SIZE || added === 0) break;
+				offset += pageBody.data.length;
+				if (pageBody.data.length < contentPageSize || pastLookback(pageBody.data)) break;
+				if (!added || page === MAX_EXTRA_PAGES) throw new Error('Incomplete content pagination.');
 			}
 		}
 		// Paginate assignments across all pages too so older branded_approved rows
@@ -610,7 +668,7 @@ export async function fetchLiveShowrunnerCommand(
 		const seenAssignmentDids = new Set(
 			allAssignments.map((a) => didEquivalenceKey(a.contentDid)).filter(Boolean)
 		);
-		const MAX_EXTRA_ASSIGNMENT_PAGES = 10;
+		const MAX_EXTRA_ASSIGNMENT_PAGES = MAX_EXTRA_PAGES;
 		if ((assignmentBody.data?.length ?? 0) >= PAGE_SIZE) {
 			for (let page = 1; page <= MAX_EXTRA_ASSIGNMENT_PAGES; page += 1) {
 				const offset = page * PAGE_SIZE;
@@ -629,7 +687,8 @@ export async function fetchLiveShowrunnerCommand(
 					aRes,
 					SHOWRUNNER_LIVE_MAX_BODY_BYTES
 				)) as { success?: boolean; data?: LiveAssignment[] };
-				if (!aBody.success || !Array.isArray(aBody.data) || aBody.data.length === 0) break;
+				if (!aBody.success || !Array.isArray(aBody.data)) throw new Error('Incomplete assignment page.');
+				if (!aBody.data.length) break;
 				let added = 0;
 				for (const row of aBody.data) {
 					const rowKey = didEquivalenceKey(row.contentDid);
@@ -638,18 +697,28 @@ export async function fetchLiveShowrunnerCommand(
 					allAssignments.push(row);
 					added += 1;
 				}
-				if (aBody.data.length < PAGE_SIZE || added === 0) break;
+				if (aBody.data.length < PAGE_SIZE) break;
+				if (!added || page === MAX_EXTRA_ASSIGNMENT_PAGES) throw new Error('Incomplete assignment pagination.');
 			}
 		}
 
 		return {
 			source: 'live',
 			transport,
-			items: mapLiveCommand(allContents, allAssignments),
+			items: mapLiveCommand(allContents, allAssignments).filter((row) => {
+				if (options.createdSinceMs === undefined) return true;
+				const t = Date.parse(row.createdAt);
+				return !Number.isFinite(t) || t >= options.createdSinceMs;
+			}).map((row) =>
+				assignmentsForbiddenOnly ? { ...row, assignmentStatus: 'unavailable' } : row
+			),
 			...(assignmentsForbiddenOnly
 				? {
 						assignmentsUnavailable: true,
-						message:
+						recentOnly,
+						message: recentOnly
+							? 'Showing the latest page only. Team access is required for assignment and approval history.'
+							:
 							'Loaded live submissions, but Showrunner assignments returned HTTP 403 (team role required).'
 					}
 				: {}),

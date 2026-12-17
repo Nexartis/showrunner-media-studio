@@ -56,6 +56,8 @@ async function installRoutes(page: Page) {
 	let items = [
 		item(
 			{
+				brandedPath: '_branded/One__music-video.mp4',
+				contextFlags: ['vertical_aspect'],
 				researchStatus: 'verified',
 				research: {
 					status: 'verified',
@@ -248,4 +250,98 @@ test('curator sees the empty-intake guidance instead of a blank canvas', async (
 	});
 	await page.goto('/?station=branding');
 	await expect(page.getByText(/No incoming videos were found/)).toBeVisible();
+});
+
+test('reviewer filters automated flags, rejects, reloads and reopens the same video', async ({
+	page
+}) => {
+	await installRoutes(page);
+	await page.goto('/?station=branding');
+	await page.getByLabel('Sort review queue').selectOption('priority');
+	await page.getByLabel('Filter by QC flag').selectOption('vertical_aspect');
+	const rows = page.locator('[data-oaei-target="branding-queue-item"]');
+	await expect(rows).toHaveCount(1);
+	await expect(rows.first()).toContainText('Gold Hour');
+	await page.getByRole('button', { name: 'Reject', exact: true }).click();
+	await expect(rows).toHaveCount(0);
+	await page.reload();
+	const queue = page.getByRole('complementary', { name: 'Incoming videos queue' });
+	await queue.getByRole('tab', { name: /Rejected/ }).click();
+	await expect(rows).toHaveCount(1);
+	await expect(rows.first()).toContainText('Gold Hour');
+	await page.getByRole('button', { name: 'Reopen', exact: true }).click();
+	await expect(rows).toHaveCount(0);
+	await queue.getByRole('tab', { name: /Needs review/ }).click();
+	await expect(rows).toHaveCount(2);
+});
+
+test('saved weekend resumes without a decision and preserves conflicting notes', async ({
+	page
+}) => {
+	await installRoutes(page);
+	const fixture = {
+		researchStatus: 'needs_review',
+		brandedPath: 'cut.mp4',
+		previewSha256: 'e'.repeat(64),
+		analysis: { safetyStatus: 'clear', safetyReasons: [] },
+		contextFlags: [],
+		saved: true,
+		updatedAt: 'v1'
+	};
+	const rows = [
+		item({ ...fixture, weekendPosition: 2 }),
+		item(
+			{
+				...fixture,
+				weekendPosition: 1,
+				creditNameReview: true,
+				creditProfile: 'Example Artist',
+				creditSheetName: 'exampleartist'
+			},
+			1
+		)
+	];
+	const writes: Record<string, unknown>[] = [];
+	await page.route('**/api/branding/review', async (route) => {
+		if (route.request().method() === 'PUT') {
+			writes.push(route.request().postDataJSON());
+			rows[0] = { ...rows[0], updatedAt: 'v2', note: 'Other reviewer', decision: 'held' };
+			await route.fulfill({
+				status: 409,
+				json: { error: 'branding_review_stale', message: 'Another reviewer saved this video.' }
+			});
+			return;
+		}
+		await route.fulfill({
+			json: {
+				ok: true,
+				items: rows,
+				summary: summary(rows),
+				weekend: { id: '00000000-0000-4000-8000-000000000001', total: 2, missing: [] }
+			}
+		});
+	});
+	await page.goto('/?station=branding');
+	await expect(page.getByLabel('Two.mp4 title')).toHaveValue('In The Hours Between');
+	await expect(page.getByLabel('Weekend progress')).toContainText('Example Artist / exampleartist');
+	await expect(page.locator('.video-frame')).toBeInViewport();
+	await expect(page.getByLabel('Auto-play', { exact: true })).not.toBeChecked();
+	await page.getByRole('button', { name: 'Next only' }).click();
+	await expect(page.getByLabel('One.mp4 title')).toBeVisible();
+	await expect(page.locator('.video-frame')).toBeInViewport();
+	await page.reload();
+	await expect(page.getByLabel('One.mp4 title')).toBeVisible();
+	expect(writes).toHaveLength(0);
+	await page.keyboard.press('t');
+	await expect(page.getByLabel('One.mp4 note')).toHaveValue(/\[.*\]/);
+	await page.getByLabel('One.mp4 note').fill('Check end card');
+	await page.getByRole('button', { name: 'Reload and keep my note separately' }).click();
+	await expect(page.getByLabel('Recovered note')).toHaveValue('Check end card');
+	await expect(page.getByLabel('Two.mp4 title')).toBeVisible();
+	expect(writes).toHaveLength(1);
+	expect(writes[0]).toMatchObject({
+		expectedPreviewSha256: 'e'.repeat(64),
+		expectedUpdatedAt: 'v1',
+		decision: 'pending'
+	});
 });

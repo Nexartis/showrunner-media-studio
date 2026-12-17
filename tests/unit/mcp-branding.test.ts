@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+import { reviewVideo } from '../fixtures/review-video';
 import { createHash } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -31,7 +32,7 @@ function fixture() {
 	process.env.MEDIA_STUDIO_BRANDING_DB_PATH = join(root, 'branding.db');
 	process.env.MEDIA_STUDIO_BRANDING_HASH_CACHE = join(root, 'hashes.json');
 	const source = join(root, 'Blake Brody - Gold Hour.mp4');
-	writeFileSync(source, 'not a real video');
+	reviewVideo(source);
 	const sourceSha = createHash('sha256').update(readFileSync(source)).digest('hex');
 	writeFileSync(
 		join(root, '_label-manifest.json'),
@@ -106,17 +107,25 @@ describe('branding tools over the Media Studio MCP wire', () => {
 			artist: 'Blake Brody',
 			handle: 'X: @blakebrody'
 		});
-		const saved = await call(client, 'media_branding_review_save', {
+		const request = {
 			sourceSha256: item.sourceSha256,
 			sourcePath: item.filePath,
 			title: 'Gold Hour',
 			artist: 'Blake Brody',
 			handle: 'X: @blakebrody',
 			decision: 'approved',
+			confirm: true,
 			reviewerName: 'Curator',
 			expectedUpdatedAt: item.updatedAt
+		};
+		const noPreview = await call(client, 'media_branding_review_save', request);
+		expect(noPreview.isError).toBe(true);
+		expect(noPreview.payload.error.code).toBe('branding_preview_required');
+		const saved = await call(client, 'media_branding_review_save', {
+			...request, expectedPreviewSha256: item.previewSha256
 		});
 		expect(saved.isError).toBeFalsy();
+		expect(saved.payload.approvedPreviewSha256).toBe(item.previewSha256);
 		expect(saved.payload.decision).toBe('approved');
 		await client.close();
 		await server.close();
@@ -153,6 +162,7 @@ describe('branding tools over the Media Studio MCP wire', () => {
 			artist: 'Cadence',
 			handle: 'X: @cadence',
 			decision: 'approved',
+			confirm: true,
 			reviewerName: 'Curator',
 			expectedUpdatedAt: record.updatedAt
 		});
@@ -199,4 +209,30 @@ describe('branding tools over the Media Studio MCP wire', () => {
 		await server.close();
 		store.close();
 	});
+});
+
+it('filters QC, confirms rejection and rejects stale simultaneous decisions over MCP', async () => {
+	const { application, store } = fixture();
+	const { client, server } = await connect(application);
+	try {
+		const list = await call(client, 'media_branding_review_list', {
+			filter: 'flagged', signal: 'duration_under_30s', sort: 'priority', limit: 1
+		});
+		expect(list.payload.matchedCount).toBe(1);
+		const [row] = list.payload.items;
+		const change = { ...row.label, sourceSha256: row.sourceSha256, sourcePath: row.filePath,
+			decision: 'rejected', expectedUpdatedAt: row.updatedAt, reviewerName: 'Curator' };
+		const refused = await call(client, 'media_branding_review_save', change);
+		expect(refused.isError).toBe(true);
+		const saved = await call(client, 'media_branding_review_save', { ...change, confirm: true });
+		expect(saved.payload.decision).toBe('rejected');
+		const stale = await call(client, 'media_branding_review_save', { ...change, confirm: true, decision: 'approved' });
+		expect(stale.isError).toBe(true);
+		expect((await call(client, 'media_branding_review_list', { filter: 'review' })).payload.items).toEqual([]);
+		expect((await call(client, 'media_branding_review_list', { filter: 'rejected' })).payload.matchedCount).toBe(1);
+	} finally {
+		await client.close();
+		await server.close();
+		store.close();
+	}
 });

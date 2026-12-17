@@ -513,7 +513,7 @@ export function selectFreshChallengers(
 	const pool = store.items.filter((item) => {
 		if (item.kind !== 'clip') return false;
 		if (item.availability !== 'local_ready' || !item.localCatalogId) return false;
-		if (item.safetyStatus === 'blocked' || item.reviewDecision === 'held') return false;
+		if (item.safetyStatus === 'blocked' || item.reviewDecision === 'held' || item.reviewDecision === 'rejected') return false;
 		if (currentIds.has(item.localCatalogId)) return false;
 		if (alreadyEvaluatedIds.has(item.localCatalogId)) return false;
 		if (excludeIds.has(item.localCatalogId)) return false;

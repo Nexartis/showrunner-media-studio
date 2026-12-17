@@ -32,6 +32,8 @@ export interface SourceFetchSummary {
 	ok: boolean;
 	itemCount: number;
 	totalScanned?: number;
+	assignmentsUnavailable?: boolean;
+	recentOnly?: boolean;
 	tags?: string[];
 	code?: string;
 	message?: string;
@@ -504,6 +506,7 @@ export async function fetchOcmeSourceItems(
  * with Showrunner-first precedence while merging `ocmeco.org` tags & `originApp`.
  */
 export async function fetchUnifiedMultiSourceCatalog(options: {
+	createdSinceMs?: number;
 	sessionPath?: string;
 	fetchFn?: typeof fetch;
 	sourceFilter?: string | null;
@@ -518,6 +521,7 @@ export async function fetchUnifiedMultiSourceCatalog(options: {
 	const rawSession = hasExplicitEnvCreds ? null : readStoredDesktopSession(options.sessionPath);
 	if (!rawSession) {
 		const single = await fetchLiveShowrunnerCommand({
+			createdSinceMs: options.createdSinceMs,
 			mode: 'local',
 			sessionPath: options.sessionPath,
 			fetchFn
@@ -579,6 +583,7 @@ export async function fetchUnifiedMultiSourceCatalog(options: {
 	const srResults = await Promise.all(
 		showrunnerSources.map(async (src) => {
 			const res = await fetchLiveShowrunnerCommand({
+				createdSinceMs: options.createdSinceMs,
 				mode: 'local',
 				baseUrl: src.baseUrl,
 				sessionPath: options.sessionPath,
@@ -627,7 +632,7 @@ export async function fetchUnifiedMultiSourceCatalog(options: {
 				baseUrl: src.baseUrl,
 				ok: true,
 				itemCount: acceptedCount,
-				...(res.assignmentsUnavailable && res.message ? { message: res.message } : {}),
+				...(res.assignmentsUnavailable ? { assignmentsUnavailable: true, recentOnly: res.recentOnly, message: res.message } : {}),
 				...(applyTagFilter ? { totalScanned: res.items.length, tags: configuredTags } : {})
 			});
 		} else {

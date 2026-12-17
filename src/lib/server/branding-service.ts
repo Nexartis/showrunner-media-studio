@@ -17,6 +17,8 @@ import { spawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import Database from 'better-sqlite3';
 import { checkContainment, resolveMediaRoots, type MediaRoots } from './media-boundary';
+import { annotateBatch, readBatch } from './weekend-review';
+import { approvalBlocker } from '../review-queue/branding';
 import { logger } from './logger';
 import {
 	BRANDING_CONTENT_TAGS,
@@ -25,6 +27,7 @@ import {
 	BRANDING_HANDLE_ERROR_MESSAGE,
 	BrandingReviewError,
 	isValidBrandingHandle,
+	matchesApprovedPreview,
 	nextUpdatedAt,
 	normalizeBrandingContentTags,
 	normalizeBrandingContextFlags,
@@ -40,7 +43,10 @@ import {
 	type BrandingReviewStore
 } from './branding-reviews';
 import {
+	computeContextFlags,
 	findBrandedPath,
+	missingVideoStream,
+	sourceOnRegistryHold,
 	scanIncomingVideos,
 	sha256FileSync,
 	type BrandingInventoryItem
@@ -56,6 +62,12 @@ import { lookupCreatorAttribution, upsertCreatorAttribution } from './creator-at
 import { readStoredDesktopSession, resolveDesktopIntakeRoot } from './local-showrunner-session';
 
 export interface BrandingReviewItem extends BrandingInventoryItem {
+	previewSha256?: string;
+	approvalRefresh?: 'legacy' | 'changed';
+	weekendPosition?: number;
+	weekendChanged?: boolean;
+	creditProfile?: string;
+	creditSheetName?: string;
 	saved: boolean;
 	decision: BrandingDecision;
 	researchStatus: BrandingResearchStatus;
@@ -69,6 +81,8 @@ export interface BrandingReviewItem extends BrandingInventoryItem {
 }
 
 export interface BrandingReviewList {
+	weekend?: ReturnType<typeof annotateBatch>;
+	weekendError?: string;
 	root: string;
 	manifestPath: string | null;
 	items: BrandingReviewItem[];
@@ -78,6 +92,7 @@ export interface BrandingReviewList {
 		pending: number;
 		needsCorrection: number;
 		held: number;
+		rejected?: number;
 		premiere: number;
 		shortFilm: number;
 		episodicShort: number;
@@ -262,6 +277,7 @@ function assertCasInput(input: {
  * write's own WHERE clause. The store remains the reader/projection owner.
  */
 function compareAndSetBrandingReview(input: {
+	expectedPreviewSha256?: string;
 	sourceSha256: string;
 	sourcePath: string;
 	title: string;
@@ -286,10 +302,13 @@ function compareAndSetBrandingReview(input: {
 		const write = db.transaction(() => {
 			const current = db
 				.prepare(
-					'SELECT updated_at, research_status, research_json, is_premiere, content_tags_json, dismissed_flags_json FROM branding_reviews WHERE source_sha256 = ?'
+					'SELECT title, artist, handle, updated_at, research_status, research_json, is_premiere, content_tags_json, dismissed_flags_json FROM branding_reviews WHERE source_sha256 = ?'
 				)
 				.get(input.sourceSha256) as
 				| {
+						title: string;
+						artist: string;
+						handle: string;
 						updated_at: string;
 						research_status: BrandingResearchStatus;
 						research_json: string;
@@ -305,7 +324,13 @@ function compareAndSetBrandingReview(input: {
 			) {
 				throw staleReviewError();
 			}
-			const researchStatus = current?.research_status ?? 'pending';
+			if (!current && input.expectedUpdatedAt != null) throw staleReviewError();
+			const labelChanged =
+				current &&
+				(current.title !== input.title.trim() ||
+					current.artist !== input.artist.trim() ||
+					current.handle !== (input.handle?.trim() ?? ''));
+			const researchStatus = labelChanged ? 'pending' : (current?.research_status ?? 'pending');
 			if (input.decision === 'approved' && !APPROVAL_RESEARCH_STATUSES.has(researchStatus)) {
 				throw new BrandingReviewError(
 					'branding_research_validation_required',
@@ -313,7 +338,7 @@ function compareAndSetBrandingReview(input: {
 					422
 				);
 			}
-			let research: string = current?.research_json ?? '{}';
+			let research: string = labelChanged ? '{}' : (current?.research_json ?? '{}');
 			try {
 				const parsed = JSON.parse(research) as unknown;
 				if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) research = '{}';
@@ -341,6 +366,7 @@ function compareAndSetBrandingReview(input: {
 				platform: input.platform?.trim() || 'X',
 				template: input.template?.trim() || 'collection-standard',
 				decision: input.decision ?? 'pending',
+				approved_preview_sha256: input.decision === 'approved' ? input.expectedPreviewSha256 : null,
 				note: input.note?.slice(0, 2000) ?? '',
 				reviewer_name: input.reviewerName?.trim().slice(0, 120) ?? '',
 				research_status: researchStatus,
@@ -356,7 +382,8 @@ function compareAndSetBrandingReview(input: {
 						`UPDATE branding_reviews SET
 						  source_path = @source_path, title = @title, artist = @artist,
 						  handle = @handle, platform = @platform, template = @template,
-						  decision = @decision, note = @note, reviewer_name = @reviewer_name,
+						  decision = @decision, approved_preview_sha256 = @approved_preview_sha256,
+						  note = @note, reviewer_name = @reviewer_name,
 						  research_status = @research_status, research_json = @research_json,
 						  is_premiere = @is_premiere, content_tags_json = @content_tags_json,
 						  dismissed_flags_json = @dismissed_flags_json,
@@ -369,10 +396,10 @@ function compareAndSetBrandingReview(input: {
 				db.prepare(
 					`INSERT INTO branding_reviews (
 					  source_sha256, source_path, title, artist, handle, platform, template,
-					  decision, note, reviewer_name, research_status, research_json, is_premiere, content_tags_json, dismissed_flags_json, updated_at
+					  decision, approved_preview_sha256, note, reviewer_name, research_status, research_json, is_premiere, content_tags_json, dismissed_flags_json, updated_at
 					) VALUES (
 					  @source_sha256, @source_path, @title, @artist, @handle, @platform, @template,
-					  @decision, @note, @reviewer_name, @research_status, @research_json, @is_premiere, @content_tags_json, @dismissed_flags_json, @updated_at
+					  @decision, @approved_preview_sha256, @note, @reviewer_name, @research_status, @research_json, @is_premiere, @content_tags_json, @dismissed_flags_json, @updated_at
 					)`
 				).run(values);
 			}
@@ -419,21 +446,107 @@ function incomingRoot(roots: MediaRoots): string {
 	return resolveIncomingRoot(roots);
 }
 
+// Curated previews have per-output receipts. A basename alone cannot bind a
+// preview to the right source, label or preset after a correction or re-render.
+interface RenderReceipt {
+	outputFile: string;
+	source: string;
+	sourceSha256?: string;
+	status: string;
+	creator: string;
+	title: string;
+	handles: string;
+	preset: string;
+	sha256?: string;
+}
+
+export function previewVerifier() {
+	const batches = new Map<string, Map<string, RenderReceipt>>();
+	const digests = new Map<string, string>();
+	const verify = (
+		path: string,
+		saved: BrandingReviewRecord,
+		verifyBytes = false,
+		sourcePath = saved.sourcePath
+	): boolean => {
+		const batch = /^_branded_curated_(\d{14}-[a-f0-9]{6})$/.exec(basename(dirname(path)));
+		if (!batch) return true; // Legacy imports lack a Studio batch receipt.
+		const id = batch[1];
+		try {
+			if (!batches.has(id)) {
+				const file = join(jobsRoot(), 'brand-' + id, 'results.json');
+				const { results } = JSON.parse(readFileSync(file, 'utf8')) as { results: RenderReceipt[] };
+				batches.set(id, new Map(results.map((result) => [result.outputFile, result])));
+			}
+			const row = batches.get(id)?.get(path);
+			if (row?.sha256 && /^[a-f0-9]{64}$/.test(row.sha256)) digests.set(path, row.sha256);
+			return Boolean(
+				row &&
+				['branded', 'already_branded'].includes(row.status) &&
+				(row.sourceSha256 ? row.sourceSha256 === saved.sourceSha256 : row.source === sourcePath) &&
+				row.title === saved.title &&
+				row.creator === saved.artist &&
+				row.handles === saved.handle.trim() &&
+				row.preset === resolveEffectiveBrandingPreset(saved) &&
+				(!verifyBytes || !row.sha256 || sha256FileSync(path) === row.sha256)
+			);
+		} catch {
+			// In-progress, missing or unreadable receipts must wait for a fresh render.
+			return false;
+		}
+	};
+	return Object.assign(verify, { digests });
+}
+
+// A queue refresh can involve many large files. This cache is for display only.
+// Approval, compiler sync and upload always hash the bytes again.
+const previewCache = new Map<string, { witness: string; sha256: string }>();
+function previewDigestForDisplay(path: string): string | undefined {
+	try {
+		const stat = lstatSync(path);
+		if (!stat.isFile() || !stat.size) return;
+		const witness = [stat.dev, stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs].join(':');
+		const cached = previewCache.get(path);
+		if (cached?.witness === witness) return cached.sha256;
+		const sha256 = sha256FileSync(path);
+		if (previewCache.size >= 1024) previewCache.clear();
+		previewCache.set(path, { witness, sha256 });
+		return sha256;
+	} catch {
+		return;
+	}
+}
+
 function itemFrom(
 	inventory: BrandingInventoryItem,
 	saved: BrandingReviewRecord | null,
-	root?: string
+	root?: string,
+	verify = previewVerifier()
 ): BrandingReviewItem {
 	const brandedPath =
 		inventory.brandedPath ??
 		(root && saved?.sourcePath ? findBrandedPath(root, basename(saved.sourcePath)) : null);
 	const dismissedFlags = saved?.dismissedFlags ?? [];
 	const dismissedSet = new Set<string>(dismissedFlags);
-	const contextFlags = (inventory.contextFlags ?? []).filter((flag) => !dismissedSet.has(flag));
+	const contextFlags = computeContextFlags({
+		...inventory,
+		title: saved?.title ?? inventory.label.title,
+		audioCodec: inventory.audioCodec ?? null
+	}).filter((flag) => !dismissedSet.has(flag));
+	const matched = brandedPath && saved && verify(brandedPath, saved, false, inventory.filePath);
+	const receiptSha = brandedPath && matched ? verify.digests.get(brandedPath) : undefined;
+	const previewSha256 = brandedPath && (!saved || matched)
+		? receiptSha && saved?.decision !== 'approved' ? receiptSha : previewDigestForDisplay(brandedPath)
+		: undefined;
+	const preview = previewSha256 && (!receiptSha || receiptSha === previewSha256) ? brandedPath : null;
+	const staleApproval = saved?.decision === 'approved' &&
+		(!preview || !matchesApprovedPreview(saved, previewSha256));
 	return {
 		...inventory,
 		contextFlags,
-		brandedPath,
+		brandedPath: preview,
+		...(preview ? { previewSha256 } : {}),
+		...(staleApproval ? { approvalRefresh: saved.approvedPreviewSha256 ? 'changed' : 'legacy' } : {}),
 		label: saved
 			? {
 					title: saved.title,
@@ -444,7 +557,7 @@ function itemFrom(
 				}
 			: inventory.label,
 		saved: Boolean(saved),
-		decision: saved?.decision ?? 'pending',
+		decision: staleApproval ? 'pending' : (saved?.decision ?? 'pending'),
 		researchStatus: saved?.researchStatus ?? 'pending',
 		research: (saved?.research as ResearchValidation | undefined) ?? null,
 		note: saved?.note ?? '',
@@ -461,29 +574,45 @@ export function listBrandingReviews(runtime: Record<string, unknown> = {}): Bran
 	const root = incomingRoot(mediaRoots);
 	const inventory = scanIncomingVideos(root, { artifactRoot: mediaRoots.artifactRoot });
 	const store = brandingStore();
-	const items = inventory.items.map((item) => itemFrom(item, store.get(item.sourceSha256), root));
+	const verify = previewVerifier();
+	const items = inventory.items.map((item) =>
+		itemFrom(item, store.get(item.sourceSha256), root, verify)
+	);
 	const summary = {
 		total: items.length,
 		approved: items.filter((item) => item.decision === 'approved').length,
 		pending: items.filter((item) => item.decision === 'pending').length,
 		needsCorrection: items.filter((item) => item.decision === 'needs_correction').length,
 		held: items.filter((item) => item.decision === 'held').length,
+		rejected: items.filter((item) => item.decision === 'rejected').length,
 		premiere: items.filter((item) => !item.isTest && item.isPremiere).length,
-		shortFilm: items.filter((item) => !item.isTest && item.contentTags.includes('short_film')).length,
-		episodicShort: items.filter((item) => !item.isTest && item.contentTags.includes('episodic_short'))
+		shortFilm: items.filter((item) => !item.isTest && item.contentTags.includes('short_film'))
 			.length,
+		episodicShort: items.filter(
+			(item) => !item.isTest && item.contentTags.includes('episodic_short')
+		).length,
 		verified: items.filter((item) => item.researchStatus === 'verified').length,
 		needsReview: items.filter((item) => item.researchStatus === 'needs_review').length,
 		unverified: items.filter((item) => item.researchStatus === 'unverified').length,
 		unavailable: items.filter((item) => item.researchStatus === 'unavailable').length,
 		test: items.filter((item) => item.isTest).length
 	};
-	return { root, manifestPath: inventory.manifestPath, items, summary };
+	const result: BrandingReviewList = { root, manifestPath: inventory.manifestPath, items, summary };
+	try {
+		const batch = readBatch(root, mediaRoots.artifactRoot);
+		if (batch) result.weekend = annotateBatch(items, batch);
+	} catch {
+		result.weekendError =
+			'Saved collection unreadable. Check the review batch file before continuing.';
+	}
+	return result;
 }
 
 export function saveBrandingReview(
 	runtime: Record<string, unknown>,
 	input: {
+		expectedPreviewSha256?: string;
+		expectedBatchId?: string;
 		sourceSha256: string;
 		sourcePath: string;
 		title: string;
@@ -533,7 +662,92 @@ export function saveBrandingReview(
 	// Ensure the singleton (and its schema) exists before opening the CAS
 	// connection; the CAS itself owns the revision check and the write.
 	brandingStore();
-	const saved = compareAndSetBrandingReview(input);
+	const batchDecision = Boolean(
+		input.expectedBatchId && input.decision && input.decision !== 'pending'
+	);
+	if (input.decision === 'approved' || batchDecision) {
+		const current = brandingStore().get(input.sourceSha256);
+		if (current && current.updatedAt !== input.expectedUpdatedAt) throw staleReviewError();
+		if (!current && batchDecision) throw staleReviewError();
+		if (!current || !APPROVAL_RESEARCH_STATUSES.has(current.researchStatus)) {
+			throw new BrandingReviewError(
+				'branding_research_validation_required',
+				'Validate the label with SIGNAL before approving it'
+			);
+		}
+		const root = incomingRoot(mediaRoots);
+		const [source] = scanIncomingVideos(root, {
+			artifactRoot: mediaRoots.artifactRoot,
+			onlyPath: sourcePath
+		}).items;
+		if (!source || source.sourceSha256 !== input.sourceSha256) {
+			throw new BrandingReviewError(
+				'branding_source_unavailable',
+				'Reload the intake queue before approving.',
+				409
+			);
+		}
+		const review = itemFrom(source, current, root);
+		if (input.expectedPreviewSha256 && input.expectedPreviewSha256 !== review.previewSha256)
+			throw new BrandingReviewError(
+				'branding_preview_changed',
+				'The preview changed. Watch the new render before deciding.',
+				409
+			);
+		if (input.expectedBatchId) {
+			const batch = readBatch(root, mediaRoots.artifactRoot);
+			if (batch) annotateBatch([review], batch);
+			if (
+				batch?.id !== input.expectedBatchId ||
+				!review.weekendPosition ||
+				review.weekendChanged ||
+				review.decision !== 'pending' ||
+				!input.expectedPreviewSha256
+			)
+				throw new BrandingReviewError(
+					'batch_stale',
+					'The collection or credit evidence changed. Reload and review this clip again.',
+					409
+				);
+		}
+		if (input.decision === 'approved') {
+			if (!input.expectedPreviewSha256 || !/^[a-f0-9]{64}$/u.test(input.expectedPreviewSha256)) {
+				throw new BrandingReviewError(
+					'branding_preview_required',
+					'Watch the current branded preview and include its SHA-256 when approving.',
+					409
+				);
+			}
+			const nextPreset = resolveEffectiveBrandingPreset({
+				template: input.template?.trim() || 'collection-standard',
+				contentTags: input.contentTags ?? current.contentTags
+			});
+			if (
+				nextPreset !== resolveEffectiveBrandingPreset(current) ||
+				!review.brandedPath ||
+				!lstatSync(review.brandedPath).isFile() ||
+				sha256FileSync(review.brandedPath) !== input.expectedPreviewSha256
+			) {
+				throw new BrandingReviewError(
+					'branding_preview_changed',
+					'Render and review a fresh branded preview before approval.',
+					409
+				);
+			}
+			const blocker = approvalBlocker(review);
+			if (blocker) throw new BrandingReviewError('branding_approval_blocked', blocker);
+		} else if (
+			!review.brandedPath ||
+			sha256FileSync(review.brandedPath) !== input.expectedPreviewSha256
+		) {
+			throw new BrandingReviewError(
+				'branding_preview_changed',
+				'The preview changed. Watch the new render before deciding.',
+				409
+			);
+		}
+	}
+	const saved = compareAndSetBrandingReview({ ...input, sourcePath });
 	if (saved.handle.trim()) {
 		// Sync single-handle edits to the per-creator registry; leave multi-handle
 		// collaboration attributions scoped to this video without polluting solo defaults.
@@ -683,7 +897,7 @@ export async function validateBrandingReviews(
 		}
 		if (!saved) {
 			// No curator row yet: record the proposal with the research about it.
-			store.upsert({
+			store.insertProposal({
 				sourceSha256: item.sourceSha256,
 				sourcePath: item.filePath,
 				title: item.label.title,
@@ -691,6 +905,7 @@ export async function validateBrandingReviews(
 				handle: item.label.handle,
 				platform: item.label.platform,
 				template: item.label.template,
+				contentTags: item.suggestedContentTags,
 				decision: 'pending',
 				note: '',
 				reviewerName: '',
@@ -1053,6 +1268,7 @@ export function startRebrandJob(
 	const canonicalSources = new Map<string, string>();
 	const validApproved: BrandingReviewRecord[] = [];
 	const skippedOutsideRoots: BrandingReviewRecord[] = [];
+	let skippedAudio = 0;
 	for (const row of approved) {
 		const candidate = isAbsolute(row.sourcePath) ? row.sourcePath : resolve(root, row.sourcePath);
 		const containment = checkContainment(candidate, mediaRoots.roots);
@@ -1060,8 +1276,29 @@ export function startRebrandJob(
 			skippedOutsideRoots.push(row);
 			continue;
 		}
+		if (sourceOnRegistryHold(containment.canonical, row.sourceSha256)) {
+			throw new BrandingReviewError(
+				'branding_registry_hold',
+				'Remove the unavailable Registry source from the render selection.',
+				422
+			);
+		}
+		if (missingVideoStream(containment.canonical)) {
+			skippedAudio++;
+			continue;
+		}
 		canonicalSources.set(row.sourceSha256, containment.canonical);
 		validApproved.push(row);
+	}
+	if (skippedAudio) {
+		if (!validApproved.length) {
+			throw new BrandingReviewError(
+				'branding_video_required',
+				'No video stream. Request the video master or route this source to audio.',
+				422
+			);
+		}
+		logger.warn('branding_batch_skipped_missing_video', { skippedCount: skippedAudio });
 	}
 	if (validApproved.length === 0) {
 		const outside = skippedOutsideRoots[0];
@@ -1135,6 +1372,7 @@ export function startRebrandJob(
 			const resolvedPlatform = firstPlatform ? firstPlatform[1] : row.platform || 'X';
 			return {
 				source: canonicalSource,
+				sourceSha256: row.sourceSha256,
 				title: row.title,
 				creator: row.artist,
 				handles: verbatimHandle,

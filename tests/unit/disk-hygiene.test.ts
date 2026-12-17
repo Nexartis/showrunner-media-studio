@@ -207,7 +207,13 @@ describe('disk-hygiene automated post-publish and cache-cap management', () => {
 		mkdirSync(sibling, { recursive: true });
 		const writing = join(active, 'partial', 'render.mp4');
 		const stale = join(sibling, 'clip.mp4');
-		for (const file of [writing, stale]) writeFileSync(file, Buffer.alloc(16_384));
+		// Filesystem mtimes can be fractional milliseconds ahead of Date.now().
+		// Make both files old enough to prove only the protected path survives.
+		const modified = new Date(Date.now() - 60_000);
+		for (const file of [writing, stale]) {
+			writeFileSync(file, Buffer.alloc(16_384));
+			utimesSync(file, modified, modified);
+		}
 		writeFileSync(join(outDir, 'catalog-v2.json'), JSON.stringify({ items: [] }));
 		writeFileSync(join(outDir, 'state-v2.json'), JSON.stringify({ comps: [] }));
 		const opts = {

@@ -36,7 +36,7 @@ function verifiedCreator(creatorDid: string, creatorEmail: string) {
 	};
 }
 
-function createTestHarness() {
+function createTestHarness(showrunnerContent?: Parameters<typeof createMediaStudioMcpApplication>[0]['showrunnerContent']) {
 	const mockStore = {
 		getProject(id: string) {
 			if (id === 'proj-showrunner') {
@@ -78,6 +78,7 @@ function createTestHarness() {
 		sourceSha,
 		tenantRef: 'tenant-prime',
 		showrunnerIdentity,
+		showrunnerContent,
 		renderPort: mockRenderPort,
 		now: () => '2026-09-17T06:00:00.000Z'
 	});
@@ -348,4 +349,61 @@ describe('Showrunner MCP Tools & Split Sheet Engine', () => {
 
 		await client.close();
 	});
+});
+
+it('preserves fractional joint creator shares and locks an incomplete or unrelated source sheet', () => {
+	const splitSheetId = 'did:web:sheet.test';
+	const allocations = [83.33, 16.67].map((percentage, index) => {
+		const creatorDid = 'did:webvh:' + index + ':creator:artist' + index;
+		const creatorEmail = 'artist' + index + '@example.test';
+		return { creatorDid, creatorEmail, percentage, role: 'collaborator' as const,
+			creatorIdentityEvidence: { ...verifiedCreator(creatorDid, creatorEmail), bindingId: splitSheetId } };
+	});
+	const row = { durationSeconds: 90, splitSheetId, splitSheet: { allocations } };
+	const options = { showrunnerIdentity, showrunnerFeePercent: 0 };
+	const result = computeCompilationSplitSheet([row], options);
+	expect(result.allocations.map((a) => a.percentage)).toEqual([83.33, 16.67]);
+	expect(result.isBalanced).toBe(true);
+	const combined = computeCompilationSplitSheet([row, { ...allocations[1], durationSeconds: 90 }], options);
+	expect(combined.allocations.map((a) => Math.round(a.percentage * 100)).reduce((a, b) => a + b)).toBe(10000);
+	expect(combined.allocations[0].percentage).toBeCloseTo(41.665, 1);
+	for (const wrong of [{ splitSheet: undefined }, { splitSheetId: 'did:web:other.test' },
+		{ splitSheet: { allocations: allocations.slice(0, 1) } }]) {
+		expect(() => computeCompilationSplitSheet([{ ...row, ...wrong }], options)).toThrow(/complete Registry split/);
+	}
+});
+
+it('resolves MCP segment credits from a host-approved content DID without trusting caller identity', async () => {
+	const splitSheetId = 'did:web:sheet.example.test';
+	const contentDid = 'did:web:work.example.test';
+	const allocations = [75, 25].map((percentage, index) => {
+		const creatorDid = 'did:web:guest' + index + '.test';
+		const creatorEmail = 'guest' + index + '@example.test';
+		return { creatorDid, creatorEmail, percentage, role: 'collaborator' as const,
+			creatorIdentityEvidence: { ...verifiedCreator(creatorDid, creatorEmail), bindingId: splitSheetId } };
+	});
+	const { server } = createTestHarness([{
+		contentDid, splitSheetId, splitSheet: { allocations }, mediaDid: 'did:web:media.test',
+		creatorName: 'Guest', creatorDid: allocations[0].creatorDid, creatorEmail: allocations[0].creatorEmail,
+		title: 'Joint video', durationSeconds: 90, genre: 'Pop', format: 'music_video',
+		status: 'approved', createdAt: '2026-12-01T00:00:00Z'
+	}]);
+	const client = new Client({ name: 'split-wire', version: '1' });
+	const [a, b] = InMemoryTransport.createLinkedPair();
+	await Promise.all([server.connect(b), client.connect(a)]);
+	try {
+		const request = async (fields: Record<string, unknown>) => CallToolResultSchema.parse(await client.callTool({
+			name: 'showrunner_splitsheet_compute',
+			arguments: { showrunnerFeePercent: 0, segments: [{ contentDid, durationSeconds: 50, ...fields }] }
+		}));
+		const result = await request({});
+		expect(result.isError).toBeFalsy();
+		const data = JSON.parse(result.content[0].type === 'text' ? result.content[0].text : '{}');
+		expect(data.splitSheet.allocations).toMatchObject([{ percentage: 75 }, { percentage: 25 }]);
+		expect((await request({ creatorEmail: 'other@example.test' })).isError).toBe(true);
+		expect((await request({ contentDid: 'did:web:missing.test' })).isError).toBe(true);
+	} finally {
+		await client.close();
+		await server.close();
+	}
 });

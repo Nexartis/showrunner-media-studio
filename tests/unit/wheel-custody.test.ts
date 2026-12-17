@@ -137,6 +137,39 @@ describe('published wheel custody', () => {
 		retained();
 	});
 
+	it('keeps the master until all destinations and the current attachment agree', async () => {
+		const { save, retained, master, delivery } = fixture();
+		const first = {
+			channelId: 'a', status: 'published', broadcastDid: 'did:webvh:test:broadcast:a'
+		};
+		const current = {
+			channelId: 'b', status: 'published', broadcastDid: 'did:webvh:test:broadcast:b'
+		};
+		const receipt = { channelId: current.channelId, broadcastDid: current.broadcastDid };
+		for (const destinations of [
+			null, {}, [], [null], [first], [current, current],
+			[{ ...first, status: 'failed' }, current],
+			[{ ...first, status: 'deferred_pending_hls' }, current],
+			[{ ...first, error: 'unconfirmed' }, current],
+			[{ ...first, broadcastDid: 'not-a-broadcast' }, current],
+			[{ ...first, channelId: '' }, current],
+			[{ ...first, broadcastDid: current.broadcastDid }, current],
+			[first, { ...current, broadcastDid: 'did:webvh:test:broadcast:different' }]
+		]) {
+			save({ ...receipt, destinations });
+			expect(prunePublishedWheelArtifacts(out, compId).removedFiles).toEqual([]);
+			expect((await archiveAndPrunePublishedWheelAsync(out, compId)).removedFiles).toEqual([]);
+			retained();
+		}
+		save({ ...receipt, destinations: [first, current] });
+		const pending = archiveAndPrunePublishedWheelAsync(out, compId);
+		save({ ...receipt, destinations: [{ ...first, status: 'failed' }, current] });
+		expect((await pending).removedFiles).toEqual([]);
+		retained();
+		save({ ...receipt, destinations: [first, current] });
+		expect(prunePublishedWheelArtifacts(out, compId).removedFiles).toEqual([master, delivery]);
+	});
+
 	it.each(['slot', 'cues', 'report', 'missing', 'copy', 'symlink', 'bytes'])(
 		'rejects invalid %s proof',
 		(kind) => {

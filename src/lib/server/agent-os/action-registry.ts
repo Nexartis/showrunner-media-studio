@@ -58,7 +58,19 @@ import {
 	startRebrandJob,
 	validateBrandingReviews
 } from '../branding-service';
-import { BRANDING_CONTENT_TAGS, BRANDING_CONTEXT_FLAGS, BRANDING_DECISIONS } from '../branding-reviews';
+import {
+	queryReviews,
+	matchesReview,
+	isFlagged as reviewFlagged,
+	reviewFilters,
+	reviewSorts,
+	reviewSignals
+} from '../../review-queue/branding';
+import {
+	BRANDING_CONTENT_TAGS,
+	BRANDING_CONTEXT_FLAGS,
+	BRANDING_DECISIONS
+} from '../branding-reviews';
 import {
 	listCreatorAttributions,
 	normalizeAttributionHandle,
@@ -367,7 +379,12 @@ function makeAction<Schema extends z.ZodType>(spec: {
 
 			// Authority Check 3: High-impact actions in Co-Drive mode require single-use,
 			// argument-bound, agent-bound 1-click OAEI approval.
-			if (spec.authorityTier === 'operator_confirm' && drivingState.drivingMode === 'codrive') {
+			if (
+				spec.authorityTier === 'operator_confirm' &&
+				(drivingState.drivingMode === 'codrive' ||
+					(spec.name === 'branding_save_label' &&
+						['approved', 'rejected'].includes(String(argsObj.decision))))
+			) {
 				if (ctx.approvedPromptId) {
 					const isApproved = hub.consumeApprovedPrompt(
 						ctx.approvedPromptId,
@@ -762,6 +779,8 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 				subTab: z.string().max(64).optional(),
 				selectItemId: z.string().max(200).optional(),
 				filter: z.string().max(64).optional(),
+				sort: z.enum(reviewSorts).optional(),
+				signal: z.union([z.enum(reviewSignals), z.literal('')]).optional(),
 				search: z.string().max(200).optional(),
 				drawer: z
 					.enum([
@@ -790,7 +809,12 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 						})
 					);
 				}
-				if (args.filter !== undefined || args.search !== undefined) {
+				if (
+					args.filter !== undefined ||
+					args.search !== undefined ||
+					args.sort ||
+					args.signal !== undefined
+				) {
 					commands.push(
 						hub.dispatchUiCommand({
 							agentId,
@@ -799,6 +823,8 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 							payload: {
 								...(args.station ? { station: args.station } : {}),
 								...(args.filter !== undefined ? { filter: args.filter } : {}),
+								...(args.sort ? { sort: args.sort } : {}),
+								...(args.signal !== undefined ? { signal: args.signal } : {}),
 								...(args.search !== undefined ? { search: args.search } : {})
 							}
 						})
@@ -1096,6 +1122,9 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 							title: z.string().max(240).optional(),
 							creatorName: z.string().max(200).optional(),
 							creatorEmail: z.string().max(200).optional(),
+							creatorDid: z.string().max(512).optional(),
+							splitSheetId: z.string().max(512).optional(),
+							description: z.string().max(8000).optional(),
 							genre: z.string().max(120).optional(),
 							sourceType: z.enum(['showrunner', 'ocmeco']).optional().default('showrunner'),
 							sourceBaseUrl: z.string().max(400).optional(),
@@ -1121,6 +1150,9 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 						title: entry.title ?? '',
 						creatorName: entry.creatorName,
 						creatorEmail: entry.creatorEmail,
+						creatorDid: entry.creatorDid,
+						splitSheetId: entry.splitSheetId,
+						description: entry.description,
 						genre: entry.genre,
 						sourceType: entry.sourceType,
 						sourceBaseUrl: entry.sourceBaseUrl,
@@ -1464,49 +1496,24 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 				'List incoming videos on disk with their current Brand & Label metadata, QC status, SIGNAL validation status, attribution handles, and branded render paths.',
 			authorityTier: 'read',
 			schema: z.object({
-				filter: z
-					.enum(['all', 'no_handle', 'branded', 'unbranded', 'review', 'approved', 'flagged'])
-					.default('all'),
+				filter: z.enum(reviewFilters).default('all'),
+				signal: z.enum(reviewSignals).optional(),
+				sort: z.enum(reviewSorts).optional(),
+				offset: z.number().int().min(0).default(0),
 				query: z.string().max(200).optional(),
 				limit: z.number().int().min(1).max(150).default(80)
 			}),
 			async execute(args, { runtimeEnv }) {
 				const list = projectBrandingReviewList(listBrandingReviews(runtimeEnv));
-				const needle = args.query?.trim().toLowerCase() ?? '';
-				const items = list.items.filter((it) => {
-					if (it.isTest) return false;
-					if (args.filter === 'no_handle' && it.label.handle.trim()) return false;
-					if (args.filter === 'branded' && !it.brandedPath) return false;
-					if (args.filter === 'unbranded' && it.brandedPath) return false;
-					if (
-						args.filter === 'review' &&
-						!['pending', 'needs_correction', 'held'].includes(it.decision)
-					) {
-						return false;
-					}
-					if (args.filter === 'approved' && it.decision !== 'approved') return false;
-					if (
-						args.filter === 'flagged' &&
-						!(
-							it.contextFlags?.length ||
-							it.probeError ||
-							it.analysis?.safetyStatus === 'needs_review' ||
-							it.analysis?.safetyStatus === 'blocked'
-						)
-					) {
-						return false;
-					}
-					if (!needle) return true;
-					return `${it.label.title} ${it.label.artist} ${it.label.handle} ${it.fileName}`
-						.toLowerCase()
-						.includes(needle);
-				});
+				const items = queryReviews(list.items, args);
 				return {
 					layer1: `Loaded ${items.length} video(s) (summary: ${list.summary.approved}/${list.summary.total} approved).`,
 					data: {
 						summary: list.summary,
+						weekend: list.weekend,
+						weekendError: list.weekendError,
 						matchedCount: items.length,
-						items: items.slice(0, args.limit).map((i) => ({
+						items: items.slice(args.offset, args.offset + args.limit).map((i) => ({
 							sourceSha256: i.sourceSha256,
 							filePath: i.filePath,
 							fileName: i.fileName,
@@ -1517,8 +1524,25 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 							decision: i.decision,
 							researchStatus: i.researchStatus,
 							branded: Boolean(i.brandedPath),
+							previewSha256: i.previewSha256,
+							approvalRefresh: i.approvalRefresh,
+							weekendPosition: i.weekendPosition,
+							weekendChanged: i.weekendChanged,
+							creditNameReview: i.creditNameReview,
+							creditProfile: i.creditProfile,
+							creditSheetName: i.creditSheetName,
+							splitSheetId: i.splitSheetId,
+							rightsSide: i.rightsSide,
+							registryHold: i.registryHold,
 							safetyStatus: i.analysis?.safetyStatus ?? 'pending',
 							contextFlags: i.contextFlags,
+							dismissedFlags: i.dismissedFlags,
+							contentTags: i.contentTags,
+							reviewerName: i.reviewerName,
+							note: i.note,
+							isPremiere: i.isPremiere,
+							creatorDid: i.creatorDid,
+							contentDid: i.contentDid,
 							durationSeconds: i.durationSeconds,
 							updatedAt: i.updatedAt
 						}))
@@ -1531,8 +1555,12 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 			name: 'branding_save_label',
 			family: 'branding',
 			description:
-				'Save a standardized title, artist, social handle (`X: @...`, `YT: @...`, `IG: @...`, `TikTok: @...`, `Suno: @...`, `Udio: @...`), template, premiere flag, and review decision for a video, automatically updating the creator attribution registry and refreshing the UI.',
-			authorityTier: 'codrive_safe',
+				'Save a standardized title, artist, social handle (`X: @...`, `YT: @...`, `IG: @...`, `TikTok: @...`, `Suno: @...`, `Udio: @...`), template, premiere flag, and review decision for a video, automatically updating the creator attribution registry and refreshing the UI. For approval, pass expectedPreviewSha256 from the reviewed item.',
+			authorityTier: 'operator_confirm',
+			approvalPrompt: (args) => ({
+				title: 'Review label change',
+				question: `Save ${args.decision ?? 'label changes'} for ${args.title || args.sourceSha256}?`
+			}),
 			drivesUi: true,
 			spotlightTarget: (args) => ({
 				target: 'branding-editor',
@@ -1544,11 +1572,19 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 				title: z.string().trim().min(1).max(200).optional(),
 				artist: z.string().trim().min(1).max(200).optional(),
 				handle: z.string().max(160).optional(),
-				template: z.enum(['collection-standard', 'short-episodic', 'music-video', 'bumper']).optional(),
+				template: z
+					.enum(['collection-standard', 'short-episodic', 'music-video', 'bumper'])
+					.optional(),
 				isPremiere: z.boolean().optional(),
 				contentTags: z.array(z.enum(BRANDING_CONTENT_TAGS)).optional(),
 				dismissedFlags: z.array(z.enum(BRANDING_CONTEXT_FLAGS)).optional(),
+				expectedPreviewSha256: z
+					.string()
+					.regex(/^[a-f0-9]{64}$/)
+					.optional(),
+				expectedBatchId: z.string().uuid().optional(),
 				decision: z.enum(BRANDING_DECISIONS).optional(),
+				expectedUpdatedAt: z.string().nullable(),
 				note: z.string().max(2000).optional()
 			}),
 			async execute(args, { runtimeEnv, hub, agentId, agentLabel }) {
@@ -1583,7 +1619,9 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 					decision: args.decision ?? current.decision,
 					note: args.note ?? current.note,
 					reviewerName: agentLabel,
-					expectedUpdatedAt: current.updatedAt
+					expectedUpdatedAt: args.expectedUpdatedAt,
+					expectedPreviewSha256: args.expectedPreviewSha256,
+					expectedBatchId: args.expectedBatchId
 				});
 
 				hub.dispatchUiCommand({
@@ -1808,13 +1846,10 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 					for (const it of list.items) {
 						if (seen.has(it.sourceSha256)) continue;
 						seen.add(it.sourceSha256);
-						if (it.isTest || it.probeError || it.decision === 'held') continue;
+						if (it.isTest || it.probeError || ['held', 'rejected'].includes(it.decision)) continue;
 						if (normalizeCreatorKey(it.label.artist) !== targetKey) continue;
-						const nextDecision =
-							it.decision === 'needs_correction' &&
-							['verified', 'needs_review'].includes(it.researchStatus)
-								? 'approved'
-								: it.decision;
+						// A creator handle update cannot approve a video or transfer its existing approval.
+						if (it.decision === 'approved') continue;
 						try {
 							saveBrandingReview(runtimeEnv, {
 								sourceSha256: it.sourceSha256,
@@ -1824,7 +1859,7 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 								handle: norm.handle,
 								platform: norm.platform,
 								template: it.label.template || 'collection-standard',
-								decision: nextDecision,
+								decision: it.decision,
 								note: it.note,
 								reviewerName: agentLabel,
 								expectedUpdatedAt: it.updatedAt
@@ -5295,17 +5330,11 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 				const readyToRebrandShas: string[] = [];
 
 				for (const it of realItems) {
-					const isFlagged = Boolean(
-						it.probeError ||
-							it.contextFlags?.length ||
-							it.analysis?.safetyStatus === 'needs_review' ||
-							it.analysis?.safetyStatus === 'blocked'
-					);
-					if (isFlagged) flaggedShas.push(it.sourceSha256);
-					if (!it.label.handle.trim()) missingHandleShas.push(it.sourceSha256);
+					if (matchesReview(it, 'flagged') && reviewFlagged(it)) flaggedShas.push(it.sourceSha256);
+					if (matchesReview(it, 'no_handle')) missingHandleShas.push(it.sourceSha256);
 					if (it.decision === 'approved' && !it.brandedPath) {
 						readyToRebrandShas.push(it.sourceSha256);
-					} else if (!isFlagged && it.label.handle.trim() && it.decision !== 'approved' && it.decision !== 'held') {
+					} else if (matchesReview(it, 'ready')) {
 						readyToApproveShas.push(it.sourceSha256);
 					}
 				}
@@ -5367,9 +5396,12 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 						title: z.string().trim().min(1).max(200).optional(),
 						artist: z.string().trim().min(1).max(200).optional(),
 						handle: z.string().max(160).optional(),
-						template: z.enum(['collection-standard', 'short-episodic', 'music-video', 'bumper']).optional(),
+						template: z
+							.enum(['collection-standard', 'short-episodic', 'music-video', 'bumper'])
+							.optional(),
 						isPremiere: z.boolean().optional(),
-						decision: z.enum(BRANDING_DECISIONS).optional(),
+						decision: z.enum(['pending', 'needs_correction', 'held']).optional(),
+						expectedUpdatedAt: z.string().nullable(),
 						note: z.string().max(2000).optional()
 					})
 					.optional(),
@@ -5432,6 +5464,9 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 					const list = listBrandingReviews(ctx.runtimeEnv);
 					const current = list.items.find((i) => i.sourceSha256 === bf.sourceSha256);
 					if (!current) throw new Error(`Video ${bf.sourceSha256} not found in intake.`);
+					if (['approved', 'rejected'].includes(current.decision)) {
+						throw new Error('Use branding_save_label to reopen a decided video.');
+					}
 					let normalizedHandle = current.label.handle;
 					let platform = current.label.platform || 'X';
 					if (bf.handle !== undefined) {
@@ -5456,7 +5491,7 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 						decision: bf.decision ?? current.decision,
 						note: bf.note ?? current.note,
 						reviewerName: agentLabel,
-						expectedUpdatedAt: current.updatedAt
+						expectedUpdatedAt: bf.expectedUpdatedAt
 					});
 					savedBranding = projectBrandingReviewRecord(saved) as unknown as Record<string, unknown>;
 				}

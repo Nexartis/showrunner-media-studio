@@ -31,7 +31,12 @@ import {
 } from './media-studio.ts';
 import { compilationDraftSchema, finalReviewSchema } from '../src/lib/compilation/draft.ts';
 import { originOverlaySchema } from '../src/lib/media/compilation.ts';
-import { BRANDING_DECISIONS } from '../src/lib/server/branding-reviews.ts';
+import { reviewFilters, reviewSignals, reviewSorts } from '../src/lib/review-queue/branding.ts';
+import {
+	BRANDING_DECISIONS,
+	BRANDING_CONTENT_TAGS,
+	BRANDING_CONTEXT_FLAGS
+} from '../src/lib/server/branding-reviews.ts';
 import {
 	publishingDestinationSchema,
 	publishingHandoffRequest,
@@ -475,12 +480,19 @@ export function createMediaStudioMcpServer(options: {
 		defineTool(
 			'media_branding_review_list',
 			'List incoming videos with their proposed titles, artists, handles and the last SIGNAL research validation. Never invents a dossier.',
-			z.object({}),
-			() => options.application.mediaBrandingReviewList()
+			z.object({
+				filter: z.enum(reviewFilters).optional(),
+				signal: z.enum(reviewSignals).optional(),
+				sort: z.enum(reviewSorts).optional(),
+				query: z.string().max(200).optional(),
+				offset: z.number().int().min(0).optional(),
+				limit: z.number().int().min(1).max(500).optional()
+			}),
+			(input) => options.application.mediaBrandingReviewList(input)
 		),
 		defineTool(
 			'media_branding_review_save',
-			'Save a curator label correction and decision with optimistic concurrency. Approving a label requires SIGNAL research status verified or needs_review; approving unvalidated research refuses with branding_research_validation_required.',
+			'Save a curator label correction and decision with optimistic concurrency. Approve or reject only with explicit curator confirm:true. Approval requires expectedPreviewSha256 from the reviewed list item, a valid probe and SIGNAL research status verified or needs_review; approving unvalidated research refuses with branding_research_validation_required.',
 			z.object({
 				sourceSha256: z.string().min(1).max(128),
 				sourcePath: z.string().min(1).max(4096),
@@ -489,12 +501,29 @@ export function createMediaStudioMcpServer(options: {
 				handle: z.string().max(160).optional(),
 				platform: z.string().max(40).optional(),
 				template: z.string().max(120).optional(),
+				expectedPreviewSha256: z
+					.string()
+					.regex(/^[a-f0-9]{64}$/)
+					.optional(),
+				expectedBatchId: z.string().uuid().optional(),
 				decision: z.enum(BRANDING_DECISIONS).optional(),
+				isPremiere: z.boolean().optional(),
+				contentTags: z.array(z.enum(BRANDING_CONTENT_TAGS)).optional(),
+				dismissedFlags: z.array(z.enum(BRANDING_CONTEXT_FLAGS)).optional(),
+				confirm: z.boolean().optional(),
 				note: z.string().max(2000).optional(),
 				reviewerName: z.string().max(120).optional(),
 				expectedUpdatedAt: z.string().nullable().optional()
 			}),
-			(input) => options.application.mediaBrandingReviewSave(input)
+			({ confirm, ...input }) => {
+				if ((input.decision === 'approved' || input.decision === 'rejected') && confirm !== true) {
+					throw new MediaStudioMcpError(
+						'confirmation_required',
+						'Confirm the curator decision with confirm:true.'
+					);
+				}
+				return options.application.mediaBrandingReviewSave(input);
+			}
 		),
 		defineTool(
 			'media_branding_validate',
@@ -822,7 +851,7 @@ export function createMediaStudioMcpServer(options: {
 		),
 		defineTool(
 			'showrunner_splitsheet_compute',
-			'Compute normalized W3C did:webvh royalty split sheets for compilation segments automatically (100% balanced, pro-rata or equal shares). Requires a verified Showrunner identity bound to this MCP tenant and verified OCME creator identity evidence per segment; otherwise refuses showrunner_identity_required, showrunner_identity_mismatch, or creator_identity_unverified. Does not publish or pay.',
+			'Estimate a compilation split from approved contentDid references and used seconds in the host-bound catalog. The client cannot provide identity evidence. Requires a verified Showrunner identity bound to this MCP tenant and verified OCME creator identity evidence per segment; otherwise refuses showrunner_identity_required, showrunner_identity_mismatch, or creator_identity_unverified. Does not publish or pay.',
 			z.object({
 				compilationTitle: z.string().optional(),
 				showrunnerFeePercent: z.number().min(0).max(100).optional(),
@@ -830,9 +859,10 @@ export function createMediaStudioMcpServer(options: {
 				segments: z
 					.array(
 						z.object({
+							contentDid: z.string().trim().min(1).max(512).optional(),
 							creatorDid: z.string().optional(),
 							creatorName: z.string().optional(),
-							creatorEmail: z.string().min(3).max(320),
+							creatorEmail: z.string().min(3).max(320).optional(),
 							durationSeconds: z.number().positive(),
 							title: z.string().optional()
 						})

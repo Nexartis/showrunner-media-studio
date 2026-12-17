@@ -17,6 +17,7 @@ import {
 	writeFile
 } from 'node:fs/promises';
 import { join } from 'node:path';
+import { hostname } from 'node:os';
 
 export function segmentRenderKey(settings: unknown): string {
 	return createHash('sha256').update(JSON.stringify(settings)).digest('hex');
@@ -127,11 +128,51 @@ export async function pruneSegments(root: string, retained: ReadonlySet<string>)
 	}
 }
 
+// Serialize recovery across competing restarts. Age alone never proves a worker exited.
+async function recoverLocalOwner(path: string): Promise<boolean> {
+	const guard = path + '.recovery';
+	try {
+		await mkdir(guard);
+	} catch {
+		return false;
+	}
+	try {
+		const st = await lstat(path);
+		if (!st.isFile() || st.size > 1024) return false;
+		const original = await readFile(path, 'utf8');
+		const owner = JSON.parse(original);
+		if (
+			!owner.host ||
+			owner.host !== hostname() ||
+			!Number.isSafeInteger(owner.pid) ||
+			owner.pid <= 1 ||
+			typeof owner.token !== 'string' ||
+			!/^[0-9a-f-]{36}$/.test(owner.token) ||
+			!Number.isFinite(Date.parse(owner.at))
+		)
+			return false;
+		try {
+			process.kill(owner.pid, 0);
+			return false;
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code !== 'ESRCH') return false;
+		}
+		if ((await readFile(path, 'utf8')) !== original) return false;
+		await rename(path, path + '.interrupted-' + randomUUID());
+		return true;
+	} catch {
+		return false;
+	} finally {
+		await rmdir(guard);
+	}
+}
+
 /** Render and master use the same exclusive lock so one cannot replace another's input. */
 export async function acquireProductionLock(directory: string): Promise<() => Promise<void>> {
 	await mkdir(directory, { recursive: true });
 	const path = join(directory, '.production.lock');
 	const witness = JSON.stringify({
+		host: hostname(),
 		pid: process.pid,
 		token: randomUUID(),
 		at: new Date().toISOString()
@@ -141,6 +182,10 @@ export async function acquireProductionLock(directory: string): Promise<() => Pr
 		handle = await open(path, 'wx');
 	} catch (error) {
 		if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
+			if (await recoverLocalOwner(path)) {
+				console.warn('Recovered interrupted local render. Checking cached segments before reuse.');
+				return acquireProductionLock(directory);
+			}
 			throw new Error(
 				'production_busy: render or mastering already owns this programme; inspect .production.lock before retrying',
 				{ cause: error }

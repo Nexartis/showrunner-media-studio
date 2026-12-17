@@ -82,6 +82,7 @@ import {
 } from '../src/lib/compilation/draft.ts';
 import { checkContainment, resolveMediaRoots } from '../src/lib/server/media-boundary.ts';
 import { SAFE_SEGMENT_PATTERN } from '../src/lib/server/safe-segment.ts';
+import { queryReviews, type ReviewQuery } from '../src/lib/review-queue/branding.ts';
 import { BrandingReviewError } from '../src/lib/server/branding-reviews.ts';
 import {
 	buildFinalPlan,
@@ -905,8 +906,11 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 				}
 			};
 		},
-		mediaBrandingReviewList() {
-			return listBrandingReviews(brandingRuntime);
+		mediaBrandingReviewList(query: ReviewQuery & { offset?: number; limit?: number } = {}) {
+			const list = listBrandingReviews(brandingRuntime);
+			const matched = queryReviews(list.items, query);
+			const offset = query.offset ?? 0;
+			return { ...list, matchedCount: matched.length, items: matched.slice(offset, query.limit ? offset + query.limit : undefined) };
 		},
 		mediaBrandingReviewSave(input: Parameters<typeof saveBrandingReview>[1]) {
 			return brandingOperation(() => saveBrandingReview(brandingRuntime, input));
@@ -2304,6 +2308,8 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 			const items = filtered.slice(0, limit);
 
 			return {
+				live: false,
+				source: options.showrunnerContent ? 'injected_snapshot' : 'fixture',
 				items,
 				totalCount,
 				observedAt: now(),
@@ -2361,6 +2367,8 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 			});
 
 			return {
+				live: false,
+				source: options.showrunnerContent ? 'injected_snapshot' : 'fixture',
 				batchId,
 				receiptId,
 				status: 'pending',
@@ -2389,6 +2397,8 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 
 			if (input.action === 'list') {
 				return {
+				live: false,
+				source: options.showrunnerContent ? 'injected_snapshot' : 'fixture',
 					teamMembers: showrunnerTeam,
 					receiptId,
 					sourceSha,
@@ -2422,6 +2432,8 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 				content.assignedTo = member.id;
 
 				return {
+				live: false,
+				source: options.showrunnerContent ? 'injected_snapshot' : 'fixture',
 					action: 'assigned',
 					contentDid: content.contentDid,
 					memberId: member.id,
@@ -2446,6 +2458,8 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 					content.assignedTo = null;
 				}
 				return {
+				live: false,
+				source: options.showrunnerContent ? 'injected_snapshot' : 'fixture',
 					action: 'unassigned',
 					contentDid: content.contentDid,
 					teamMembers: showrunnerTeam,
@@ -2474,6 +2488,8 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 				}
 
 				return {
+				live: false,
+				source: options.showrunnerContent ? 'injected_snapshot' : 'fixture',
 					action: 'auto_distributed',
 					assignedCount: unassigned.length,
 					assignments,
@@ -2491,6 +2507,7 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 			showrunnerFeePercent?: number;
 			mode?: 'pro-rata' | 'equal';
 			segments: Array<{
+				contentDid?: string;
 				creatorDid?: string;
 				durationSeconds: number;
 				title?: string;
@@ -2515,12 +2532,32 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 			}
 
 			const title = input.compilationTitle?.trim() || 'Showrunner Master Compilation';
-			const splitResult = computeBoundSplitSheet(input.segments, {
+			// Only the host may supply binding evidence. MCP clients identify the
+			// approved work and the portion used in the running order.
+			const segments = input.segments.map((segment) => {
+				if (!segment.contentDid) return segment;
+				const matches = options.showrunnerContent?.filter((row) => row.contentDid === segment.contentDid);
+				if (matches?.length !== 1 || matches[0].status !== 'approved') {
+					throw new MediaStudioMcpError('creator_identity_unverified', 'Select an approved work from the bound catalog.');
+				}
+				const source = matches[0];
+				if ((segment.creatorDid && segment.creatorDid !== source.creatorDid) ||
+					(segment.creatorEmail && segment.creatorEmail.trim().toLowerCase() !== source.creatorEmail.trim().toLowerCase())) {
+					throw new MediaStudioMcpError('creator_identity_mismatch', 'The declared creator differs from the registered work.');
+				}
+				return {
+					contentDid: source.contentDid, title: source.title, durationSeconds: segment.durationSeconds,
+					creatorDid: source.creatorDid, creatorName: source.creatorName, creatorEmail: source.creatorEmail,
+					creatorIdentityEvidence: source.creatorIdentityEvidence, splitSheetId: source.splitSheetId,
+					splitSheet: source.splitSheet
+				};
+			});
+			const splitResult = computeBoundSplitSheet(segments, {
 				showrunnerFeePercent: input.showrunnerFeePercent ?? 10,
 				mode: input.mode ?? 'pro-rata'
 			});
 
-			const compilationId = stableId('compilation', { title, segments: input.segments });
+			const compilationId = stableId('compilation', { title, segments });
 			const didDocs = mintCompilationDidDocuments(compilationId, title);
 
 			return {
@@ -2614,6 +2651,8 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 					creatorName: c.creatorName,
 					creatorEmail: c.creatorEmail,
 					creatorIdentityEvidence: c.creatorIdentityEvidence,
+					splitSheetId: c.splitSheetId,
+					splitSheet: c.splitSheetId ? c.splitSheet : undefined,
 					durationSeconds: cutDuration,
 					filePath: resolvedPath
 				};

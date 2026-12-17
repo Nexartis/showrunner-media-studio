@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: MIT
+import { basename } from 'node:path';
+import { parseDeclaration, saveDeclaration } from '$lib/server/intake/creator-declaration';
 import type { RequestHandler } from './$types';
 
 import { authorizeResolvedPlatformAction, platformGuardResponse } from '$lib/auth/platform-guards';
@@ -49,6 +51,7 @@ export const POST: RequestHandler = async (event) => {
 		if (!sourceFileName) throw new Error('source_media_file_name_invalid');
 		const declaredSha256 = (event.request.headers.get('x-source-sha256') ?? '').trim();
 		if (!SHA256_HEX.test(declaredSha256)) throw new Error('source_media_digest_invalid');
+		const declaration = parseDeclaration(event.request.headers.get('x-creator-declaration'));
 		const body = event.request.body;
 		if (!body) throw new Error('source_media_request_invalid');
 		const contentLength = event.request.headers.get('content-length');
@@ -65,6 +68,7 @@ export const POST: RequestHandler = async (event) => {
 		const submissionDigest = await sourceStreamSubmissionDigest({
 			fileName: sourceFileName,
 			...(advertisedByteLength === undefined ? {} : { advertisedByteLength }),
+			declaration,
 			sha256: declaredSha256
 		});
 		await authorizeResolvedPlatformAction({
@@ -104,9 +108,25 @@ export const POST: RequestHandler = async (event) => {
 				})
 			)
 		});
+		const creditStatus = declaration && incoming.incomingPath
+			? saveDeclaration(incoming.incomingPath, declaredSha256, declaration)
+			: undefined;
 		return apiOk(
 			{
 				...sourceMedia,
+				...(creditStatus ? { creditStatus } : {}),
+				...(creditStatus === 'declared' && declaration && incoming.incomingPath ? {
+					uploadPlan: {
+						kind: 'creator_video',
+						localPath: basename(incoming.incomingPath),
+						expectedSha256: declaredSha256,
+						title: declaration.title,
+						genre: declaration.genre,
+						creatorName: declaration.creatorName,
+						creatorEmail: declaration.creatorEmail,
+						dryRun: true
+					}
+				} : {}),
 				incomingPath: incoming.incomingPath,
 				brandingReady: incoming.brandingReady,
 				...(incoming.brandingErrorClass
@@ -120,6 +140,9 @@ export const POST: RequestHandler = async (event) => {
 			{ status: 201 }
 		);
 	} catch (error) {
+		if (error instanceof Error && error.message === 'source_media_creator_declaration_invalid') {
+			return apiError(error.message, 'Check the creator name, email, DID, title and genre before admission.', id, 400);
+		}
 		if (error instanceof SyntaxError) {
 			return apiError(
 				'source_media_request_invalid',

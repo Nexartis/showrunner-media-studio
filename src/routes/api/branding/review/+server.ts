@@ -26,6 +26,11 @@ const reviewSchema = z.object({
 	handle: z.string().max(240).optional(),
 	platform: z.string().max(80).optional(),
 	template: z.string().max(120).optional(),
+	expectedPreviewSha256: z
+		.string()
+		.regex(/^[a-f0-9]{64}$/)
+		.optional(),
+	expectedBatchId: z.string().uuid().optional(),
 	decision: z.enum(BRANDING_DECISIONS).optional(),
 	note: z.string().max(2000).optional(),
 	reviewerName: z.string().max(120).optional(),
@@ -76,7 +81,10 @@ export const PUT: RequestHandler = async (event) => {
 		return json({ ok: true, saved: projectBrandingReviewRecord(saved) });
 	} catch (error) {
 		if (error instanceof BrandingReviewError) {
-			return json({ ok: false, error: error.code, message: error.message }, { status: error.status });
+			return json(
+				{ ok: false, error: error.code, message: error.message },
+				{ status: error.status }
+			);
 		}
 		return json(
 			{

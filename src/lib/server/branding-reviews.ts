@@ -8,7 +8,7 @@ import { RESEARCH_VALIDATION_STATUSES } from './research-validation';
 export const BRANDING_RESEARCH_STATUSES = ['pending', ...RESEARCH_VALIDATION_STATUSES] as const;
 export type BrandingResearchStatus = (typeof BRANDING_RESEARCH_STATUSES)[number];
 
-export const BRANDING_DECISIONS = ['pending', 'approved', 'needs_correction', 'held'] as const;
+export const BRANDING_DECISIONS = ['pending', 'approved', 'needs_correction', 'held', 'rejected'] as const;
 export type BrandingDecision = (typeof BRANDING_DECISIONS)[number];
 
 export const BRANDING_CONTENT_TAGS = [
@@ -133,6 +133,7 @@ export interface BrandingReviewRecord {
 	platform: string;
 	template: string;
 	decision: BrandingDecision;
+	approvedPreviewSha256?: string;
 	note: string;
 	reviewerName: string;
 	researchStatus: BrandingResearchStatus;
@@ -141,6 +142,14 @@ export interface BrandingReviewRecord {
 	contentTags: BrandingContentTag[];
 	dismissedFlags: BrandingContextFlag[];
 	updatedAt: string;
+}
+
+export function matchesApprovedPreview(
+	record: BrandingReviewRecord | null,
+	sha256: string | undefined
+): boolean {
+	return record?.decision === 'approved' && !!sha256 && /^[a-f0-9]{64}$/u.test(sha256) &&
+		record.approvedPreviewSha256 === sha256;
 }
 
 export interface BrandingReviewInput {
@@ -201,6 +210,7 @@ CREATE TABLE IF NOT EXISTS branding_reviews (
   platform TEXT NOT NULL DEFAULT 'X',
   template TEXT NOT NULL DEFAULT 'collection-standard',
   decision TEXT NOT NULL DEFAULT 'pending',
+  approved_preview_sha256 TEXT,
   note TEXT NOT NULL DEFAULT '',
   reviewer_name TEXT NOT NULL DEFAULT '',
   research_status TEXT NOT NULL DEFAULT 'pending',
@@ -300,6 +310,13 @@ export function openBrandingReviewStore(path = resolveBrandingDatabasePath()) {
 		db.exec("ALTER TABLE branding_reviews ADD COLUMN dismissed_flags_json TEXT NOT NULL DEFAULT '[]'");
 	}
 
+	// Never infer which output an older operator saw from the file currently on disk.
+	if (!cols.some((c) => c.name === 'approved_preview_sha256')) {
+		db.exec('ALTER TABLE branding_reviews ADD COLUMN approved_preview_sha256 TEXT');
+	}
+
+	// Only the verified compare-and-set save may bind a new preview. Import and
+	// quick-tag upserts invalidate a previous binding rather than transferring it.
 	const upsertStatement = db.prepare(`
 		INSERT INTO branding_reviews (
 			source_sha256, source_path, title, artist, handle, platform, template,
@@ -316,6 +333,7 @@ export function openBrandingReviewStore(path = resolveBrandingDatabasePath()) {
 			platform = excluded.platform,
 			template = excluded.template,
 			decision = excluded.decision,
+			approved_preview_sha256 = NULL,
 			note = excluded.note,
 			reviewer_name = excluded.reviewer_name,
 			research_status = excluded.research_status,
@@ -344,6 +362,9 @@ export function openBrandingReviewStore(path = resolveBrandingDatabasePath()) {
 			platform: String(row.platform ?? 'X'),
 			template: String(row.template ?? 'collection-standard'),
 			decision: String(row.decision ?? 'pending') as BrandingDecision,
+			...(typeof row.approved_preview_sha256 === 'string'
+				? { approvedPreviewSha256: row.approved_preview_sha256 }
+				: {}),
 			note: String(row.note ?? ''),
 			reviewerName: String(row.reviewer_name ?? ''),
 			researchStatus: String(row.research_status ?? 'pending') as BrandingResearchStatus,
@@ -370,9 +391,12 @@ export function openBrandingReviewStore(path = resolveBrandingDatabasePath()) {
 			>[]).map(parse);
 		},
 		get: getRecord,
+		insertProposal(input: BrandingReviewInput): BrandingReviewRecord | null {
+			return db.transaction(() => getRecord(input.sourceSha256) ? null : this.upsert(input)).immediate();
+		},
 		upsert(input: BrandingReviewInput): BrandingReviewRecord {
 			assertRecord(input);
-			const now = new Date().toISOString();
+			const now = nextUpdatedAt(getRecord(input.sourceSha256)?.updatedAt);
 			upsertStatement.run({
 				source_sha256: input.sourceSha256,
 				source_path: input.sourcePath,

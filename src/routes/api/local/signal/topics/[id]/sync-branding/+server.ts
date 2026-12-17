@@ -89,7 +89,7 @@ export const POST: RequestHandler = async (event) => {
 	try {
 		const reviews = listBrandingReviews(runtimeEnv);
 		for (const item of reviews.items) {
-			if (item.isTest) continue;
+			if (item.isTest || ['held', 'rejected'].includes(item.decision)) continue;
 			if (normalizeCreatorKey(item.label.artist) !== creatorKey) continue;
 			const existing = item.label.handle.trim();
 			if (existing && item.decision === 'approved' && !forceOverwrite) continue;

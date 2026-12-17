@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
+import { reviewVideo } from '../fixtures/review-video';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -31,8 +32,8 @@ afterEach(() => {
 
 function fields() {
 	const sourcePath = join(root, 'clip.mp4');
-	writeFileSync(sourcePath, '');
-	const sourceSha256 = createHash('sha256').update('').digest('hex');
+	reviewVideo(sourcePath);
+	const sourceSha256 = createHash('sha256').update(readFileSync(sourcePath)).digest('hex');
 	return {
 		runtime: { MEDIA_STUDIO_SOURCE_ROOTS_JSON: JSON.stringify([root]) },
 		input: { sourceSha256, sourcePath, title: 'Gold Hour', artist: 'Blake Brody' }
@@ -85,7 +86,10 @@ describe('branding review compare-and-set', () => {
 			researchStatus: 'verified',
 			research: { status: 'verified' }
 		});
+		// Legacy review fixture is a byte-for-byte copy of its source.
+		const expectedPreviewSha256 = input.sourceSha256;
 		const approved = saveBrandingReview(runtime, {
+			expectedPreviewSha256,
 			...input,
 			handle: 'X: @blakebrody',
 			decision: 'approved',
@@ -96,6 +100,7 @@ describe('branding review compare-and-set', () => {
 		expect(approved.researchStatus).toBe('verified');
 		expect(approved.isPremiere).toBe(true);
 		const preserved = saveBrandingReview(runtime, {
+			expectedPreviewSha256,
 			...input,
 			handle: 'X: @blakebrody',
 			decision: 'approved',
@@ -104,3 +109,28 @@ describe('branding review compare-and-set', () => {
 		expect(preserved.isPremiere).toBe(true);
 	});
 });
+
+it.each(['rejected', 'held', 'needs_correction'] as const)(
+	'blocks a %s decision against a stale Weekend collection',
+	(decision) => {
+		const { runtime, input } = fields();
+		const first = brandingStore().upsert({
+			...input,
+			decision: 'pending',
+			researchStatus: 'verified',
+			handle: 'X: @blakebrody'
+		});
+		expect(() =>
+			saveBrandingReview(
+				{ ...runtime, MEDIA_STUDIO_ARTIFACT_ROOT: root },
+				{
+					...input,
+					decision,
+					expectedBatchId: '00000000-0000-4000-8000-000000000002',
+					expectedUpdatedAt: first.updatedAt
+				}
+			)
+		).toThrow(/collection/);
+		expect(brandingStore().get(input.sourceSha256)?.decision).toBe('pending');
+	}
+);

@@ -519,6 +519,8 @@ export class ShowrunnerAutopilot {
 	};
 	private timer: ReturnType<typeof setInterval> | null = null;
 	private downloadDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+	private assignmentUploadsBlocked = true;
+	private assignmentEpoch = 0;
 	private uploadDebounceTimer: ReturnType<typeof setTimeout> | null = null;
 	private continuationTimer: ReturnType<typeof setTimeout> | null = null;
 	private unsubDownloads: (() => void) | null = null;
@@ -813,11 +815,13 @@ export class ShowrunnerAutopilot {
 	scheduleBrandedUploadSync(delayMs = 5_000): void {
 		if (process.env.MEDIA_STUDIO_DISABLE_AUTOPILOT === '1') return;
 		if (this.uploadDebounceTimer) clearTimeout(this.uploadDebounceTimer);
+		const epoch = this.assignmentUploadsBlocked ? null : this.assignmentEpoch;
 		this.uploadDebounceTimer = setTimeout(() => {
 			this.uploadDebounceTimer = null;
 			// Always sync locally approved clips into Show Compiler even if remote Auto-Pilot polling is paused
 			void this.syncApprovedToShowCompiler();
-			if (this.config.enabled && this.config.autoUploadBranded) {
+			if (epoch === this.assignmentEpoch && this.config.enabled && this.config.autoUploadBranded &&
+				!this.assignmentUploadsBlocked) {
 				void this.uploadApprovedBrandedLibrary();
 			}
 		}, delayMs);
@@ -863,7 +867,8 @@ export class ShowrunnerAutopilot {
 	}
 
 	private async uploadApprovedBrandedLibrary(): Promise<void> {
-		if (!this.config.autoUploadBranded) return;
+		if (!this.config.autoUploadBranded || this.assignmentUploadsBlocked) return;
+		const epoch = this.assignmentEpoch;
 		try {
 			const session = readStoredDesktopSession();
 			if (!session?.showrunnerBaseUrl) return;
@@ -873,6 +878,8 @@ export class ShowrunnerAutopilot {
 				return;
 			}
 			const summary = await uploader.inspectSyncSummary({ ...process.env } as Record<string, unknown>);
+			// Discard an inspection that crossed an outage, even if access has since recovered.
+			if (epoch !== this.assignmentEpoch || !this.config.autoUploadBranded) return;
 			if (summary.error) {
 				this.record('error', `Branded library sync check failed: ${summary.error}`);
 				return;
@@ -959,7 +966,7 @@ export class ShowrunnerAutopilot {
 		let intake = { total: 0, unbranded: 0, missingHandle: 0 };
 		try {
 			const inv = listBrandingReviews(runtimeEnv);
-			const real = inv.items.filter((i) => !i.isTest && !i.probeError && i.byteLength > 0);
+			const real = inv.items.filter((i) => !i.isTest && !i.registryHold && !i.probeError && i.byteLength > 0);
 			intake = {
 				total: real.length,
 				unbranded: real.filter((i) => !i.brandedPath).length,
@@ -1060,6 +1067,11 @@ export class ShowrunnerAutopilot {
 		this.currentStage = 'polling';
 		this.lastError = null;
 		const errorsBeforePoll = this.errorCount;
+		// Invalidate queued uploads before any asynchronous work. A thrown or
+		// disconnected poll must leave uploads blocked until a complete catalog.
+		this.assignmentUploadsBlocked = true;
+		this.assignmentEpoch += 1;
+		this.pendingBrandedUploadRescan = false;
 
 		try {
 			const session = readStoredDesktopSession();
@@ -1076,7 +1088,8 @@ export class ShowrunnerAutopilot {
 
 			// 1. Poll ALL enabled Showrunners + opt-in discovery feeds for new uploads
 			this.stats.totalPolls += 1;
-			const live = await fetchUnifiedMultiSourceCatalog();
+			const cutoffMs = Date.now() - this.config.lookbackDays * 86_400_000;
+			const live = await fetchUnifiedMultiSourceCatalog({ createdSinceMs: cutoffMs });
 			this.lastPollAt = new Date().toISOString();
 			let remotePollError: string | null = null;
 
@@ -1088,13 +1101,13 @@ export class ShowrunnerAutopilot {
 				const autoDlSourceIds = new Set(
 					enabledSources.filter((s) => s.autoDownload).map((s) => s.id)
 				);
-				const cutoffMs = Date.now() - this.config.lookbackDays * 86_400_000;
 				const ALREADY_RENDERED_RE =
 					/\(\s*branded\s*\)\s*$|\bmastered\s+broadcast\b|\bbroadcast\s*$|\b(bumper|end\s*cap)\s*$/iu;
 				const brandedLibraryIndex = this.readCachedBrandedLibraryIndex();
 				const sourceById = new Map(enabledSources.map((s) => [s.id, s]));
 				const primaryBaseUrl = session.showrunnerBaseUrl?.replace(/\/+$/u, '') ?? null;
 				const pending = live.items.filter((item) => {
+					if (item.assignmentStatus === 'unavailable') return false;
 					if (item.status !== 'pending_review' && item.status !== 'draft') return false;
 					// Never re-enter already branded or derived branded assets into the review queue
 					if (isAlreadyBrandedSubmission(item)) return false;
@@ -1173,7 +1186,19 @@ export class ShowrunnerAutopilot {
 					return true;
 				});
 				const liveSourcesCount = live.sourcesSummary.filter((s) => s.ok).length || 1;
+				// A live catalog can still lack assignment access. Keep local intake
+				// available but defer automatic uploads and cleanup until it recovers.
 				const failedSources = live.sourcesSummary.filter((s) => !s.ok);
+				this.assignmentUploadsBlocked =
+					!!live.assignmentsUnavailable ||
+					live.sourcesSummary.length !== enabledSources.length ||
+					live.sourcesSummary.some((s) => !s.ok || s.assignmentsUnavailable) ||
+					enabledSources.some((src) => !live.sourcesSummary.some((s) => s.sourceId === src.id));
+				if (this.assignmentUploadsBlocked) {
+					remotePollError = 'Assignment status unavailable. Automatic uploads and cleanup deferred.';
+					this.lastError = remotePollError;
+					this.record('error', remotePollError);
+				}
 				if (failedSources.length > 0) {
 					const names = failedSources
 						.map((s) => `${s.sourceName} (${s.code ?? 'error'})`)
@@ -1217,6 +1242,7 @@ export class ShowrunnerAutopilot {
 							creatorName: item.creatorName,
 							creatorEmail: item.creatorEmail,
 							creatorDid: item.creatorDid,
+							splitSheetId: item.splitSheetId,
 							genre: item.genre,
 							sourceType: item.sourceType,
 							sourceBaseUrl: item.sourceBaseUrl,
@@ -1248,7 +1274,7 @@ export class ShowrunnerAutopilot {
 			if (!safeCodriveOnly) {
 				await this.syncApprovedToShowCompiler();
 			}
-			if (!safeCodriveOnly && this.config.autoUploadBranded && !remotePollError) {
+			if (!safeCodriveOnly && this.config.autoUploadBranded && !this.assignmentUploadsBlocked && !remotePollError) {
 				this.currentStage = 'uploading';
 				await this.uploadApprovedBrandedLibrary();
 			}
@@ -1259,6 +1285,7 @@ export class ShowrunnerAutopilot {
 				trigger === 'scheduled' &&
 				this.config.enabled &&
 				!safeCodriveOnly &&
+				!this.assignmentUploadsBlocked &&
 				!remotePollError &&
 				!this.lastError &&
 				this.errorCount === errorsBeforePoll
@@ -1300,7 +1327,7 @@ export class ShowrunnerAutopilot {
 		const safeCodriveOnly = options?.safeCodriveOnly === true;
 		const runtimeEnv: Record<string, unknown> = { ...process.env };
 		const current = listBrandingReviews(runtimeEnv);
-		const real = current.items.filter((item) => !item.isTest && !item.probeError && item.byteLength > 0);
+		const real = current.items.filter((item) => !item.isTest && !item.registryHold && !item.probeError && item.byteLength > 0);
 		let researchedTotalThisTick = 0;
 
 		if (real.length > 0) {
@@ -1444,7 +1471,7 @@ export class ShowrunnerAutopilot {
 						// Never overwrite a human curator's saved label/title/template/decision
 						const humanSaved =
 							item.saved && Boolean(item.reviewerName?.trim()) && item.reviewerName !== 'Auto-Pilot';
-						if (!item.label.handle && !humanSaved) {
+						if (!item.label.handle && !humanSaved && !['held', 'rejected', 'approved'].includes(item.decision)) {
 							const title = polishTitle(item.label.title, artist);
 							const classified = classifyContentTemplateAndTags({
 								title,
@@ -1508,10 +1535,10 @@ export class ShowrunnerAutopilot {
 			const unbranded = refreshed.items.filter(
 				(item) =>
 					!item.isTest &&
-					!item.probeError &&
+					!item.registryHold && !item.probeError &&
 					hasBrandableVideoStream(item) &&
 					isBrandedTemplateMismatched(item) &&
-					item.decision !== 'held'
+					!['held', 'rejected'].includes(item.decision)
 			);
 			if (unbranded.length > 0) {
 				const needValidate = unbranded.filter(
@@ -1527,15 +1554,17 @@ export class ShowrunnerAutopilot {
 				const afterVal = listBrandingReviews(runtimeEnv);
 				itemsForIntelligence = afterVal.items;
 				const readyToBrandShas: string[] = [];
+				const editedLabels: string[] = [];
 				let firstSaveError: string | null = null;
 				let skippedSaveCount = 0;
 				for (const item of afterVal.items) {
 					if (
 						item.isTest ||
-						item.probeError ||
+						item.registryHold || item.probeError ||
 						!hasBrandableVideoStream(item) ||
 						!isBrandedTemplateMismatched(item) ||
-						item.decision === 'held'
+						item.analysis?.safetyStatus === 'blocked' ||
+						['held', 'rejected'].includes(item.decision)
 					) {
 						continue;
 					}
@@ -1546,7 +1575,7 @@ export class ShowrunnerAutopilot {
 					// which is NOT a human save.
 					const humanSaved =
 						item.saved && Boolean(item.reviewerName?.trim()) && item.reviewerName !== 'Auto-Pilot';
-					if (humanSaved) {
+					if (humanSaved || item.decision === 'approved') {
 						if (
 							item.decision === 'approved' ||
 							((item.decision === 'pending' || item.decision === 'needs_correction') &&
@@ -1622,7 +1651,7 @@ export class ShowrunnerAutopilot {
 					}
 
 					try {
-						saveBrandingReview(runtimeEnv, {
+						const saved = saveBrandingReview(runtimeEnv, {
 							sourceSha256: item.sourceSha256,
 							sourcePath: item.filePath,
 							title,
@@ -1637,12 +1666,25 @@ export class ShowrunnerAutopilot {
 							expectedUpdatedAt: item.updatedAt
 						});
 						if (hasHandle) {
-							readyToBrandShas.push(item.sourceSha256);
+							if (saved.researchStatus === 'pending') editedLabels.push(item.sourceSha256);
+							else readyToBrandShas.push(item.sourceSha256);
 						}
 					} catch (error) {
 						skippedSaveCount += 1;
 						if (!firstSaveError) {
 							firstSaveError = error instanceof Error ? error.message : String(error);
+						}
+					}
+				}
+
+				if (editedLabels.length) {
+					const refreshed = await validateBrandingReviews(runtimeEnv, editedLabels);
+					const changed = new Set(editedLabels);
+					for (const row of refreshed.items) {
+						if (changed.has(row.sourceSha256) && row.decision === 'pending' &&
+							row.label.handle.trim() && row.analysis?.safetyStatus !== 'blocked' &&
+							['verified', 'needs_review'].includes(row.researchStatus)) {
+							readyToBrandShas.push(row.sourceSha256);
 						}
 					}
 				}
@@ -1679,7 +1721,7 @@ export class ShowrunnerAutopilot {
 			let moreIntelPending = false;
 			const enrichmentPatches: EnrichedMetadataPatch[] = [];
 			for (const item of itemsForIntelligence) {
-				if (item.isTest || item.probeError || item.decision === 'held') continue;
+				if (item.isTest || item.registryHold || item.probeError || ['held', 'rejected'].includes(item.decision)) continue;
 				const filePath = item.brandedPath || item.filePath;
 				if (!filePath || !existsSync(filePath)) continue;
 				let targetSha: string;

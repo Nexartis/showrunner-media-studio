@@ -15,7 +15,7 @@ import { dirname, join, basename, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { acquireProductionLock } from './dj-sets-render-cache.mts';
 import { readSavedProduction } from './dj-sets-production-gate.mts';
-import { BROADCAST_MASTER } from './dj-sets-runtime.mjs';
+import { BROADCAST_MASTER, RENDER_PCM, isCurrentRenderPcm } from './dj-sets-runtime.mjs';
 
 const run = promisify(execFile);
 const REPO = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -40,7 +40,11 @@ function arg(name: string): string | undefined {
 const FFMPEG_BIN = process.env.MEDIA_STUDIO_FFMPEG_PATH?.trim() || 'ffmpeg';
 const FFPROBE_BIN = process.env.MEDIA_STUDIO_FFPROBE_PATH?.trim() || 'ffprobe';
 
-async function measureLoudness(input: string, target: { I: number; TP: number; LRA: number }) {
+async function measureLoudness(
+	input: string,
+	target: { I: number; TP: number; LRA: number },
+	preFilter = ''
+) {
 	const { stderr } = await run(
 		FFMPEG_BIN,
 		[
@@ -55,7 +59,7 @@ async function measureLoudness(input: string, target: { I: number; TP: number; L
 			'-sn',
 			'-dn',
 			'-af',
-			`loudnorm=I=${target.I}:TP=${target.TP}:LRA=${target.LRA}:print_format=json`,
+			`${preFilter}loudnorm=I=${target.I}:TP=${target.TP}:LRA=${target.LRA}:print_format=json`,
 			'-f',
 			'null',
 			'-'
@@ -82,7 +86,15 @@ type RenderEvidence = {
 	targetFrames: number;
 	totalFrames?: number;
 	hasVisualXfade?: boolean;
-	pcm?: { path: string; samples: number; sampleRate: number; bytes?: number; mtimeMs?: number };
+	pcm?: {
+		path: string;
+		samples: number;
+		sampleRate: number;
+		format?: string;
+		version?: number;
+		bytes?: number;
+		mtimeMs?: number;
+	};
 	audioMix?: Record<string, number>;
 	artifact?: { bytes: number; mtimeMs: number };
 };
@@ -135,22 +147,30 @@ async function masterOne(
 	const samples = (evidence.targetFrames * rate) / evidence.fps;
 	const sound = evidence.pcm ? join(dirname(input), 'programme-audio.wav') : input;
 	const soundInfo = await stat(sound);
+	let pcmSource = 'draft_audio';
 	if (evidence.pcm) {
 		if ((evidence.pcm.bytes !== undefined && soundInfo.size !== evidence.pcm.bytes) ||
 			(evidence.pcm.mtimeMs !== undefined && soundInfo.mtimeMs !== evidence.pcm.mtimeMs)) {
 			throw new Error('master_pcm_artifact_changed');
 		}
 		const [pcm] = await readStreams(sound);
+		// Receipts predating the float mix used unversioned 24-bit PCM.
+		const legacy = evidence.pcm.version === undefined &&
+			(evidence.pcm.format === undefined || evidence.pcm.format === 'pcm_s24le');
 		if (
 			evidence.pcm.path !== basename(sound) ||
 			evidence.pcm.sampleRate !== rate ||
 			evidence.pcm.samples !== samples ||
-			pcm?.codec_name !== 'pcm_s24le' ||
+			(!legacy && !isCurrentRenderPcm(evidence.pcm)) ||
+			pcm?.codec_name !== (legacy ? 'pcm_s24le' : RENDER_PCM.format) ||
+			pcm.channels !== RENDER_PCM.channels ||
+			pcm.time_base !== `1/${rate}` ||
 			pcm.duration_ts !== samples ||
 			pcm.sample_rate !== String(rate)
 		) {
 			throw new Error('master_pcm_clock_mismatch');
 		}
+		pcmSource = pcm.codec_name;
 	}
 	// Keep headroom for peaks reconstructed by the AAC encoder.
 	const baseTpHeadroom = targetName === 'publication' ? -3 : target.TP - 0.6;
@@ -173,12 +193,22 @@ async function masterOne(
 		let m: Awaited<ReturnType<typeof measureLoudness>> = {} as Awaited<
 			ReturnType<typeof measureLoudness>
 		>;
+		let inputLufs = NaN;
+		let inputPeak = NaN;
+		let preGainDb = 0;
 		let integrated = NaN;
 		let peak = NaN;
 		for (let i = 0; i < attempts.length; i++) {
 			const { tp, useLimiter } = attempts[i];
 			analysisTarget = { ...target, TP: tp };
 			m = await measureLoudness(sound, analysisTarget);
+			inputLufs = Number(m.input_i);
+			inputPeak = Number(m.input_tp);
+			// FFmpeg's measured_I parameter cannot represent an over-range integrated level.
+			// In that case only, measure and encode with the same constant float trim.
+			preGainDb = Number.isFinite(inputLufs) && inputLufs >= 0 ? -Math.ceil(inputLufs + 1) : 0;
+			const preFilter = preGainDb ? `volume=${preGainDb}dB,` : '';
+			if (preFilter) m = await measureLoudness(sound, analysisTarget, preFilter);
 			if (![m.input_i, m.input_tp, m.input_lra, m.input_thresh, m.target_offset]
 				.every((value) => Number.isFinite(Number(value)))) {
 				throw new Error(
@@ -187,7 +217,7 @@ async function masterOne(
 			}
 			const limiter = useLimiter ? `,alimiter=limit=-1.3dB:level=disabled` : '';
 			const af =
-				`loudnorm=I=${target.I}:TP=${analysisTarget.TP}:LRA=${target.LRA}` +
+				`${preFilter}loudnorm=I=${target.I}:TP=${analysisTarget.TP}:LRA=${target.LRA}` +
 				`:measured_I=${m.input_i}:measured_TP=${m.input_tp}:measured_LRA=${m.input_lra}` +
 				`:measured_thresh=${m.input_thresh}:offset=${m.target_offset}:linear=true${limiter},${audioFormat}`;
 			await run(
@@ -308,15 +338,16 @@ async function masterOne(
 			renderArtifact,
 			sha256: hash.digest('hex'),
 			planDigest: evidence.planDigest,
-			pcmSource: sound === input ? 'draft_audio' : 'pcm_s24le',
+			pcmSource,
 			frames: evidence.targetFrames,
 			fps: evidence.fps,
 			samples,
 			audioRate: rate,
 			width: picture.width,
 			height: picture.height,
-			measured_in_i: Number(m.input_i),
-			measured_in_tp: Number(m.input_tp),
+			measured_in_i: inputLufs,
+			measured_in_tp: inputPeak,
+			preGainDb,
 			verified_i: integrated,
 			verified_tp: peak,
 			encodeCeilingDbtp: analysisTarget.TP

@@ -44,6 +44,7 @@ export class SplitSheetIdentityError extends Error {
 }
 
 export interface SplitSheetCreditItem {
+	creatorIdentityEvidence?: VerifiedCreatorIdentityEvidence;
 	creatorEmail: string;
 	creatorName?: string;
 	creatorDid?: string | null;
@@ -62,6 +63,7 @@ export interface VerifiedCreatorIdentityEvidence {
 }
 
 export interface ShowrunnerContentItem {
+	splitSheetId?: string;
 	contentDid: string;
 	mediaDid: string;
 	title: string;
@@ -194,6 +196,8 @@ export function computeCompilationSplitSheet(
 		creatorName?: string;
 		creatorEmail?: string;
 		creatorIdentityEvidence?: VerifiedCreatorIdentityEvidence;
+		splitSheetId?: string;
+		splitSheet?: ShowrunnerContentItem['splitSheet'];
 	}>,
 	options: {
 		showrunnerIdentity?: VerifiedShowrunnerIdentity;
@@ -228,6 +232,7 @@ export function computeCompilationSplitSheet(
 		};
 	}
 
+	const hasSourceCredits = segments.some((row) => row.splitSheetId || row.splitSheet);
 	const showrunnerFee = Math.max(0, Math.min(100, options.showrunnerFeePercent ?? 10));
 	const distributablePercent = 100 - showrunnerFee;
 	const mode = options.mode ?? 'pro-rata';
@@ -248,8 +253,25 @@ export function computeCompilationSplitSheet(
 	const creatorKeyByEmail = new Map<string, string>();
 
 	let grandTotalDuration = 0;
-	for (const segment of segments) {
-		const duration = Math.max(0.1, segment.durationSeconds);
+	const contributors = segments.flatMap((segment) => {
+		if (!Number.isFinite(segment.durationSeconds) || segment.durationSeconds <= 0) {
+			throw new SplitSheetIdentityError('creator_identity_required', 'A measured duration is required for every clip.');
+		}
+		if (!segment.splitSheetId && !segment.splitSheet) return [segment];
+		const source = segment.splitSheet?.allocations;
+		if (!source?.length || !segment.splitSheetId || source.some((row) =>
+			row.creatorIdentityEvidence?.bindingId !== segment.splitSheetId ||
+			!Number.isFinite(row.percentage) || row.percentage <= 0 ||
+			Math.abs(row.percentage * 100 - Math.round(row.percentage * 100)) > 1e-7
+		) || source.reduce((sum, row) => sum + Math.round(row.percentage * 100), 0) !== 10_000) {
+			throw new SplitSheetIdentityError('creator_identity_unverified', 'Resolve the complete Registry split for ' + (segment.title || 'this clip'));
+		}
+		return source.map((row) => ({
+			...row, title: segment.title, durationSeconds: segment.durationSeconds * row.percentage / 100
+		}));
+	});
+	for (const segment of contributors) {
+		const duration = segment.durationSeconds;
 		grandTotalDuration += duration;
 		const did = segment.creatorDid?.trim() || null;
 		const email = normalizeRequiredEmail(segment.creatorEmail, segment.title);
@@ -314,12 +336,15 @@ export function computeCompilationSplitSheet(
 
 	// Largest-Remainder (Hamilton) Method to guarantee exact 100% sum
 	const n = uniqueCreators.length;
-	const atLeastOne = distributablePercent >= n;
-	const pool = atLeastOne ? distributablePercent - n : distributablePercent;
+	// Preserve basis-point precision on registered works. A 1% floor distorts small rights shares.
+	const scale = hasSourceCredits ? 100 : 1;
+	const units = Math.round(distributablePercent * scale);
+	const atLeastOne = !hasSourceCredits && units >= n;
+	const pool = atLeastOne ? units - n : units;
 
 	const rawShares = uniqueCreators.map((creator, i) => {
 		const ratio =
-			mode === 'equal' ? 1 / n : creator.totalDuration / Math.max(0.1, grandTotalDuration);
+			mode === 'equal' ? 1 / n : creator.totalDuration / grandTotalDuration;
 		const exact = ratio * pool;
 		const floor = Math.floor(exact);
 		return {
@@ -334,7 +359,7 @@ export function computeCompilationSplitSheet(
 	});
 
 	const allocatedSum = rawShares.reduce((s, r) => s + r.allocated, 0);
-	const deficit = distributablePercent - allocatedSum;
+	const deficit = units - allocatedSum;
 
 	if (deficit > 0) {
 		// Distribute remainder +1 to highest fractional parts
@@ -356,13 +381,13 @@ export function computeCompilationSplitSheet(
 			creatorEmail: item.creator.email,
 			creatorName: item.creator.name,
 			creatorDid: item.creator.did,
-			percentage: item.allocated,
+			percentage: item.allocated / scale,
 			role: 'collaborator'
 		});
 	}
 
 	// Final verification and absorption of any leftover rounding on largest allocation
-	const intermediateSum = allocations.reduce((sum, a) => sum + a.percentage, 0);
+	const intermediateSum = Math.round(allocations.reduce((sum, a) => sum + a.percentage, 0) * 100) / 100;
 	if (intermediateSum !== 100 && allocations.length > 0) {
 		const diff = 100 - intermediateSum;
 		let maxIdx = 0;
@@ -374,7 +399,7 @@ export function computeCompilationSplitSheet(
 		allocations[maxIdx].percentage += diff;
 	}
 
-	const finalSum = allocations.reduce((sum, a) => sum + a.percentage, 0);
+	const finalSum = Math.round(allocations.reduce((sum, a) => sum + a.percentage, 0) * 100) / 100;
 
 	return {
 		allocations,

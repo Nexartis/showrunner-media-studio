@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Nexartis, LLC. All rights reserved.
 
 import { wheelBinding } from '../fixtures/wheel-session-binding';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -386,6 +386,121 @@ describe('showrunner-wheel-publish cross-tenant session isolation (R1-P0-5)', ()
 		expect(latest?.error).toContain(SHOWRUNNER_SESSION_MISMATCH_CODE);
 		// Must NOT have called RIC Gateway upload or the swapped tenant
 		expect(calls).toEqual(['https://musicvideoshow.ai/api/showrunner/playlists']);
+	});
+
+	it.each([
+		{ playlistCreateUnconfirmed: true },
+		{ playlistId: 'pending-row' },
+		{ playlistDid: 'did:webvh:test:playlist:partial' },
+		{ unconfirmedPlaylistDid: 'did:webvh:test:playlist:unconfirmed' },
+		{ percent: 8, error: 'Playlist create requires Registry playlistDid' }
+	])('preserves unresolved create evidence across session switches %j', async (evidence) => {
+		const prior = makeRecord(workDir, {
+			phase: 'failed', percent: 0, playlistId: null, playlistDid: null,
+			channelAttachStatus: 'none', hlsStatus: null, ...evidence
+		});
+		seedStateFile(workDir, { [prior.compId]: prior });
+		writeFileSync(prior.masterPath, '');
+		const path = join(workDir, 'broadcast-publish-state.json');
+		const original = readFileSync(path, 'utf8');
+		const mgr = getShowrunnerWheelPublishManager();
+		const writes = vi.fn(() => Response.json({ success: false }, { status: 400 }));
+		for (const [slug, baseUrl] of [
+			['other', 'https://musicvideoshow.ai'],
+			['mythos', 'https://mythosengine.link'],
+			['aimv', 'https://musicvideoshow.ai']
+		] as const) {
+			writeSession(sessionFile, { slug, baseUrl });
+			await expect(mgr.startPublish({
+				outDir: workDir, compId: prior.compId, title: prior.title, masterPath: prior.masterPath,
+				planDigest: prior.planDigest, masterSha256: prior.masterSha256, entries: [],
+				fetchFn: async (resource) => String(resource).endsWith('/api/session-binding')
+					? wheelBinding(slug, `operator@${slug}.test`)
+					: writes()
+			})).rejects.toMatchObject({ status: 409, code: 'showrunner_playlist_registration_required' });
+			await mgr.recordExternalFailure(workDir, prior.compId, 'automatic retry refused');
+			expect(readFileSync(path, 'utf8')).toBe(original);
+			expect(writes).not.toHaveBeenCalled();
+		}
+	});
+
+	it.each(['same', 'legacy', 'tenant', 'plan', 'master', 'playlist', 'conflict'])(
+		'keeps destination history only on an exact wheel resume (%s)',
+		async (scenario) => {
+			const channel = {
+				channelId: 'one', channelName: 'One', status: 'published' as const,
+				broadcastDid: 'did:webvh:test:broadcast:one', updatedAt: new Date().toISOString(), error: null
+			};
+			const failed = {
+				channelId: 'two', channelName: 'Two', status: 'failed' as const,
+				updatedAt: channel.updatedAt, error: 'Missing receipt'
+			};
+			const prior = makeRecord(workDir, {
+				channelId: channel.channelId, channelName: channel.channelName,
+				broadcastDid: channel.broadcastDid, updatedAt: channel.updatedAt,
+				phase: 'published_to_broadcaster', hlsStatus: 'ready', channelAttachStatus: 'published',
+				destinations: scenario === 'legacy' ? undefined : [failed, channel],
+				...(scenario === 'playlist' ? { playlistId: null, playlistDid: null } : {}),
+				...(scenario === 'conflict' ? { playlistDid: 'did:webvh:test:playlist:other' } : {}),
+				...(scenario === 'tenant' ? { showrunnerBaseUrl: 'https://other.invalid' } : {})
+			});
+			seedStateFile(workDir, { [prior.compId]: prior });
+			writeSession(sessionFile, { baseUrl: 'https://musicvideoshow.ai', slug: 'aimv' });
+			// Fail before probing or uploading and inspect the durable resume record.
+			writeFileSync(prior.masterPath, '');
+			await getShowrunnerWheelPublishManager().startPublish({
+				outDir: workDir, compId: prior.compId, title: prior.title, masterPath: prior.masterPath,
+				planDigest: scenario === 'plan' ? 'c'.repeat(64) : prior.planDigest,
+				masterSha256: scenario === 'master' ? 'd'.repeat(64) : prior.masterSha256,
+				entries: [], publishToBroadcaster: false,
+				fetchFn: async (resource) => String(resource).endsWith('/api/session-binding')
+					? wheelBinding('aimv', 'operator@aimv.test')
+					: Response.json({ success: false, error: 'stop' }, { status: 400 })
+			});
+			const read = () => readBroadcastStateFile(workDir)[prior.compId];
+			await vi.waitFor(() => expect(read()?.phase).toBe('failed'));
+			const expected = scenario === 'same' ? [failed, channel] : scenario === 'legacy' ? [channel] : undefined;
+			expect(read().destinations).toEqual(expected);
+			expect(read().channelAttachStatus).toBe('none');
+		}
+	);
+
+	it.each(['pending', 'ready'])('settles a resumed attachment without repeating a POST (%s)', async (hlsStatus) => {
+		const confirmed = {
+			channelId: 'one', channelName: 'One', status: 'published' as const,
+			broadcastDid: 'did:webvh:test:broadcast:one', updatedAt: new Date().toISOString()
+		};
+		const prior = makeRecord(workDir, {
+			phase: 'attaching_channel', channelAttachStatus: 'none', hlsStatus,
+			channelId: confirmed.channelId, destinations: [confirmed]
+		});
+		seedStateFile(workDir, { [prior.compId]: prior });
+		writeSession(sessionFile, { baseUrl: 'https://musicvideoshow.ai', slug: 'aimv' });
+		const fetchFn = vi.fn(async () => Response.json({}, { status: 400 }));
+		await getShowrunnerWheelPublishManager().attachChannel({
+			outDir: workDir, compId: prior.compId, channelId: confirmed.channelId, fetchFn
+		});
+		expect(fetchFn).not.toHaveBeenCalled();
+		expect(readBroadcastStateFile(workDir)[prior.compId]).toMatchObject({
+			phase: hlsStatus === 'ready' ? 'published_to_broadcaster' : 'encoding_hls',
+			channelAttachStatus: 'published', broadcastDid: confirmed.broadcastDid,
+			hlsStatus, destinations: [confirmed]
+		});
+	});
+
+	it('records the failed destination when a deferred wheel cannot finish HLS', async () => {
+		const prior = makeRecord(workDir, {});
+		seedStateFile(workDir, { [prior.compId]: prior });
+		writeSession(sessionFile, { baseUrl: 'https://musicvideoshow.ai', slug: 'aimv' });
+		await getShowrunnerWheelPublishManager().getStatus(workDir, prior.compId, {
+			pollRemoteHls: true,
+			fetchFn: async () => Response.json({ success: true, hlsStatus: 'needs_reupload' })
+		});
+		const failed = readBroadcastStateFile(workDir)[prior.compId];
+		expect(failed.channelAttachStatus).toBe('failed');
+		expect(failed.destinations).toMatchObject([
+			{ channelId: prior.channelId, status: 'failed', error: failed.error }
+		]);
 	});
 
 	it('does not reuse prior tenant playlistId or channelId in startPublish() when connected to a different tenant', async () => {

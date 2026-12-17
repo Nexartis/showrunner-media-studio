@@ -107,6 +107,7 @@ export interface CompilationRecord {
 }
 
 export interface CatalogItem {
+	splitSheetId?: string;
 	id: string;
 	path: string;
 	name: string;
@@ -287,6 +288,13 @@ export interface ProgrammingIssue {
 }
 
 export interface CompPlanSummary {
+	capacity?: {
+		workBytes: number;
+		requiredBytes: number;
+		freeBytes: number;
+		archive: string;
+		ok: boolean;
+	};
 	compId: string;
 	name: string;
 	title: string;
@@ -399,6 +407,14 @@ export interface CompilationBroadcastRecord {
 	hlsEtaLabel: string | null;
 	channelId: string | null;
 	channelName: string | null;
+	destinations?: Array<{
+		channelId: string;
+		channelName: string;
+		status: 'published' | 'failed' | 'deferred_pending_hls';
+		broadcastDid?: string;
+		updatedAt: string;
+		error?: string | null;
+	}>;
 	channelAttachStatus: 'none' | 'deferred_pending_hls' | 'published' | 'failed';
 	showrunnerBaseUrl: string | null;
 	startedAt: string;
@@ -522,7 +538,13 @@ export const showCompilerApi = {
 			headers: { 'content-type': 'application/json' },
 			body: JSON.stringify(payload)
 		}),
-	attachBroadcastChannel: (payload: { compId: string; channelId: string; channelName?: string | null }) =>
+	attachBroadcastChannel: (payload: {
+		expectedDigest: string;
+		expectedMasterSha256: string;
+		compId: string;
+		channelId: string;
+		channelName?: string | null;
+	}) =>
 		apiJson<{
 			ok: boolean;
 			record?: CompilationBroadcastRecord;

@@ -1,5 +1,6 @@
 <!-- SPDX-License-Identifier: MIT -->
 <script lang="ts">
+	import CreatorUploadPlan from './CreatorUploadPlan.svelte';
 	import StudioIcon from '$lib/components/ui/StudioIcon.svelte';
 
 	type IngestNotice = { code: string; message: string };
@@ -11,6 +12,7 @@
 		ingestCreatorDid: string;
 		ingestGenre: string;
 		ingestFile: File | null;
+		uploadPlan: string | null;
 		intakeBusy: boolean;
 		ingestAnalysisNotice: IngestNotice | null;
 		intakeNotice: IngestNotice | null;
@@ -25,6 +27,7 @@
 		ingestCreatorDid = $bindable(''),
 		ingestGenre = $bindable('Cyberpunk / Synthwave'),
 		ingestFile = $bindable<File | null>(null),
+		uploadPlan,
 		intakeBusy,
 		ingestAnalysisNotice,
 		intakeNotice,
@@ -77,7 +80,7 @@
 				/>
 			</div>
 			<div class="form-group">
-				<label for="creator-did">Declared Creator DID (Unverified)</label>
+				<label for="creator-did">Declared Creator DID (optional, unverified)</label>
 				<input
 					id="creator-did"
 					type="text"
@@ -128,13 +131,13 @@
 						!ingestTitle.trim() ||
 						!ingestArtist.trim() ||
 						!ingestCreatorEmail.trim().includes('@') ||
-						!ingestCreatorDid.trim().startsWith('did:')}
+						(Boolean(ingestCreatorDid.trim()) && !ingestCreatorDid.trim().startsWith('did:'))}
 					title={!ingestFile
 						? 'Select a video file first'
 						: !ingestTitle.trim() || !ingestArtist.trim()
 							? 'Enter both title and artist'
-							: !ingestCreatorEmail.trim().includes('@') || !ingestCreatorDid.trim().startsWith('did:')
-								? 'Enter creator email and valid did: identifier'
+							: !ingestCreatorEmail.trim().includes('@') || (Boolean(ingestCreatorDid.trim()) && !ingestCreatorDid.trim().startsWith('did:'))
+								? 'Check the email and any supplied creator DID'
 								: 'Admit file to local custody and run ffprobe QC'}
 					onclick={onFinalize}
 				>
@@ -171,6 +174,9 @@
 
 		<div class="ingest-analysis-card">
 			<h3 class="card-subtitle">Quality & Broadcast Compliance</h3>
+			{#if uploadPlan}
+				{#key uploadPlan}<CreatorUploadPlan plan={uploadPlan} />{/key}
+			{/if}
 			{#if ingestAnalysisNotice}
 				<div class="analysis-unavailable" role="alert">
 					<span class="analysis-unavailable-code mono">{ingestAnalysisNotice.code}</span>

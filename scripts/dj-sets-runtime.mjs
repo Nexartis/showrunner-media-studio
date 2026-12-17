@@ -156,6 +156,20 @@ export const BROADCAST_MASTER = Object.freeze({
 	sampleRate: 48_000,
 	audioBitrateKbps: 256
 });
+// Keep over-range samples intact until the programme is mastered. Version 1 used 24-bit integer PCM.
+export const RENDER_PCM = Object.freeze({
+	version: 2,
+	format: 'pcm_f32le',
+	bytesPerSample: 4,
+	channels: 2,
+	sampleRate: BROADCAST_MASTER.sampleRate
+});
+
+/** @param {{ version?: number, format?: string } | null | undefined} pcm */
+export function isCurrentRenderPcm(pcm) {
+	return pcm?.version === RENDER_PCM.version && pcm.format === RENDER_PCM.format;
+}
+
 const FRAMES_PER_MINUTE = DJ_SETS_FPS * 60;
 
 /** @param {unknown} minutes */

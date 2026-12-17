@@ -75,6 +75,14 @@ describe('createLocalClassifier', () => {
 		expect(result.reasons).toContain('gore_not_modelled_locally');
 	});
 
+	it('refuses incomplete or malformed local output instead of marking it clear', async () => {
+		for (const labels of [[], [{ label: 'normal', score: 1 }], [{ label: 'nsfw', score: Number.NaN }],
+			[{ label: 'nsfw', score: 1.1 }], [{ label: 'nsfw', score: -0.1 }]]) {
+			const classifier = createLocalClassifier({ loadClassifier: async () => async () => labels });
+			await expect(classifier.classify(frames)).rejects.toThrow('analysis_classifier_inference_failed');
+		}
+	});
+
 	it('refuses an empty frame set instead of inventing a verdict', async () => {
 		await expect(createLocalClassifier().classify([])).rejects.toThrow('analysis_frames_empty');
 	});

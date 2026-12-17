@@ -182,8 +182,10 @@ export async function sourceStreamSubmissionDigest(input: {
 	fileName: string;
 	advertisedByteLength?: number;
 	sha256: string;
+	declaration?: unknown;
 }): Promise<string> {
 	return intakeSha256({
+		...(input.declaration ? { declaration: input.declaration } : {}),
 		fileName: input.fileName,
 		advertisedByteLength: input.advertisedByteLength,
 		sha256: input.sha256
