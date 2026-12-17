@@ -6,9 +6,9 @@
 // same product finishing path as the single-video CLI. Writes a JSON result
 // manifest so a run is resumable and auditable.
 
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 
 import { brandVideo, brandedOutputPath, titleFromFileName } from './brand-showrunner-video.mjs';
 
@@ -104,7 +104,8 @@ if (!args.manifest) {
 const force = args.force === 'true';
 
 const manifestPath = resolve(cwd, args.manifest);
-const entries = JSON.parse(readFileSync(manifestPath, 'utf8'));
+const manifest = readFileSync(manifestPath, 'utf8');
+const entries = JSON.parse(manifest);
 if (!Array.isArray(entries)) throw new Error('manifest_must_be_array');
 
 const outDir = resolve(cwd, args.out ?? '.media-studio/branded');
@@ -112,6 +113,27 @@ const resultsPath = resolve(
 	cwd,
 	args.results ?? `${manifestPath.replace(/\.json$/u, '')}.results.json`
 );
+
+// Studio can exit before this detached worker. Only the worker records its own
+// observed exit. A hard stop leaves no proof and must never imply completion.
+let lastResults = null;
+let finished = false;
+if (/^[a-f0-9]{64}$/.test(args['studio-run'] ?? '')) {
+	const receipt = join(dirname(manifestPath), 'worker-exit.json');
+	process.once('exit', (exitCode) => {
+		const temp = `${receipt}.${randomUUID()}.tmp`;
+		const evidence = {
+			run: args['studio-run'],
+			manifestSha256: createHash('sha256').update(manifest).digest('hex'),
+			resultsSha256: lastResults && createHash('sha256').update(lastResults).digest('hex'),
+			finished,
+			exitCode,
+			completedAt: new Date().toISOString()
+		};
+		writeFileSync(temp, JSON.stringify(evidence), { mode: 0o600, flag: 'wx' });
+		renameSync(temp, receipt);
+	});
+}
 
 const outputPlans = planOutputs(entries, outDir, args.preset);
 const priorBySource = loadPriorResults(resultsPath, force);
@@ -124,11 +146,14 @@ const startedAt = new Date().toISOString();
 
 function writeResults() {
 	const temp = `${resultsPath}.${process.pid}.tmp`;
-	writeFileSync(
-		temp,
-		JSON.stringify({ startedAt, updatedAt: new Date().toISOString(), ok, failed, results }, null, 2)
+	const payload = JSON.stringify(
+		{ startedAt, updatedAt: new Date().toISOString(), ok, failed, results },
+		null,
+		2
 	);
+	writeFileSync(temp, payload);
 	renameSync(temp, resultsPath);
+	lastResults = payload;
 }
 
 for (const [index, entry] of entries.entries()) {
@@ -195,3 +220,4 @@ console.log(
 	`\nbranded ${ok}/${entries.length} (${resumed} resumed), failed ${failed} → ${resultsPath}`
 );
 if (failed > 0) process.exitCode = 1;
+finished = true;

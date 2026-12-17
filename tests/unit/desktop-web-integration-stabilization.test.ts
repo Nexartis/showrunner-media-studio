@@ -699,14 +699,35 @@ describe('desktop-to-web integration stabilization (2026-12-16)', () => {
 			expect(post).not.toHaveBeenCalled();
 		});
 
-		it('limits the unconfirmed hold to the same tenant, plan and title', async () => {
+		it('holds an ambiguous create across edits until the original playlist is reconciled', async () => {
 			const { run, post, mgr, request, state } = fixture(() => new Response(null, { status: 503 }));
 			await run();
-			await expect(mgr.startPublish({ ...request, masterSha256: 'c'.repeat(64) })).rejects.toMatchObject({ status: 409 });
-			const newDigest = 'd'.repeat(64);
-			await mgr.startPublish({ ...request, planDigest: newDigest });
-			await vi.waitFor(() => expect(state()).toMatchObject({ phase: 'failed', planDigest: newDigest }));
-			expect(post).toHaveBeenCalledTimes(2);
+			const failed = state();
+			expect(failed.playlistCreateUnconfirmed).toBe(true);
+			for (const edit of [
+				{ masterSha256: 'c'.repeat(64) }, { title: 'Renamed' }, { planDigest: 'd'.repeat(64) }
+			]) {
+				await expect(mgr.startPublish({ ...request, ...edit })).rejects.toMatchObject({
+					status: 409, code: 'showrunner_playlist_registration_required'
+				});
+				expect(state()).toEqual(failed);
+			}
+			expect(post).toHaveBeenCalledTimes(1);
+
+			// Simulate a confirmed reconciliation. Stop before probing the master.
+			const playlistDid = `did:webvh:${VALID_SCID}:did.ocmeregistry.com:playlist:reconciled`;
+			writeFileSync(join(workDir, 'broadcast-publish-state.json'), JSON.stringify({
+				schema: 'aimvs-broadcast-publish-state/v1',
+				records: { [request.compId]: {
+					...failed, playlistCreateUnconfirmed: false, playlistId: 'saved-row', playlistDid
+				} }
+			}));
+			writeFileSync(request.masterPath, '');
+			await mgr.startPublish(request);
+			await vi.waitFor(() => expect(state()).toMatchObject({
+				phase: 'failed', playlistId: 'saved-row', playlistDid, percent: 20
+			}));
+			expect(post).toHaveBeenCalledTimes(1);
 		});
 
 		it('keeps an explicit non-retryable 503 receipt, including request and warning details', async () => {
