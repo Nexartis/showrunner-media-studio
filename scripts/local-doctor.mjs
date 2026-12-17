@@ -66,6 +66,23 @@ if (healthResponse && healthBody) {
 		healthBody?.data?.service ? `service=${healthBody.data.service}` : 'service_identity_missing'
 	]);
 	checks.push(['local runtime', healthBody?.data?.runtime === 'local']);
+	// A working API can still serve a broken SvelteKit page. Probe the same origin.
+	try {
+		const page = await fetch(new URL('/', healthResponse.url), {
+			headers: { accept: 'text/html' },
+			redirect: 'error',
+			signal: AbortSignal.timeout(15_000)
+		});
+		const html = /^text\/html(?:;|$)/i.test(page.headers.get('content-type') ?? '');
+		checks.push([
+			'Studio page',
+			page.status === 200 && html,
+			`HTTP ${page.status}${html ? '' : ' (expected HTML)'}`
+		]);
+		await page.body?.cancel();
+	} catch (err) {
+		checks.push(['Studio page', false, err instanceof Error ? err.message : String(err)]);
+	}
 } else {
 	checks.push([
 		'loopback health',
