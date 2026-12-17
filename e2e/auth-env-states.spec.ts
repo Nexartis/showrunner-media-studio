@@ -115,7 +115,9 @@ const DIRECTORY = {
 			name: 'Domainless Showrunner',
 			description: 'No public address',
 			logoUrl: null,
-			sites: [site('domainless', 'pending', { domain: '', siteOrigin: '', addressState: 'missing' })],
+			sites: [
+				site('domainless', 'pending', { domain: '', siteOrigin: '', addressState: 'missing' })
+			],
 			addressable: false,
 			provenance: 'listed'
 		},
@@ -206,7 +208,10 @@ interface DirectoryOptions {
 	directoryDelayMs?: number;
 }
 
-async function stubDirectory(page: Page, options: DirectoryOptions = {}): Promise<DirectoryHarness> {
+async function stubDirectory(
+	page: Page,
+	options: DirectoryOptions = {}
+): Promise<DirectoryHarness> {
 	const harness: DirectoryHarness = { selectBodies: [], bindingCalls: 0 };
 	await page.route('**/api/showrunners', async (route) => {
 		if (options.directoryDelayMs) {
@@ -310,9 +315,7 @@ test.describe('environment + Showrunner auth states', () => {
 		const body = await catalog.json();
 		expect(body).toMatchObject({ ok: true, source: 'live', env: 'dev' });
 		expect(body.showrunners.length).toBeGreaterThan(0);
-		expect(
-			body.showrunners.some((row: { did: string }) => row.did.includes('dev-01'))
-		).toBe(true);
+		expect(body.showrunners.some((row: { did: string }) => row.did.includes('dev-01'))).toBe(true);
 
 		const log = await (await request.get(`${STUB_ORIGIN}/__control/requests`)).json();
 		const devCatalog = log.requests.find(
@@ -330,9 +333,7 @@ test.describe('environment + Showrunner auth states', () => {
 
 		await page.goto('/?station=command');
 		await expect(page.getByTestId('sign-in-panel')).toBeVisible();
-		await expect(
-			page.getByRole('heading', { name: 'Sign in for Showrunner' })
-		).toBeVisible();
+		await expect(page.getByRole('heading', { name: 'Sign in for Showrunner' })).toBeVisible();
 		await expect(page.getByLabel('Work email')).toBeVisible();
 		await expect(page.getByRole('button', { name: 'Email me a sign-in link' })).toBeVisible();
 		await expect(page.getByRole('link', { name: 'Open the full sign-in page' })).toHaveAttribute(
@@ -340,10 +341,18 @@ test.describe('environment + Showrunner auth states', () => {
 			'/auth'
 		);
 
+		// Inbox submissions require sign-in. The local ingest view remains available.
+		await expect(page.getByRole('tab', { name: 'Submissions' })).toHaveAttribute(
+			'aria-selected',
+			'true'
+		);
+		await page.getByRole('tab', { name: 'Ingest', exact: true }).click();
+		await expect(page.getByTestId('sign-in-panel')).toHaveCount(0);
+
 		for (const station of [
 			'Show Compiler',
 			'Brand & Label',
-			'Library & Curation',
+			'Research & SIGNAL',
 			'Master & Deliver',
 			'Settings'
 		]) {
@@ -351,6 +360,45 @@ test.describe('environment + Showrunner auth states', () => {
 			await expect(page.locator('.master-viewport')).toBeVisible();
 			await expect(page.getByTestId('sign-in-panel')).toHaveCount(0);
 		}
+	});
+
+	test('navigation keeps keyboard focus and saves the rail layout locally across reloads', async ({
+		page
+	}) => {
+		const changes: string[] = [];
+		page.on('request', (request) => {
+			const { pathname } = new URL(request.url());
+			if (
+				request.method() !== 'GET' &&
+				['/api/studio-env', '/api/showrunner/select'].includes(pathname)
+			) {
+				changes.push(pathname);
+			}
+		});
+
+		await page.goto('/?station=command');
+		await expect(page.locator('#studio-boot')).toHaveCount(0, { timeout: 15_000 });
+		const rail = page.getByRole('complementary', { name: 'Studio navigation rail' });
+		const toggle = rail.getByTestId('sidebar-toggle-button');
+		await expect(toggle).toHaveCount(1);
+		await expect(toggle).toHaveAccessibleName('Expand navigation rail');
+		await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+		await toggle.press('Enter');
+		await expect(toggle).toHaveAccessibleName('Collapse navigation rail');
+		await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+		await expect(toggle).toBeFocused();
+		await expect(rail).toHaveAttribute('data-sidebar-state', 'expanded');
+
+		await page.reload();
+		await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+		await toggle.press('Space');
+		await expect(toggle).toHaveAccessibleName('Expand navigation rail');
+		await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+		await expect(toggle).toBeFocused();
+		await page.reload();
+		await expect(page.locator('#studio-boot')).toHaveCount(0, { timeout: 15_000 });
+		await expect(rail).toHaveAttribute('data-sidebar-state', 'collapsed');
+		expect(changes).toEqual([]);
 	});
 
 	test('the environment badge is server-rendered for the resolved plane', async ({
@@ -375,9 +423,7 @@ test.describe('environment + Showrunner auth states', () => {
 	}, testInfo) => {
 		const plane = harnessPlane(testInfo);
 		test.skip(plane === 'local', 'the local preview catalog has no remote picker');
-		const directoryProbe = await page.request.get(
-			`${STUB_ORIGIN}/${plane}/gateway/api/sites`
-		);
+		const directoryProbe = await page.request.get(`${STUB_ORIGIN}/${plane}/gateway/api/sites`);
 		test.skip(
 			directoryProbe.status() === 404,
 			'stub /gateway/api/sites directory is not implemented yet (required stub change reported)'
