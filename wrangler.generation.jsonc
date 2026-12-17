@@ -104,6 +104,66 @@
 					"class_name": "GenerationWorkflow"
 				}
 			]
+		},
+		"prod": {
+			"name": "musicvideoshow-media-studio-generation-prod",
+			"version_metadata": {
+				"binding": "CF_VERSION_METADATA"
+			},
+			"vars": {
+				"ENVIRONMENT": "prod",
+				"PROVIDER_CALLBACKS_ENABLED": "false",
+				"PROVIDER_MODE": "live",
+				"SEEDANCE_API_BASE_URL": "https://ark.ap-southeast.bytepluses.com/api/v3",
+				"SEEDANCE_MODEL_ID": "dreamina-seedance-2-5-260628",
+				"SEEDANCE_REGION": "ap-southeast-1",
+				"SEEDANCE_OUTPUT_HOST_SUFFIXES": "volces.com",
+				"ASSET_BROKER_BASE_URL": "https://studio-assets.musicvideoshow.ai",
+				"MEDIA_ASSET_CAPABILITY_TTL_SECONDS": "900",
+				"MAX_DAILY_SPEND_USD": "0",
+				"SEEDANCE_USD_PER_MILLION_COMPLETION_TOKENS": "0",
+				"SEEDANCE_PRICING_VERSION": "unconfigured"
+			},
+			"d1_databases": [
+				{
+					"binding": "STUDIO_DB",
+					"database_name": "musicvideoshow-media-studio-prod-db",
+					"database_id": "a8134e87-07b3-41f2-8cfb-d9e1c3f8b466"
+				}
+			],
+			"r2_buckets": [
+				{
+					"binding": "STUDIO_MEDIA",
+					"bucket_name": "musicvideoshow-media-studio-prod-media"
+				}
+			],
+			"services": [
+				{
+					"binding": "MEDIA_QUALITY_GATE",
+					"service": "musicvideoshow-media-studio-quality-prod"
+				}
+			],
+			"queues": {
+				"consumers": [
+					{
+						"queue": "musicvideoshow-media-studio-prod-generation",
+						"max_batch_size": 1,
+						"max_batch_timeout": 1,
+						"max_retries": 3,
+						"dead_letter_queue": "musicvideoshow-media-studio-prod-generation-dlq",
+						"max_concurrency": 2
+					}
+				]
+			},
+			"workflows": [
+				{
+					"name": "musicvideoshow-media-studio-prod-generation-workflow",
+					"binding": "GENERATION_WORKFLOW",
+					"class_name": "GenerationWorkflow"
+				}
+			],
+			"workers_dev": false,
+			"preview_urls": false
 		}
 	}
 }
