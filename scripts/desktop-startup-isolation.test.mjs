@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { probeHttpOrigin, STUDIO_SERVICE_ID } from '../../desktop/src/attach.ts';
-import { startBundledStudio } from '../../desktop/src/runtime.ts';
-import { acquireDesktopInstanceLock } from '../../desktop/src/server.ts';
+import { probeHttpOrigin, STUDIO_SERVICE_ID } from '../desktop/src/attach.ts';
+import { startBundledStudio } from '../desktop/src/runtime.ts';
+import { acquireDesktopInstanceLock } from '../desktop/src/server.ts';
 
 const fake = vi.hoisted(() => ({
 	env: {},
@@ -168,7 +168,7 @@ describe('disabled dev sidecar', () => {
 	it.each(['start', 'restart'])('never reuses or stops persisted owners on %s', async (command) => {
 		fake.argv[2] = command;
 		fake.writeFile.mockRejectedValue(new Error('state exists'));
-		await expect(import('../../scripts/sidecar-lifecycle.mjs')).rejects.toThrow('state exists');
+		await expect(import('./sidecar-lifecycle.mjs')).rejects.toThrow('state exists');
 		expect(fake.writeFile.mock.calls[0][2].flag).toBe('wx');
 		expect(fake.readFile).not.toHaveBeenCalled();
 		expect(fake.spawn).not.toHaveBeenCalled();
@@ -182,7 +182,7 @@ describe('disabled dev sidecar', () => {
 		const child = { pid: 234567, exitCode: 1, unref: vi.fn(), kill: vi.fn() };
 		fake.spawn.mockReturnValue(child);
 		fetch.mockResolvedValue(health('unclaimed'));
-		await expect(import('../../scripts/sidecar-lifecycle.mjs')).rejects.toThrow('state retained');
+		await expect(import('./sidecar-lifecycle.mjs')).rejects.toThrow('state retained');
 		expect(fake.kill).not.toHaveBeenCalled();
 		expect(child.kill).not.toHaveBeenCalled();
 		expect(fake.rm).not.toHaveBeenCalled();
@@ -198,7 +198,7 @@ describe('disabled dev sidecar', () => {
 					: 'unclaimed'
 			);
 		});
-		await import('../../scripts/sidecar-lifecycle.mjs');
+		await import('./sidecar-lifecycle.mjs');
 		expect(fake.spawn).toHaveBeenCalledTimes(1);
 		expect(fake.spawn.mock.calls[0][2].env.MEDIA_STUDIO_DISABLE_AUTOPILOT).toBe('1');
 		expect(fake.kill).not.toHaveBeenCalled();
