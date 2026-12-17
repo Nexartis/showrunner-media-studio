@@ -1309,28 +1309,7 @@ export class ShowrunnerBrandedUploadManager {
 								);
 							}
 							const msg = err instanceof Error ? err.message : String(err);
-							// Treat genuine "already published / already been registered" 409 conflicts as
-							// idempotent success without swallowing other 409 errors such as CREATOR_DID_REQUIRED (#531).
-							const isAlreadyPublished =
-								err instanceof RicHttpError &&
-								err.statusCode === 409 &&
-								!/CREATOR_DID_REQUIRED/iu.test(msg) &&
-								(err.code === 'ALREADY_PUBLISHED' ||
-									/already published|already been registered|already exists/iu.test(msg));
-							if (isAlreadyPublished) {
-								if (!isCanonicalDid(uploaded.contentDid)) {
-									throw new ClassifiedError(
-										{
-											disposition: 'permanent',
-											code: 'PROVISIONAL_CONTENT_DID',
-											httpStatus: 409,
-											message: `RIC Gateway returned already-registered (409) for provisional draft ID ${uploaded.contentDid}; cannot register without a canonical did:webvh DID.`
-										},
-										err
-									);
-								}
-								return { mediaDid: uploaded.contentDid, contentDid: uploaded.contentDid };
-							}
+							// A failed canonical readback cannot establish a branded media identity.
 							if (/\b(408|429|5\d\d)\b|upstream 5|timeout|network|reset/i.test(msg)) {
 								throw new ClassifiedError(
 									{ disposition: 'transient', code: 'publish_transient', message: msg },

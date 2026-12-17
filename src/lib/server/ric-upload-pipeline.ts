@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { createHash, randomUUID } from 'node:crypto';
-import { isCanonicalContentDid } from '../did/ocme-did';
+import { areWebvhDidsEquivalent, isCanonicalContentDid, isCanonicalMediaDid } from '../did/ocme-did';
 import { parseRetryAfterMs } from './resilience';
 import type {
 	PipelineProgressEvent,
@@ -361,40 +361,32 @@ export class UploadPipeline {
 		});
 
 		if (isCanonicalContentDid(draftId)) {
-			try {
-				const existing = await this.gatewayRequest<{
-					mediaFiles?: Array<{ did?: string }>;
-					mediaIds?: string[];
-					splitSheetId?: string | null;
-				}>(`/api/content/${encodeURIComponent(draftId)}`);
-				if (existing.success && existing.data) {
-					const mediaDid =
-						existing.data.mediaFiles?.[0]?.did || existing.data.mediaIds?.[0] || '';
-					const res: PublishResponse = {
-						contentDid: draftId,
-						mediaDid,
-						splitSheetDid: existing.data.splitSheetId || null,
-						status: 'active'
-					};
-					this.config.onPipelineProgress?.({
-						phase: 'complete',
-						percent: 1,
-						bytesUploaded: 0,
-						bytesTotal: 0,
-						speedBps: 0,
-						etaSeconds: 0
-					});
-					return res;
-				}
-			} catch {
-				// Fall through to canonical stub response
+			// A canonical identifier addresses an existing record. Read it back once.
+			// A failed read is not permission to attempt another publication.
+			const existing = await this.gatewayRequest<{
+				did?: string;
+				status?: string;
+				isOwner?: boolean;
+				deactivated?: boolean;
+				permanentlyDeletedAt?: string | null;
+				mediaFiles?: Array<{ did?: string }>;
+				mediaIds?: string[];
+				splitSheetId?: string | null;
+			}>(`/api/content/${encodeURIComponent(draftId)}`);
+			const detail = existing.data;
+			const mediaDid = detail?.mediaFiles?.[0]?.did || detail?.mediaIds?.[0];
+			if (
+				existing.success !== true ||
+				!detail ||
+				!areWebvhDidsEquivalent(detail.did, draftId) ||
+				detail.isOwner !== true ||
+				detail.status !== 'active' ||
+				detail.deactivated ||
+				detail.permanentlyDeletedAt ||
+				!isCanonicalMediaDid(mediaDid)
+			) {
+				throw new Error('Cannot confirm the active Registry record and its media. Check the saved upload before continuing.');
 			}
-			const fallback: PublishResponse = {
-				contentDid: draftId,
-				mediaDid: '',
-				splitSheetDid: null,
-				status: 'active'
-			};
 			this.config.onPipelineProgress?.({
 				phase: 'complete',
 				percent: 1,
@@ -403,7 +395,12 @@ export class UploadPipeline {
 				speedBps: 0,
 				etaSeconds: 0
 			});
-			return fallback;
+			return {
+				contentDid: draftId,
+				mediaDid,
+				splitSheetDid: detail.splitSheetId || null,
+				status: 'active'
+			};
 		}
 
 		const result = await this.gatewayRequest<PublishResponse>(

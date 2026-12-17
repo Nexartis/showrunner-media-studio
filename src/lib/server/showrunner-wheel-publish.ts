@@ -138,7 +138,19 @@ const REGISTRY_CREATE_ERROR = 'Playlist create requires Registry playlistDid';
 function needsCreateReconciliation(record: CompilationBroadcastRecord): boolean {
 	if (record.playlistCreateUnconfirmed !== undefined) return record.playlistCreateUnconfirmed;
 	// Earlier versions could save both identifiers on errors, or lose the row ID entirely.
-	if (record.phase === 'registering_playlist') return record.percent >= 8;
+	if (record.phase === 'registering_playlist') {
+		// The legacy writer saved 16% and both identifiers together after successful registration.
+		if (
+			record.percent === 16 &&
+			!record.error &&
+			!record.unconfirmedPlaylistDid &&
+			typeof record.playlistId === 'string' &&
+			record.playlistId.trim() &&
+			parseOcmeWebvhDid(record.playlistDid)?.entityType === 'playlist' &&
+			(!record.playlistId.startsWith('did:') || areWebvhDidsEquivalent(record.playlistId, record.playlistDid))
+		) return false;
+		return record.percent >= 8;
+	}
 	if (record.phase !== 'failed') return false;
 	if (record.error === REGISTRY_CREATE_ERROR) return true;
 	if (record.percent !== 8) return false;
@@ -1736,6 +1748,8 @@ class ShowrunnerWheelPublishManager {
 			try {
 				published = await pipeline.publish(uploadedContentDid, publishMeta);
 			} catch (err) {
+				// A failed lookup must not become a direct publish or a wheel link.
+				if (isCanonicalContentDid(uploadedContentDid)) throw err;
 				if (err instanceof RicHttpError && err.code === 'CREATOR_DID_REQUIRED') {
 					throw err;
 				}

@@ -317,6 +317,29 @@ describe('showrunner-wheel-publish autonomous 1-approval pipeline', () => {
 		}
 	});
 
+	it.each([
+		[16, true, false],
+		[8, true, true],
+		[16, false, true]
+	] as const)('retains legacy registration evidence at %i percent, complete pair %s', async (percent, pair, hold) => {
+		const playlistDid = 'did:webvh:prod.ocmeregistry.com:playlist:playlist-1';
+		const record = {
+			compId: 'comp-test', phase: 'registering_playlist', percent, playlistId: 'uuid-1',
+			playlistDid: pair ? playlistDid : null, showrunnerBaseUrl: 'https://musicvideoshow.ai'
+		};
+		writeFileSync(join(workDir, 'broadcast-publish-state.json'), JSON.stringify({
+			schema: 'aimvs-broadcast-publish-state/v1', updatedAt: new Date().toISOString(),
+			records: { 'comp-test': record }
+		}));
+		const manager = getShowrunnerWheelPublishManager();
+		expect(await manager.reconcileInterruptedJobs(workDir)).toBe(1);
+		const saved = manager.getPersistedRecords(workDir)['comp-test'];
+		expect(saved.playlistId).toBe(record.playlistId);
+		expect(saved.playlistDid).toBe(record.playlistDid);
+		expect(Boolean(saved.playlistCreateUnconfirmed)).toBe(hold);
+		expect(await manager.reconcileInterruptedJobs(workDir)).toBe(0);
+	});
+
 	it('treats 409 CHANNEL_ATTACHED as published_to_broadcaster when /airings confirms already published, and reconciles interrupted jobs', async () => {
 		const outDir = join(workDir, 'out-reconcile');
 		const { mkdirSync } = await import('node:fs');
