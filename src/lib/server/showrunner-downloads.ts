@@ -1125,7 +1125,7 @@ export class ShowrunnerDownloadManager {
 						} else {
 							const downloadUrl =
 								job.kind === 'branded'
-									? `${session.baseUrl}/api/showrunner/branded/stream?mediaDid=${encodeURIComponent(job.mediaDid)}&download=1`
+									? `${session.baseUrl}/api/showrunner/branded/stream?contentDid=${encodeURIComponent(job.contentDid)}&download=1`
 									: `${session.baseUrl}/api/download/${encodeURIComponent(job.contentDid)}`;
 							response = await fetchWithAuthRetry(downloadUrl);
 						}
@@ -1181,6 +1181,14 @@ export class ShowrunnerDownloadManager {
 							});
 						}
 
+						if (job.kind === 'branded' && response.headers.has('x-branded-media-fallback')) {
+							await response.body?.cancel().catch(() => undefined);
+							throw new ClassifiedError({
+								disposition: 'permanent',
+								code: 'showrunner_exact_branded_file_unavailable',
+								message: 'Showrunner returned the original media instead of the approved branded file.'
+							});
+						}
 						if (!response.body) {
 							throw new ClassifiedError({
 								disposition: 'transient',

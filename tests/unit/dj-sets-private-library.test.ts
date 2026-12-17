@@ -116,6 +116,31 @@ it('falls back to /api/showrunner/branded/stream by contentDid when /presigned-u
 	expect(secondInit?.redirect).toBe('error');
 });
 
+it.each(['match', 'mismatch', 'missing', 'original'] as const)(
+	'enforces approved multipart ETag after a signer 404 (%s)',
+	async (variant) => {
+		const expectedETag = 'a'.repeat(32) + '-2';
+		const headers = new Headers({ 'content-type': 'video/mp4' });
+		if (variant === 'match' || variant === 'original') headers.set('etag', `"${expectedETag.toUpperCase()}"`);
+		if (variant === 'mismatch') headers.set('etag', `"${'b'.repeat(32)}-2"`);
+		if (variant === 'original') headers.set('x-branded-media-fallback', 'canonical-source');
+		const stream = new Response('synthetic branded bytes', { headers });
+		const fetchFn = vi.fn<typeof fetch>()
+			.mockResolvedValueOnce(new Response('Not Found', { status: 404 }))
+			.mockResolvedValueOnce(stream);
+		const download = client(fetchFn).downloadDesktop({ contentDid, expectedETag });
+		if (variant === 'match') {
+			expect(await (await download).text()).toBe('synthetic branded bytes');
+		} else {
+			await expect(download).rejects.toMatchObject({
+				code: variant === 'original' ? 'showrunner_exact_branded_file_unavailable' : 'showrunner_file_etag_mismatch',
+				status: 422
+			});
+			expect(stream.bodyUsed).toBe(true);
+		}
+	}
+);
+
 it('does not fall back from /presigned-url on non-404 errors', async () => {
 	const fetchFn = vi.fn<typeof fetch>().mockResolvedValueOnce(new Response('Forbidden', { status: 403 }));
 	await expect(client(fetchFn).downloadDesktop({ contentDid })).rejects.toMatchObject({

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Nexartis, LLC. All rights reserved.
 
+import { wheelBinding } from '../fixtures/wheel-session-binding';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -36,6 +37,7 @@ describe('showrunner-wheel-publish autonomous 1-approval pipeline', () => {
 				showrunnerBaseUrl: 'https://musicvideoshow.ai',
 				showrunnerDid: 'did:webvh:prod.ocmeregistry.com:showrunner:aimv',
 				showrunnerSlug: 'aimv',
+				siteDid: 'did:webvh:prod.ocmeregistry.com:showrunner:aimv:site:aimv',
 				siteSlug: 'aimv',
 				accessToken: 'fixture-access-token',
 				refreshToken: 'fixture-refresh-token',
@@ -343,6 +345,58 @@ describe('showrunner-wheel-publish autonomous 1-approval pipeline', () => {
 		expect(entries[0]).toMatchObject({ ...lineage, splitSheetId: lineage.splitSheetDid });
 	});
 
+	it.each(['member', 'showrunner', 'broadcaster', null])('does not request approval with a %s binding', async (role) => {
+		const masterPath = join(workDir, 'master.mp4');
+		writeFileSync(masterPath, Buffer.alloc(1));
+		const requests: string[] = [];
+		await expect(getShowrunnerWheelPublishManager().startPublish({
+			outDir: workDir, compId: 'role-check', title: 'Approval check',
+			planDigest: 'a'.repeat(64), masterSha256: 'b'.repeat(64), masterPath, entries: [],
+			fetchFn: async (input) => {
+				requests.push(String(input));
+				return wheelBinding('aimv', 'laura@musicvideoshow.ai', role);
+			}
+		})).rejects.toMatchObject({ status: 403, code: 'showrunner_playlist_admin_required' });
+		expect(requests.length).toBeGreaterThan(0);
+		expect(requests.every((url) => url.endsWith('/api/session-binding'))).toBe(true);
+		expect(archiveAndPrunePublishedWheelAsync).not.toHaveBeenCalled();
+	});
+
+	it('blocks a foreign binding and preserves a pending playlist without uploading or posting again', async () => {
+		const masterPath = join(workDir, 'pending.mp4');
+		writeFileSync(masterPath, Buffer.alloc(1));
+		let wrongSite = true;
+		let posts = 0;
+		const fetchFn: typeof fetch = async (input, init) => {
+			if (String(input).endsWith('/api/session-binding')) {
+				return wheelBinding(wrongSite ? 'other' : 'aimv', 'laura@musicvideoshow.ai');
+			}
+			expect(init?.method).toBe('POST');
+			expect(String(input)).toBe('https://musicvideoshow.ai/api/showrunner/playlists');
+			posts++;
+			return Response.json({ success: true, data: { id: 'pending-id', status: 'pending' } });
+		};
+		const request = {
+			outDir: workDir, compId: 'pending-id-check', title: 'Pending approval',
+			planDigest: 'a'.repeat(64), masterSha256: 'b'.repeat(64), masterPath, entries: [], fetchFn
+		};
+		const mgr = getShowrunnerWheelPublishManager();
+		await expect(mgr.startPublish(request)).rejects.toMatchObject({ status: 409 });
+		expect(posts).toBe(0);
+		wrongSite = false;
+		await mgr.startPublish(request);
+		await vi.waitFor(async () => {
+			const current = await mgr.getStatus(workDir, request.compId, { pollRemoteHls: false });
+			expect(current[request.compId]).toMatchObject({
+				phase: 'failed', playlistId: 'pending-id', playlistDid: null
+			});
+		});
+		await expect(mgr.startPublish(request)).rejects.toMatchObject({
+			status: 409, code: 'showrunner_playlist_registration_required'
+		});
+		expect(posts).toBe(1);
+	});
+
 	it('propagates optional originAttribution per broadcastSchedule entry to POST /api/showrunner/playlists', async () => {
 		const outDir = join(workDir, 'out-origin-schedule');
 		const { mkdirSync } = await import('node:fs');
@@ -358,6 +412,7 @@ describe('showrunner-wheel-publish autonomous 1-approval pipeline', () => {
 					: resource instanceof URL
 						? resource.href
 						: resource.url;
+			if (url.endsWith('/api/session-binding')) return wheelBinding('aimv', 'laura@musicvideoshow.ai');
 			if (url.endsWith('/api/showrunner/playlists')) {
 				captured.body = JSON.parse(String(init?.body)) as {
 					broadcastSchedule?: Array<Record<string, unknown>>;

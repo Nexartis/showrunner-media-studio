@@ -4403,17 +4403,6 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 					}
 					const selection = buildRegisteredTrackList(current.plan, inputs.catalog, corrected.entries);
 					const csvText = showrunnerPlaylistCsv(current.plan.title, selection.entries);
-					// Ensure individual approved branded clips are also synced
-					if (body?.syncBrandedLibrary !== false) {
-						void getShowrunnerBrandedUploadManager()
-							.startUpload({
-								runtime: { ...process.env },
-								autoApprove: true,
-								trigger: 'broadcast-delivery',
-								compId
-							})
-							.catch(() => undefined);
-					}
 					const record = await getShowrunnerWheelPublishManager().startPublish({
 						outDir: OUT,
 						compId,
@@ -4442,6 +4431,17 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 						publishToBroadcaster: body.publishToBroadcaster !== false,
 						fetchFn: options.fetchFn
 					});
+					// Start optional branded sync only after wheel admission succeeds.
+					if (body?.syncBrandedLibrary !== false) {
+						void getShowrunnerBrandedUploadManager()
+							.startUpload({
+								runtime: { ...process.env },
+								autoApprove: true,
+								trigger: 'broadcast-delivery',
+								compId
+							})
+							.catch(() => undefined);
+					}
 					return jsonResponse(202, { ok: true, record, package: pkg });
 				} catch (err) {
 					if (err instanceof DeliveryPackageError) {

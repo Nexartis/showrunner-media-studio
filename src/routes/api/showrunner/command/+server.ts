@@ -52,11 +52,15 @@ async function brandedView(url: URL, options: Parameters<typeof createShowrunner
 	try {
 		const client = createShowrunnerBrandedClient(options);
 		if (url.searchParams.get('view') === 'branded-file') {
-			const upstream = await client.download(url.searchParams.get('mediaDid') ?? '',
-				url.searchParams.get('filename') ?? undefined);
+			const upstream = await client.download({
+				contentDid: url.searchParams.get('contentDid') ?? undefined,
+				mediaDid: url.searchParams.get('mediaDid') ?? undefined,
+				filename: url.searchParams.get('filename') ?? undefined
+			});
 			const headers = new Headers(NO_STORE);
 			headers.set('content-type', upstream.headers.get('content-type') ?? 'application/octet-stream');
-			headers.set('content-disposition', upstream.headers.get('content-disposition') ?? 'attachment');
+			const disposition = upstream.headers.get('content-disposition');
+			headers.set('content-disposition', disposition?.replace(/^inline\b/iu, 'attachment') ?? 'attachment');
 			const length = upstream.headers.get('content-length');
 			if (length && /^\d+$/u.test(length)) headers.set('content-length', length);
 			return new Response(upstream.body, { headers });

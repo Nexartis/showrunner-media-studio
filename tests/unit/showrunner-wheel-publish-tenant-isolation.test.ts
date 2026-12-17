@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Nexartis, LLC. All rights reserved.
 
+import { wheelBinding } from '../fixtures/wheel-session-binding';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -330,6 +331,7 @@ describe('showrunner-wheel-publish cross-tenant session isolation (R1-P0-5)', ()
 					: resource instanceof URL
 						? resource.href
 						: resource.url;
+			if (url.endsWith('/api/session-binding')) return wheelBinding('aimv', 'operator@aimv.test');
 			calls.push(url);
 			if (url === 'https://musicvideoshow.ai/api/showrunner/playlists') {
 				// Simulate operator switching active Showrunner tenant mid-publish!
@@ -419,6 +421,7 @@ describe('showrunner-wheel-publish cross-tenant session isolation (R1-P0-5)', ()
 					: resource instanceof URL
 						? resource.href
 						: resource.url;
+			if (url.endsWith('/api/session-binding')) return wheelBinding('mythos', 'operator@mythos.test');
 			calls.push(url);
 			// Fail Stage 1 cleanly so pipeline finishes immediately after verifying tenant isolation
 			return new Response(JSON.stringify({ success: false, error: 'stop_after_stage_1' }), {

@@ -107,7 +107,7 @@ describe('ShowrunnerDownloadManager', () => {
 		}
 	);
 
-	it('streams authenticated media to disk, verifies SHA-256, writes .meta.json, and deduplicates', async () => {
+	it.each(['original', 'branded'] as const)('streams authenticated %s media, verifies SHA-256, and deduplicates', async (kind) => {
 		const root = makeTempDir();
 		const sessionPath = join(root, 'showrunner-connection.json');
 		const intakeRoot = join(root, 'intake');
@@ -136,9 +136,14 @@ describe('ShowrunnerDownloadManager', () => {
 		const expectedHash = createHash('sha256').update(payload).digest('hex');
 
 		const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-			expect(String(input)).toBe(
-				'https://show.test/api/download/did%3Awebvh%3Acontent%3Avideo-1'
-			);
+			const url = new URL(String(input));
+			if (kind === 'branded') {
+				expect(url.pathname).toBe('/api/showrunner/branded/stream');
+				expect(url.searchParams.get('contentDid')).toBe('did:webvh:content:video-1');
+				expect(url.searchParams.has('mediaDid')).toBe(false);
+			} else {
+				expect(url.href).toBe('https://show.test/api/download/did%3Awebvh%3Acontent%3Avideo-1');
+			}
 			const headers = init?.headers as Record<string, string>;
 			expect(headers.cookie).toContain('access_token=tok-access');
 			expect(headers.authorization).toBe('Bearer tok-access');
@@ -158,13 +163,14 @@ describe('ShowrunnerDownloadManager', () => {
 			fetchFn: fetchMock
 		});
 
-		const enqueued = manager.enqueue([
-			{
-				contentDid: 'did:webvh:content:video-1',
-				title: 'Neon Sky',
-				creatorName: 'Synth Artist'
-			}
-		]);
+		const item = {
+			contentDid: 'did:webvh:content:video-1',
+			mediaDid: 'did:webvh:media:approved-video-1',
+			title: 'Neon Sky',
+			creatorName: 'Synth Artist',
+			kind
+		};
+		const enqueued = manager.enqueue([item]);
 		expect(enqueued.ok).toBe(true);
 		expect(enqueued.added).toBe(1);
 
@@ -183,13 +189,7 @@ describe('ShowrunnerDownloadManager', () => {
 		expect(existsSync(`${job.localPath!}.meta.json`)).toBe(true);
 
 		// Enqueuing the same completed submission skips duplicate work
-		const dup = manager.enqueue([
-			{
-				contentDid: 'did:webvh:content:video-1',
-				title: 'Neon Sky',
-				creatorName: 'Synth Artist'
-			}
-		]);
+		const dup = manager.enqueue([item]);
 		expect(dup.added).toBe(0);
 		expect(dup.skipped).toBe(1);
 
@@ -201,6 +201,23 @@ describe('ShowrunnerDownloadManager', () => {
 		});
 		expect(reloaded.getSnapshot().summary.completedCount).toBe(1);
 		expect(reloaded.getSnapshot().jobs[0].sha256).toBe(expectedHash);
+
+		if (kind === 'branded') {
+			const refused = new ShowrunnerDownloadManager({
+				intakeRoot: join(root, 'fallback-intake'),
+				sessionPath,
+				fetchFn: async () => new Response('original fixture bytes', {
+					headers: { 'content-type': 'video/mp4', 'x-branded-media-fallback': 'canonical-source' }
+				})
+			});
+			refused.enqueue([item]);
+			await waitFor(() => refused.getSnapshot().jobs[0]?.status === 'failed');
+			expect(refused.getSnapshot().jobs[0]).toMatchObject({
+				errorCode: 'showrunner_exact_branded_file_unavailable',
+				localPath: null,
+				bytesDownloaded: 0
+			});
+		}
 	});
 
 	it('classifies HTTP errors cleanly and supports Retry', async () => {

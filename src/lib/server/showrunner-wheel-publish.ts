@@ -15,6 +15,7 @@ import { existsSync, readFileSync, statSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { promisify } from 'node:util';
 import {
+	areWebvhDidsEquivalent,
 	deriveFallbackSiteDid,
 	didMatchesPlane,
 	isCanonicalContentDid,
@@ -1088,6 +1089,46 @@ class ShowrunnerWheelPublishManager {
 				prior.title === params.title
 		);
 
+		// New playlists request approval. Only a live tenant binding can authorize it.
+		// A registered wheel can also be resumed by a Showrunner operator.
+		// The standalone MCP process cannot load SvelteKit environment modules at startup.
+		const { fetchShowrunnerBinding } = await import('./showrunner-binding');
+		const access = await fetchShowrunnerBinding({
+			baseUrl: resolved.baseUrl,
+			accessToken: resolved.session.accessToken,
+			allowedOrigins: [resolved.baseUrl],
+			fetchFn
+		});
+		if (!access.ok) {
+			throw Object.assign(new Error(access.message), {
+				status: access.status, code: access.code, needsReconnect: access.status === 401
+			});
+		}
+		const actor = access.binding;
+		if (
+			actor.email.trim().toLowerCase() !== resolved.session.email.trim().toLowerCase() ||
+			!areWebvhDidsEquivalent(actor.did, resolved.showrunnerDid) ||
+			!areWebvhDidsEquivalent(actor.siteDid, resolved.siteDid)
+		) {
+			throw Object.assign(new Error('Reconnect to the Showrunner account and site used for this wheel.'), {
+				status: 409, code: SHOWRUNNER_SESSION_MISMATCH_CODE, needsReconnect: true
+			});
+		}
+		const canResume = canReusePlaylist && Boolean(prior?.playlistDid);
+		if (
+			actor.membershipStatus !== 'active' ||
+			(actor.role !== 'admin' && !(canResume && actor.role === 'showrunner'))
+		) {
+			throw Object.assign(new Error('A Showrunner admin must approve the playlist. The master is still on disk. Ask an admin to publish this package.'), {
+				status: 403, code: 'showrunner_playlist_admin_required'
+			});
+		}
+		if (canReusePlaylist && !prior?.playlistDid) {
+			throw Object.assign(new Error(`Playlist ${prior.playlistId} is awaiting registration. Have an admin review it in Showrunner before retrying this wheel.`), {
+				status: 409, code: 'showrunner_playlist_registration_required'
+			});
+		}
+
 		const record: CompilationBroadcastRecord = {
 			compId: params.compId,
 			title: params.title,
@@ -1326,6 +1367,11 @@ class ShowrunnerWheelPublishManager {
 					(pl as { playlistDid?: string; did?: string }).playlistDid ??
 					(pl as { did?: string }).did ??
 					(playlistId.startsWith('did:') ? playlistId : null);
+				const playlistStatus = (pl as { status?: string }).status;
+				if (playlistStatus && playlistStatus !== 'approved') {
+					await touch({ playlistId, playlistDid: null });
+					throw new Error(`Showrunner saved playlist ${playlistId} as ${playlistStatus}. An admin must resolve pending items before upload. The master is still on disk.`);
+				}
 				if (created.registrationWarning) {
 					logger.warn('showrunner_wheel_playlist_registration_warning', {
 						compId: params.compId,

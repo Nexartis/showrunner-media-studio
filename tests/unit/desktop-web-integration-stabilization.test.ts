@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Nexartis, LLC. All rights reserved.
 
+import { wheelBinding } from '../fixtures/wheel-session-binding';
 import { createCipheriv, randomBytes } from 'node:crypto';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -513,6 +514,9 @@ describe('desktop-to-web integration stabilization (2026-12-16)', () => {
 		let postCalls = 0;
 		const fetchFn = vi.fn<typeof fetch>(async (input, init) => {
 			const url = String(input);
+			if (url.endsWith('/api/session-binding')) {
+				return wheelBinding('aimv', makeSession().email, 'admin', `${VALID_SCID}:did.ocmeregistry.com`);
+			}
 			if (url.endsWith('/api/showrunner/playlists') && init?.method === 'POST') {
 				postCalls += 1;
 				expect(new Headers(init.headers).has('cookie')).toBe(false);
