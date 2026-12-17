@@ -251,7 +251,7 @@ describe('local fixture generation restart bridge', () => {
 			localEvent(restarted, '/api/register', {
 				method: 'POST',
 				headers: { 'content-type': 'application/json' },
-				body: JSON.stringify({ jobId, contentDid: `did:ric:fixture:${jobId}` })
+				body: JSON.stringify({ jobId, contentDid: `did:webvh:local-did.ocmeregistry.com:content:${jobId}` })
 			})
 		);
 		expect(fabricatedDid.status).toBe(400);

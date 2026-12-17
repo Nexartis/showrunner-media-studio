@@ -95,7 +95,7 @@
 		"config:verify": "node scripts/config-verify.mjs --static",
 		"config:verify:deploy": "node scripts/config-verify.mjs --env prod",
 		"deploy:prod:guard": "node scripts/config-verify.mjs --env prod",
-		"docs:links": "node scripts/docs-link-check.mjs README.md docs/architecture/api-surface.md docs/operations/weekly-broadcast-runbook.md docs/delivery/studio-independent-audit-2026-11-14.md",
+		"docs:links": "node scripts/docs-link-check.mjs README.md docs/architecture/api-surface.md docs/architecture/media-studio-2.0.md docs/operations/weekly-broadcast-runbook.md",
 		"handoff:validate": "node scripts/playlist-handoff.mjs"
 	},
 	"dependencies": {

@@ -16,19 +16,19 @@
 
 **AIMVS Showrunner Media Studio** is a free, MIT-licensed, cross-platform desktop & cloud media studio for **macOS (Apple Silicon)**, **Linux / Omarchy (ARM64 & x86_64)**, and **Windows 11** — built for **Showrunner Core Cubi v2** and the **Open Commercial Media Ecosystem (OCME)**.
 
-Connect to any Showrunner Cubi v2 site with **1-Click Ephemeral AEAD Browser Pairing** (or Sentinel passwordless magic-code login), monitor creator deliveries & research signals, brand & QC clips with hardware-accelerated FFmpeg (`drawtext`, `VideoToolbox`, `VA-API`, `NVENC`), assemble 24/7 HLS Show Wheels with exact **10,000-bps split sheets**, and publish directly via **RIC Gateway v4.2**.
+Connect to any Showrunner Cubi v2 site with **1-Click Ephemeral AEAD Browser Pairing** (or Sentinel passwordless magic-code login), monitor creator deliveries & research signals, brand & QC clips with hardware-accelerated FFmpeg (`drawtext`, `VideoToolbox`, `VA-API`, `NVENC`), assemble 24/7 HLS Show Wheels with exact **100-unit and 10,000-bps split sheets**, and publish directly via **RIC Gateway v4.2**.
 
 ## Highlights
 
 - **1-Click AEAD Pairing & Multi-Showrunner Connection:**
-  - Pair directly from your Showrunner Cubi v2's `/showrunner/studio` page (`http://127.0.0.1:5180/?pair=1#...`) with ephemeral AES-256-GCM handoff (key stays strictly in `#fragment`), or sign in with Sentinel magic-code auth.
+  - Pair directly from your Showrunner Cubi v2's `/showrunner/studio` page (`http://127.0.0.1:5180/?pair=1#...` or bundled `:5191`) with ephemeral AES-256-GCM handoff (key stays strictly in `#fragment`), or sign in with Sentinel magic-code auth.
   - Supports custom Showrunner Cubi v2 domains via 1-click pairing or `SHOWRUNNER_ALLOWED_ORIGINS` without modifying source code.
 - **Showrunner Inbox, Downloads & Branding Pipeline:**
   - Auto-discovery of accessible Showrunners & OCME sources, resumable delivery monitoring, frame-accurate branding overlays, Master QC, and direct branded variant publishing.
 - **24/7 Show Compiler & DJ Mix / HLS Wheel Publishing:**
-  - Deterministic show compilation, beat/energy transitions, loudness normalization, 10,000-bps split sheets, and end-to-end Showrunner Wheel publishing + channel scheduling.
+  - Deterministic show compilation, beat/energy transitions, loudness normalization, 100-unit and 10,000-bps split sheets, and end-to-end Showrunner Wheel publishing + channel scheduling.
 - **Local SQLite WAL Control Plane + Deno Desktop Gateway:**
-  - Zero-cloud-secrets local workstation mode (`127.0.0.1:5176` / desktop `:5180`), local MCP server (`pnpm run mcp` & `/api/mcp`), and optional Cloudflare Workers deployment targets (`wrangler*.jsonc`).
+  - Zero-cloud-secrets local workstation mode (`127.0.0.1:5176` / desktop `:5180` / bundled app `:5191`), local MCP server (`pnpm run mcp` & `/api/mcp`), and optional Cloudflare Workers deployment targets (`wrangler*.jsonc`).
 
 ## Binary Downloads (macOS, Linux / Omarchy & Windows 11)
 
@@ -78,7 +78,7 @@ pnpm run dev
 
 ### Pairing with Showrunner Cubi v2
 
-1. **1-Click AEAD Browser Pairing (Recommended):** Launch AIMVS Showrunner Media Studio (desktop `http://127.0.0.1:5180` or local dev server), open **`/showrunner/studio`** on your Showrunner Cubi v2 site, and click **1-Click Pair Desktop Studio**. Your Showrunner mints a 60-second single-use AES-256-GCM handoff whose key stays strictly in the URL `#fragment`, then Media Studio verifies the origin and stores the session owner-only (`0600`).
+1. **1-Click AEAD Browser Pairing (Recommended):** Launch AIMVS Showrunner Media Studio (bundled app `http://127.0.0.1:5191`, desktop `http://127.0.0.1:5180`, or local dev server), open **`/showrunner/studio`** on your Showrunner Cubi v2 site, and click **1-Click Pair Desktop Studio**. Your Showrunner mints a single-use AES-256-GCM handoff (60-second mint TTL, 5-minute acceptance window) whose key stays strictly in the URL `#fragment`, then Media Studio verifies the origin and stores the session owner-only (`0600`).
 2. **In-App Sentinel Magic-Code Login:** Click **Connect Showrunner** inside Media Studio, enter your email and Showrunner URL (custom domains supported), and confirm the login link.
 
 ### Verification & Packaging

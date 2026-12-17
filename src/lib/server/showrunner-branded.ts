@@ -191,8 +191,18 @@ export function createShowrunnerBrandedClient({ baseUrl, headers, desktopLibrary
 	}
 
 	async function downloadDesktopObject(contentDid: string, expectedETag?: string) {
-		const response = await request('/api/showrunner/branded/presigned-url',
-			new URLSearchParams({ contentDid }), 15_000);
+		let response: Response;
+		try {
+			response = await request('/api/showrunner/branded/presigned-url',
+				new URLSearchParams({ contentDid }), 15_000);
+		} catch (err) {
+			if (err instanceof ShowrunnerBrandedError && err.status === 404) {
+				// Core Cubi Showrunner v2 tenants do not expose /presigned-url; stream by contentDid instead.
+				return request('/api/showrunner/branded/stream',
+					new URLSearchParams({ contentDid, download: '1' }), 30 * 60_000);
+			}
+			throw err;
+		}
 		const unavailable = () => new ShowrunnerBrandedError('showrunner_branded_object_invalid', 502,
 			'Showrunner did not return a valid authorized branded object.');
 		let objectUrl: URL;

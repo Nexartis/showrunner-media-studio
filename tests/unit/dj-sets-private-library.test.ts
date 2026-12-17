@@ -101,6 +101,29 @@ it('refuses an object URL outside the storage endpoint', async () => {
 	expect(fetchFn).toHaveBeenCalledTimes(1);
 });
 
+it('falls back to /api/showrunner/branded/stream by contentDid when /presigned-url returns 404 (v2 tenants)', async () => {
+	const fetchFn = vi.fn<typeof fetch>()
+		.mockResolvedValueOnce(new Response('Not Found', { status: 404 }))
+		.mockResolvedValueOnce(new Response('v2 stream bytes', { status: 200, headers: { 'content-type': 'video/mp4' } }));
+	expect(await (await client(fetchFn).downloadDesktop({ contentDid })).text()).toBe('v2 stream bytes');
+	expect(fetchFn).toHaveBeenCalledTimes(2);
+	const [firstUrl] = fetchFn.mock.calls[0];
+	const [secondUrl, secondInit] = fetchFn.mock.calls[1];
+	expect(new URL(String(firstUrl)).pathname).toBe('/api/showrunner/branded/presigned-url');
+	expect(new URL(String(secondUrl)).pathname).toBe('/api/showrunner/branded/stream');
+	expect(new URL(String(secondUrl)).searchParams.get('contentDid')).toBe(contentDid);
+	expect(new URL(String(secondUrl)).searchParams.get('download')).toBe('1');
+	expect(secondInit?.redirect).toBe('error');
+});
+
+it('does not fall back from /presigned-url on non-404 errors', async () => {
+	const fetchFn = vi.fn<typeof fetch>().mockResolvedValueOnce(new Response('Forbidden', { status: 403 }));
+	await expect(client(fetchFn).downloadDesktop({ contentDid })).rejects.toMatchObject({
+		code: 'showrunner_library_refused', status: 403
+	});
+	expect(fetchFn).toHaveBeenCalledTimes(1);
+});
+
 it('persists rotated Showrunner session cookies atomically and never sends cookies to R2 storage', async () => {
 	const dir = await mkdtemp(join(tmpdir(), 'showrunner-session-'));
 	const statePath = join(dir, 'storage-state.json');

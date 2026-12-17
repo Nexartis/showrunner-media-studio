@@ -4993,7 +4993,7 @@
 													type="text"
 													disabled={reviewOnly}
 													bind:value={inlineMetaDraft.contentDid}
-													placeholder="did:ric:…"
+													placeholder="did:webvh:…"
 													onchange={() => void saveInlineMeta(rawItem)}
 													onblur={() => void saveInlineMeta(rawItem)}
 												/>

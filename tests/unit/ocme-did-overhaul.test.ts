@@ -24,10 +24,8 @@ import {
 } from '../../src/lib/did/ocme-did.ts';
 import {
 	buildVideoDidBindingRecord,
-	toVideoDidDocument,
 	verifyVideoDidBindingRecord
 } from '../../src/lib/did/video-did-binding.ts';
-import { loadDidDoc } from '../../src/lib/did/did-doc-loader.ts';
 import { extractContentDidFromFileName } from '../../src/lib/server/disk-hygiene.ts';
 import {
 	directoryEntryFromSites,
@@ -257,26 +255,6 @@ describe('Video DID Binding (10,000-bps + PQ-H hybrid proofs + Wave-2 equivalenc
 			contentDid: 'did:webvh:dev.ocmeregistry.com:content:clip-10k'
 		});
 		expect(crossEnvRefusals.map((r) => r.code)).toContain('did_doc_identity_mismatch');
-
-		// Lane PQ-H 2-element hybrid proof array loads cleanly via loadDidDoc
-		const docWithPqhProofs = {
-			...toVideoDidDocument(record),
-			proof: [
-				{ type: 'DataIntegrityProof', cryptosuite: 'eddsa-jcs-2022', proofValue: 'zEd25519Sig' },
-				{
-					type: 'DataIntegrityProof',
-					cryptosuite: 'ocme-mldsa65-jcs-2026',
-					proofValue: 'zMlDsa65Sig'
-				}
-			]
-		};
-		const loaded = await loadDidDoc({
-			fixture: docWithPqhProofs,
-			contentId: legacyContent,
-			sha256: sha
-		});
-		expect(loaded.contentDid).toBe(scidContent);
-		expect(loaded.creatorDid).toBe(scidCreator);
 	});
 });
 

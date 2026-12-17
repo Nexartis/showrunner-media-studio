@@ -2,10 +2,11 @@
 
 # AIMVS weekly broadcast runbook
 
-Status: current, 2026-11-14. Owner: AIMVS production. Scope: one weekly
-compilation from Showrunner intake to an OCME playlist and a broadcast-ready
-wheel, using the surfaces that exist in this repository. Steps 7–8 run in the
-external Showrunner / broadcast systems, not here.
+Status: current, updated 2026-12-16. Owner: AIMVS production. Scope: one weekly
+compilation from Showrunner intake to an OCME playlist, broadcast-ready wheel,
+RIC Gateway upload + HLS encoding, and broadcaster channel attachment using the
+integrated Studio Show Compiler (`http://127.0.0.1:5191` bundled app, `:5180`
+desktop, or `:5176` dev).
 
 ## Programming the broadcast clock
 
@@ -60,17 +61,11 @@ fabricate the evidence or reuse a derivative after changing its cut recipe.
 
 ### Operator and agent controls
 
-The editor's **Programming audit** opens the same report as
-`GET /api/programming-audit`. Its agent action catalog is
-`GET /api/operator-actions`. Use `dj_sets_replacement_options` to search the
-choices for one cue and `dj_sets_replace_item` to preview a replacement.
-Pass the returned revision and current media ID, then use `confirm: true`
-when the Operator directs you to save. The standalone DJ Sets MCP uses the editor's
-actual saved lineup, independently of the Studio SQLite DJ mix projects.
-
-```bash
-DJ_SETS_EDITOR_URL=http://127.0.0.1:8089 node scripts/dj-sets-mcp.mjs
-```
+The Show Compiler's **Programming audit** opens the same report as
+`GET /api/local/show-compiler/audit`. Agent tools are exposed through the
+unified Studio MCP server (`pnpm run mcp` / `/api/mcp`) and the Show Compiler
+agent service; the standalone legacy `:8089` HTML server and
+`scripts/dj-sets-mcp.mjs` have been retired.
 
 The operator tools inspect, audit, preview, save, render, manage the render queue
 and prepare Showrunner handoff. Preview and save accept the
@@ -90,7 +85,9 @@ Record technical QC, playlist approval, rights and scheduling evidence.
 
 ## Replacing a DJ Sets wheel close to airtime
 
-1. Open the [DJ Sets editor](http://127.0.0.1:8089/), edit the selected show,
+1. Open the **Show Compiler** inside AIMVS Showrunner Media Studio
+   (`http://127.0.0.1:5191/?station=compiler`, desktop `:5180`, or dev `:5176`),
+   edit the selected show,
    then check **Programming audit** for cue and delivery metadata findings.
    Edits save automatically. Use **Current order** to audition every cue. Use
    **Add cue** or the same searchable picker on any existing row. Opening,
@@ -152,10 +149,9 @@ on a receiver with the renewal fix.
 
 | Surface                                            | Does                                                                                                                                                         | Does not                                                                                                                                                                      |
 | -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Intake upload** (`?station=showrunner` → Intake) | Streams the selected file to `/api/local/intake/source/stream`, verifies length + SHA-256, probes it with ffprobe, and returns custody evidence.             | Create a generation job or a compilation draft; verify declared creator email/DID.                                                                                            |
-| **Downloads** (`?station=showrunner` → Downloads)  | Shows a preview queue of approved submissions.                                                                                                               | Transfer bytes. The Showrunner transfer API is not configured; every entry stays preview-only.                                                                                |
-| **Compilation draft** (Compilation station)        | Opens an existing draft, edits it, saves with a revision fence.                                                                                              | Create a draft from a source picker. The empty state names the batch / `media_compilation_draft_save` path. The server accepts `expectedRevision: 0` to create on first save. |
-| **Split sheets** (`?station=showrunner` → Splits)  | Shows split allocations for a work as `unbound` until a Showrunner identity binding exists.                                                                  | Pay, mint identifiers, or route playout revenue.                                                                                                                              |
+| **Intake & Showrunner** (`?station=inbox` / `?station=library`) | Streams the selected file to `/api/local/intake/source/stream`, verifies length + SHA-256, probes it with ffprobe, and syncs live approved branded entries from the connected Showrunner session. | Create a generation job or a compilation draft automatically. |
+| **Show Compiler** (`?station=compiler`) | Edits and saves whole-video broadcast wheels with a revision fence, runs Programming Audit, renders/masters 1080p SDR BT.709 MP4s, and publishes directly via `/api/local/show-compiler/broadcast/publish` (playlist creation, RIC Gateway upload + async finalize, HLS link/poll, and channel attachment). | Schedule channel playout slots (owned by the broadcaster runtime). |
+| **Split sheets** (Library / Master) | Shows split allocations for a work as `unbound` until a Showrunner identity binding exists; supports 100-unit and 10,000-bps split sheets. | Pay, mint identifiers, or route playout revenue. |
 | **Final review / final wheel**                     | Records approvals and holds, renders the wheel, writes `final-wheel.json` + `showrunner-playlist-handoff.json`, and returns `playlist.status=handoff_ready`. | Call Showrunner or publish to the broadcaster. The playback/publication writes are the operator's external step.                                                              |
 
 ## Roles
@@ -173,7 +169,7 @@ on a receiver with the renewal fix.
    - Showrunner batch downloads land in the configured intake root outside this
      UI. The files and `_manifest.json` stay under the operator's local media
      folder.
-   - UI upload: open `http://127.0.0.1:5176/?station=showrunner`, Intake tab.
+   - UI upload: open `http://127.0.0.1:5191/?station=library` (or `:5176` in dev), Intake tab.
      Declare work title, artist, creator email and creator DID (both declared,
      not verified), select the file, and submit. The route returns an admission
      with the source SHA-256 and the measured probe; no job or draft is created.
@@ -211,12 +207,13 @@ on a receiver with the renewal fix.
 4. **Compilation draft** — a draft is created by the weekly Showrunner batch or
    by the `media_compilation_draft_save` MCP tool with `expectedRevision: 0`.
    Open the existing draft from the **Saved compilation draft** selector in the
-   Compilation station and save every change with the revision fence. The NLE
-   does not offer a source picker that creates a draft; that is a named gap in
-   [the audit record](../delivery/studio-independent-audit-2026-11-14.md).
+   Compilation station and save every change with the revision fence (the legacy
+   draft NLE gap is archived in
+   `nexartis-product-portfolio/_ARCHIVE/musicvideoshow-media-studio/studio-independent-audit-2026-11-14.md`;
+   use the **Show Compiler** station for full interactive cue picking and wheel assembly).
 
 5. **Final review** — open
-   `http://127.0.0.1:5176/?station=compilation&projectId=<projectId>&finalReview=1`
+   `http://127.0.0.1:5191/?station=master&projectId=<projectId>&finalReview=1`
    - Operator and Curator set their names, decision and notes.
    - Resolve every source hold (the screen refuses export while any remain).
    - Fine-tune per-boundary transitions, overlay treatment, target LUFS,
@@ -234,8 +231,13 @@ on a receiver with the renewal fix.
    The response binds the wheel SHA-256 and returns `playlist.status=handoff_ready`.
    No Showrunner call is made here.
 
-7. **OCME playlist (external)** — validate the handoff, then run the Showrunner
-   operator step with a live Showrunner session:
+7. **OCME playlist, wheel upload & HLS encoding (integrated or external)** —
+   In the **Show Compiler**, click **Publish to Broadcast** on a matching broadcast
+   master to execute Stages 1–6 (`POST /api/showrunner/playlists`, RIC Gateway
+   upload + HTTP 202 async finalize polling, `pipeline.publish` with
+   `derivedFrom=<playlistDid>`, `wheel/link`, `wheel/transcode-status` polling,
+   and `add-to-channel`). For manual external handoff of a legacy v1 draft,
+   validate the handoff and run the Showrunner MCP step with a live session:
 
    ```bash
    SHOWRUNNER_UPLOAD_ROOTS="<abs upload root>[:<abs root>...]" \

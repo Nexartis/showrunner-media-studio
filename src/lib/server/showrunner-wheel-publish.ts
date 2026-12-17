@@ -4,7 +4,7 @@
 // End-to-End Compilation Broadcast Publisher.
 // Drives a rendered + mastered Show Compiler wheel all the way through:
 //   1. Showrunner Playlist creation & OCME Registry registration (`POST /api/showrunner/playlists`)
-//   2. Mastered broadcast MP4 upload via `@nexartis/ric-sdk/core` UploadPipeline (`surfaceClass=showreel`)
+//   2. Mastered broadcast MP4 upload via local `UploadPipeline` (`./ric-upload-pipeline`, `surfaceClass=showreel`)
 //   3. Registry publish (`pipeline.publish`) with `derivedFrom=<playlistDid>`
 //   4. Wheel link + HLS encode trigger (`POST /api/showrunner/playlists/{id}/wheel/link`)
 //   5. Live HLS transcode polling (`GET /api/showrunner/playlists/{id}/wheel/transcode-status`)
@@ -1356,7 +1356,7 @@ class ShowrunnerWheelPublishManager {
 					: null;
 			const thumbnailBase64 = await extractPosterDataUrl(params.masterPath, durationSeconds);
 
-			// ── Stage 3: Upload mastered wheel via @nexartis/ric-sdk UploadPipeline ──
+			// ── Stage 3: Upload mastered wheel via local UploadPipeline ──
 			await touch({
 				phase: 'uploading_wheel',
 				percent: 24,
@@ -1383,10 +1383,6 @@ class ShowrunnerWheelPublishManager {
 				}
 			}
 			const fileName = basename(params.masterPath);
-			const finalizeState: { pollUrl: string | null; storageKey: string | null } = {
-				pollUrl: null,
-				storageKey: null
-			};
 
 			const gatewayFetch: typeof fetch = async (resource, init = {}) => {
 				// Proactively refresh only when expiring within 300s (without burning
@@ -1405,7 +1401,6 @@ class ShowrunnerWheelPublishManager {
 				} catch {
 					// keep raw string
 				}
-				const isFinalizeCreate = urlPath === '/api/upload/finalize';
 				const pipelineHandlesRetries =
 					urlPath === '/api/upload/chunk' ||
 					urlPath === '/api/upload/check-duplicate' ||
@@ -1476,38 +1471,6 @@ class ShowrunnerWheelPublishManager {
 						maxDelayMs: 12_000
 					}
 				);
-				if (res.ok && (urlPath === '/api/upload/init' || isFinalizeCreate)) {
-					try {
-						const peek = (await res.clone().json()) as {
-							data?: {
-								storageKey?: string;
-								finalizeJobId?: string;
-								pollPath?: string;
-								jobId?: string;
-								pollUrl?: string;
-								status?: string;
-							};
-						};
-						if (peek?.data?.storageKey) {
-							finalizeState.storageKey = peek.data.storageKey;
-						}
-						if (isFinalizeCreate && peek?.data) {
-							const rawPoll =
-								peek.data.pollPath?.trim() ||
-								peek.data.pollUrl?.trim() ||
-								(peek.data.finalizeJobId?.trim()
-									? `/api/upload/finalize/status?jobId=${encodeURIComponent(peek.data.finalizeJobId.trim())}`
-									: peek.data.jobId?.trim()
-										? `/api/upload/finalize/status?jobId=${encodeURIComponent(peek.data.jobId.trim())}`
-										: '');
-							if (rawPoll) {
-								finalizeState.pollUrl = rawPoll;
-							}
-						}
-					} catch {
-						// Non-JSON or already consumed
-					}
-				}
 				return res;
 			};
 
@@ -1536,109 +1499,8 @@ class ShowrunnerWheelPublishManager {
 				...(thumbnailBase64 ? { thumbnailBase64 } : {})
 			});
 			const uploaded = await handle.complete;
-			let uploadedContentDid = uploaded.contentDid?.trim() || '';
-			let uploadedStorageKey = uploaded.storageKey?.trim() || finalizeState.storageKey || '';
-			if (!uploadedContentDid || !uploadedStorageKey) {
-				// Large (>1 GB) uploads return HTTP 202 async finalize from RIC Gateway while R2
-				// checksum verification & draft creation finish in the background (~15–45s).
-				// Poll the finalize job status endpoint (when provided) and check-duplicate with
-				// the canonical SHA-256 until the draft DID & storageKey materialize.
-				await touch({
-					phase: 'uploading_wheel',
-					percent: 80,
-					message: 'Verifying uploaded broadcast wheel checksum on RIC Gateway…'
-				});
-				const gatewayOrigin = new URL(gatewayUrl).origin;
-				const deadline = Date.now() + 5 * 60_000;
-				while ((!uploadedContentDid || !uploadedStorageKey) && Date.now() < deadline) {
-					await refreshSession(false);
-					const pollUrl = finalizeState.pollUrl;
-					if (pollUrl) {
-						try {
-							const pollParsed = new URL(pollUrl, gatewayUrl);
-							if (pollParsed.origin !== gatewayOrigin) {
-								throw new RicHttpError(
-									'RIC Gateway async finalize returned a cross-origin poll URL; refusing to forward credentials.',
-									502,
-									{ code: 'ASYNC_FINALIZE_INVALID_POLL_URL' }
-								);
-							}
-							const pollRes = await gatewayFetch(pollParsed.href, {
-								method: 'GET',
-								signal: AbortSignal.timeout(15_000)
-							});
-							const pollJson = (await pollRes.json().catch(() => ({}))) as {
-								data?: {
-									status?: string;
-									error?: string;
-									contentDid?: string;
-									draftId?: string;
-									storageKey?: string;
-									result?: { contentDid?: string; draftId?: string; storageKey?: string };
-								};
-							};
-							const pd = pollJson.data;
-							if (pd?.status === 'failed') {
-								const detail = pd.error?.trim();
-								throw new RicHttpError(
-									detail
-										? `RIC Gateway async finalize failed: ${detail}`
-										: 'RIC Gateway async finalize failed.',
-									500,
-									{ code: 'ASYNC_FINALIZE_FAILED' }
-								);
-							}
-							const candDid =
-								pd?.contentDid || pd?.draftId || pd?.result?.contentDid || pd?.result?.draftId || '';
-							const candKey = pd?.storageKey || pd?.result?.storageKey || '';
-							if (candDid.trim()) uploadedContentDid = candDid.trim();
-							if (candKey.trim()) uploadedStorageKey = candKey.trim();
-							if (uploadedContentDid && uploadedStorageKey) break;
-						} catch (pollErr) {
-							if (
-								pollErr instanceof RicHttpError &&
-								(pollErr.code === 'ASYNC_FINALIZE_FAILED' ||
-									pollErr.code === 'ASYNC_FINALIZE_INVALID_POLL_URL')
-							) {
-								throw pollErr;
-							}
-							// Transient poll timeout or network hiccup — fall through to check-duplicate & retry
-						}
-					}
-					try {
-						const dupRes = await gatewayFetch(`${gatewayUrl}/api/upload/check-duplicate`, {
-							method: 'POST',
-							headers: { 'content-type': 'application/json' },
-							body: JSON.stringify({
-								fileHash: params.masterSha256,
-								fileName,
-								fileSize: file.size
-							}),
-							signal: AbortSignal.timeout(15_000)
-						});
-						const dupJson = (await dupRes.json().catch(() => ({}))) as {
-							data?: {
-								isDuplicate?: boolean;
-								existingContentDid?: string;
-								existingStorageKey?: string;
-								existingFiles?: string[];
-							};
-							isDuplicate?: boolean;
-							existingContentDid?: string;
-							existingStorageKey?: string;
-							existingFiles?: string[];
-						};
-						const dup = dupJson.data ?? dupJson;
-						uploadedContentDid = uploadedContentDid || dup.existingContentDid?.trim() || '';
-						uploadedStorageKey =
-							uploadedStorageKey || dup.existingStorageKey?.trim() || dup.existingFiles?.[0]?.trim() || '';
-						if (uploadedContentDid && uploadedStorageKey) break;
-					} catch {
-						// Retry on next tick until deadline
-					}
-					await new Promise((r) => setTimeout(r, 3_000));
-				}
-			}
+			const uploadedContentDid = uploaded.contentDid?.trim() || '';
+			const uploadedStorageKey = uploaded.storageKey?.trim() || '';
 			if (!uploadedContentDid || !uploadedStorageKey) {
 				throw new Error('RIC Gateway upload completed without contentDid or storageKey.');
 			}

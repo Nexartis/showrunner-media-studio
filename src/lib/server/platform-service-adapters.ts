@@ -200,8 +200,8 @@ export function createCloudPlatformServices(
 						async register(input) {
 							return {
 								status: 'visible' as const,
-								contentDid: `did:ric:fixture:${input.jobId}`,
-								mediaDid: `did:ric:fixture-media:${input.jobId}`,
+								contentDid: `did:webvh:local-did.ocmeregistry.com:content:${input.jobId}`,
+								mediaDid: `did:webvh:local-did.ocmeregistry.com:media:${input.jobId}`,
 								receiptId: `dev-fixture-ric:${input.commandId}`
 							};
 						}
