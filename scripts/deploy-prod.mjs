@@ -19,12 +19,14 @@ function verifyTip() {
 		git('status', '--porcelain')
 	)
 		throw new Error('expected_clean_production_checkout');
-	const tip = git(
+	const prodRef = 'refs/heads/prod';
+	const row = git(
 		'ls-remote',
 		'https://github.com/Nexartis/showrunner-media-studio.git',
-		'refs/heads/prod'
-	).split(/\s/u)[0];
-	if (tip !== sha) throw new Error('not_current_studio_production_commit');
+		prodRef
+	);
+	const [tip, ref, ...extra] = row.split(/[ \t]+/u);
+	if (tip !== sha || ref !== prodRef || extra.length) throw new Error('not_current_studio_production_commit');
 }
 verifyTip();
 run('run', 'deploy:prod:guard');

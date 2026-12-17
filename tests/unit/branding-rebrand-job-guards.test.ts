@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 import { createHash } from 'node:crypto';
+import { spawnSync } from 'node:child_process';
 import {
 	mkdirSync,
 	mkdtempSync,
@@ -32,6 +33,8 @@ vi.mock('node:child_process', async (importOriginal) => ({
 import {
 	brandingStore,
 	closeBrandingStore,
+	getActiveRebrandProtectedPaths,
+	listRebrandJobs,
 	pruneSupersededBrandedOutputs,
 	readRebrandJob,
 	startRebrandJob
@@ -221,6 +224,102 @@ describe('startRebrandJob persists the child exit outcome', () => {
 		const persisted = readJobJson(started.id);
 		expect(persisted.status).toBe('failed');
 		expect(persisted.error).toContain('branding_job_exited');
+	});
+});
+
+describe('detached worker after Studio exits', () => {
+	// Exercise the actual batch CLI without a parent callback or media rendering.
+	function detachedRun(mode: 'failure' | 'interrupted' | 'partial' | 'completed') {
+		approve({ sourcePath });
+		const other = join(root, 'second.mp4');
+		if (mode === 'partial') {
+			writeFileSync(other, 'other');
+			approve({ sourcePath: other }, createHash('sha256').update('other').digest('hex'));
+		}
+		const { id } = startRebrandJob(runtime());
+		const job = readJobJson(id);
+		const args = spawnState.spawn.mock.calls[0][1] as string[];
+		const options = ['--import', 'tsx'];
+		if (mode === 'completed') {
+			const [{ preset }] = JSON.parse(readFileSync(job.manifestPath, 'utf8'));
+			mkdirSync(job.outDir);
+			writeFileSync(join(job.outDir, `clip__${preset}.mp4`), 'fixture');
+		} else {
+			rmSync(sourcePath);
+			if (mode === 'interrupted') {
+				// Simulate an abnormal exit before the first progress write.
+				options.push('--import', 'data:text/javascript,console.error=()=>process.exit(23)');
+			} else if (mode === 'partial') {
+				rmSync(other);
+				options.push(
+					'--import',
+					'data:text/javascript,let n=0;console.error=()=>{if(++n===2)process.exit(23)}'
+				);
+			}
+		}
+		const result = spawnSync(
+			process.execPath,
+			[...options, 'scripts/brand-showrunner-batch.mjs', ...args.slice(args.indexOf('--manifest'))],
+			{ encoding: 'utf8' }
+		);
+		expect(result.status, result.stderr).toBe(
+			mode === 'completed' ? 0 : mode === 'failure' ? 1 : 23
+		);
+		if (mode !== 'completed') writeFileSync(sourcePath, '');
+		if (mode === 'partial') {
+			writeFileSync(other, 'other');
+			expect(JSON.parse(readFileSync(job.resultsPath, 'utf8')).results).toHaveLength(1);
+		}
+		expect(readJobJson(id)).toEqual(job);
+		return job;
+	}
+
+	it.each(['failure', 'interrupted', 'partial'] as const)(
+		'allows retry after verified %s',
+		(mode) => {
+			const job = detachedRun(mode);
+			const signal = vi.spyOn(process, 'kill').mockReturnValue(true);
+			try {
+				const before = readdirSync(join(jobsRoot, job.id));
+				expect(readRebrandJob(job.id).status).toBe('failed');
+				expect(listRebrandJobs()[0].status).toBe('failed');
+				expect(getActiveRebrandProtectedPaths()).toContain(job.outDir);
+				expect(readJobJson(job.id)).toEqual(job);
+				expect(readdirSync(join(jobsRoot, job.id))).toEqual(before);
+				expect(startRebrandJob(runtime()).id).not.toBe(job.id);
+				expect(signal).not.toHaveBeenCalled();
+			} finally {
+				signal.mockRestore();
+			}
+		}
+	);
+
+	it('replays the verified completion without starting a duplicate batch', () => {
+		const job = detachedRun('completed');
+		expect(readRebrandJob(job.id).status).toBe('completed');
+		expect(startRebrandJob(runtime()).id).toBe(job.id);
+		expect(spawnState.spawn).toHaveBeenCalledTimes(1);
+		expect(getActiveRebrandProtectedPaths()).toEqual([]);
+	});
+
+	it('retains protection on changed manifests, results, launch identity or missing proof', () => {
+		const job = detachedRun('failure');
+		const dir = join(jobsRoot, job.id);
+		for (const [path, substitute] of [
+			[job.manifestPath, readFileSync(job.manifestPath, 'utf8') + ' '],
+			[job.resultsPath, JSON.stringify({ ok: 1, failed: 0 })],
+			[join(dir, 'job.json'), JSON.stringify({ ...job, startedAt: '2026-01-01T00:00:00Z' })],
+			[join(dir, 'worker-exit.json'), '{']
+		]) {
+			const bytes = readFileSync(path);
+			writeFileSync(path, substitute);
+			expect(readRebrandJob(job.id).status).toBe('running');
+			expect(getActiveRebrandProtectedPaths()).toContain(job.outDir);
+			writeFileSync(path, bytes);
+		}
+		rmSync(join(dir, 'worker-exit.json'));
+		expect(listRebrandJobs()[0].status).toBe('running');
+		expect(startRebrandJob(runtime()).id).toBe(job.id);
 	});
 });
 

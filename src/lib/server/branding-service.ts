@@ -98,6 +98,8 @@ export interface RebrandJob {
 	 * second batch (NEE-P-IDEMPOTENT).
 	 */
 	requestKey?: string;
+	/** Present only for batches launched with worker exit receipts. */
+	manifestSha256?: string;
 	itemCount: number;
 	manifestPath: string;
 	outDir: string;
@@ -860,7 +862,8 @@ function findReplayableRebrandJob(requestKey: string): RebrandJob | null {
 			if (job.requestKey !== requestKey || job.status === 'failed') continue;
 			const live = readRebrandJob(job.id);
 			if (live.status === 'failed') continue;
-			if (live.status === 'completed' && !existsSync(live.outDir)) continue;
+			// The projected record only exposes a basename.
+			if (live.status === 'completed' && !existsSync(job.outDir)) continue;
 			candidates.push(live);
 		} catch {
 			// A malformed job record cannot prove identity; a new job is created.
@@ -869,14 +872,99 @@ function findReplayableRebrandJob(requestKey: string): RebrandJob | null {
 	return candidates.sort((a, b) => b.startedAt.localeCompare(a.startedAt))[0] ?? null;
 }
 
-function writeJsonAtomic(path: string, value: unknown): void {
+function writeJsonAtomic(path: string, value: unknown): string {
 	const temp = `${path}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
-	writeFileSync(temp, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
+	const payload = `${JSON.stringify(value, null, 2)}\n`;
+	writeFileSync(temp, payload, { mode: 0o600 });
 	renameSync(temp, path);
+	return payload;
 }
 
 function writeJobRecord(jobPath: string, job: RebrandJob): void {
 	writeJsonAtomic(jobPath, job);
+}
+
+function workerRun(job: RebrandJob): string {
+	// The PID is not identity. Studio may record it after the worker has exited.
+	return createHash('sha256')
+		.update(
+			JSON.stringify([
+				job.id,
+				job.startedAt,
+				job.requestKey,
+				job.itemCount,
+				job.outDir,
+				job.manifestPath,
+				job.manifestSha256,
+				job.resultsPath
+			])
+		)
+		.digest('hex');
+}
+
+// Inspect only local, regular files. Keep the parent's receipt intact and
+// never use elapsed time, counters alone or a persisted PID to infer exit.
+function workerOutcome(job: RebrandJob, dir: string): Partial<RebrandJob> | null {
+	if (job.status !== 'running' || !job.manifestSha256) return null;
+	try {
+		const receipt = join(dir, 'worker-exit.json');
+		if (
+			job.id !== basename(dir) ||
+			job.manifestPath !== join(dir, 'manifest.json') ||
+			job.resultsPath !== join(dir, 'results.json') ||
+			!lstatSync(dir).isDirectory() ||
+			!lstatSync(join(dir, 'job.json')).isFile() ||
+			!lstatSync(receipt).isFile()
+		)
+			return null;
+		const proof = JSON.parse(readFileSync(receipt, 'utf8'));
+		const { exitCode, completedAt, finished } = proof;
+		if (
+			proof.run !== workerRun(job) ||
+			proof.manifestSha256 !== job.manifestSha256 ||
+			!Number.isInteger(exitCode) ||
+			exitCode < 0 ||
+			exitCode > 255 ||
+			typeof finished !== 'boolean' ||
+			typeof completedAt !== 'string' ||
+			!(Date.parse(completedAt) >= Date.parse(job.startedAt)) ||
+			!lstatSync(job.manifestPath).isFile() ||
+			createHash('sha256').update(readFileSync(job.manifestPath)).digest('hex') !==
+				job.manifestSha256
+		)
+			return null;
+
+		const resultsFile = lstatSync(job.resultsPath, { throwIfNoEntry: false });
+		if (resultsFile && !resultsFile.isFile()) return null;
+		const bytes = resultsFile ? readFileSync(job.resultsPath) : null;
+		const digest = bytes && createHash('sha256').update(bytes).digest('hex');
+		if (digest !== proof.resultsSha256) return null;
+		if (!finished) {
+			return exitCode === 0
+				? null
+				: { status: 'failed', completedAt, error: `branding_job_exited: ${exitCode}` };
+		}
+		if (!bytes) return null;
+		const { ok, failed, results } = JSON.parse(bytes.toString('utf8'));
+		if (
+			!Number.isSafeInteger(ok) ||
+			ok < 0 ||
+			!Number.isSafeInteger(failed) ||
+			failed < 0 ||
+			ok + failed !== job.itemCount ||
+			!Array.isArray(results) ||
+			results.length !== job.itemCount ||
+			exitCode !== (failed ? 1 : 0)
+		)
+			return null;
+		return {
+			status: failed ? (ok ? 'completed_with_errors' : 'failed') : 'completed',
+			completedAt,
+			...(failed ? { error: `branding_job_partial: ${ok} succeeded, ${failed} failed` } : {})
+		};
+	} catch {
+		return null;
+	}
 }
 
 function persistJobOutcome(
@@ -953,6 +1041,9 @@ function unresolvedRebrandJobs(): RebrandJob[] {
 		if (job?.id !== entry.name) throw new Error('branding_job_protection_unverified');
 		// Older reads could write this failure without observing an exit.
 		const interrupted = job.status === 'failed' && job.error === 'branding_job_interrupted';
+		// Retain failures and partial outputs. Only a verified full completion
+		// can release the extra protection on an orphaned batch.
+		if (workerOutcome(job, join(root, entry.name))?.status === 'completed') continue;
 		if (job.status === 'running' || interrupted) jobs.push(job);
 		else if (!['completed', 'completed_with_errors', 'failed'].includes(job.status)) {
 			throw new Error('branding_job_protection_unverified');
@@ -1109,7 +1200,8 @@ export function startRebrandJob(
 
 	const id = safeJobId();
 	const dir = join(jobsRoot(), id);
-	mkdirSync(dir, { recursive: true });
+	mkdirSync(jobsRoot(), { recursive: true });
+	mkdirSync(dir); // Never inherit evidence from an existing job directory.
 	const manifestPath = join(dir, 'manifest.json');
 	const resultsPath = join(dir, 'results.json');
 	const logPath = join(dir, 'brand.log');
@@ -1143,11 +1235,12 @@ export function startRebrandJob(
 			};
 		})
 		.sort((a, b) => a.source.localeCompare(b.source));
-	writeJsonAtomic(manifestPath, entries);
+	const manifest = writeJsonAtomic(manifestPath, entries);
 	const job: RebrandJob = {
 		id,
 		status: 'running',
 		requestKey,
+		manifestSha256: createHash('sha256').update(manifest).digest('hex'),
 		itemCount: entries.length,
 		manifestPath,
 		outDir,
@@ -1185,6 +1278,7 @@ export function startRebrandJob(
 				'--results',
 				resultsPath
 			];
+	childArgs.push('--studio-run', workerRun(job));
 	const explicitWatermark = process.env.SHOWRUNNER_WATERMARK_LOGO_PATH?.trim();
 	const dataDirWatermark = join(dirname(resolve(resolveDesktopIntakeRoot())), 'brand-watermark.png');
 	const resolvedWatermarkPath =
@@ -1286,7 +1380,8 @@ export function readRebrandJob(id: string): RebrandJob {
 			job.completed = completed;
 			job.failed = failed;
 			job.progress = job.itemCount ? Math.min(1, completed / job.itemCount) : 0;
-			if (failed > 0) {
+			// Only legacy jobs used per-item progress to project terminal status.
+			if (!job.manifestSha256 && failed > 0) {
 				if (recordedStatus === 'running' && completed + failed < job.itemCount) {
 					job.status = 'running';
 					delete job.completedAt;
@@ -1294,7 +1389,7 @@ export function readRebrandJob(id: string): RebrandJob {
 					job.status = completed > 0 ? 'completed_with_errors' : 'failed';
 					job.completedAt = statSync(resultsPath).mtime.toISOString();
 				}
-			} else if (completed >= job.itemCount) {
+			} else if (!job.manifestSha256 && completed >= job.itemCount) {
 				job.status = 'completed';
 				job.completedAt = statSync(resultsPath).mtime.toISOString();
 			} else if (recordedStatus === 'running') {
@@ -1313,9 +1408,8 @@ export function readRebrandJob(id: string): RebrandJob {
 	} catch {
 		job.logTail = '';
 	}
-	// Persisted PIDs can be reused. Reading, listing and previewing cleanup must
-	// never probe/signal a PID or rewrite a receipt. Only the spawned child's
-	// own exit/error callbacks persist its outcome. Keep unresolved work protected.
+	const outcome = workerOutcome(job, dir);
+	if (outcome) Object.assign(job, outcome);
 	return projectRebrandJob(job);
 }
 

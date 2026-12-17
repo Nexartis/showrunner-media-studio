@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Nexartis, LLC. All rights reserved.
 
 import { wheelBinding } from '../fixtures/wheel-session-binding';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -386,6 +386,42 @@ describe('showrunner-wheel-publish cross-tenant session isolation (R1-P0-5)', ()
 		expect(latest?.error).toContain(SHOWRUNNER_SESSION_MISMATCH_CODE);
 		// Must NOT have called RIC Gateway upload or the swapped tenant
 		expect(calls).toEqual(['https://musicvideoshow.ai/api/showrunner/playlists']);
+	});
+
+	it.each([
+		{ playlistCreateUnconfirmed: true },
+		{ playlistId: 'pending-row' },
+		{ playlistDid: 'did:webvh:test:playlist:partial' },
+		{ unconfirmedPlaylistDid: 'did:webvh:test:playlist:unconfirmed' },
+		{ percent: 8, error: 'Playlist create requires Registry playlistDid' }
+	])('preserves unresolved create evidence across session switches %j', async (evidence) => {
+		const prior = makeRecord(workDir, {
+			phase: 'failed', percent: 0, playlistId: null, playlistDid: null,
+			channelAttachStatus: 'none', hlsStatus: null, ...evidence
+		});
+		seedStateFile(workDir, { [prior.compId]: prior });
+		writeFileSync(prior.masterPath, '');
+		const path = join(workDir, 'broadcast-publish-state.json');
+		const original = readFileSync(path, 'utf8');
+		const mgr = getShowrunnerWheelPublishManager();
+		const writes = vi.fn(() => Response.json({ success: false }, { status: 400 }));
+		for (const [slug, baseUrl] of [
+			['other', 'https://musicvideoshow.ai'],
+			['mythos', 'https://mythosengine.link'],
+			['aimv', 'https://musicvideoshow.ai']
+		] as const) {
+			writeSession(sessionFile, { slug, baseUrl });
+			await expect(mgr.startPublish({
+				outDir: workDir, compId: prior.compId, title: prior.title, masterPath: prior.masterPath,
+				planDigest: prior.planDigest, masterSha256: prior.masterSha256, entries: [],
+				fetchFn: async (resource) => String(resource).endsWith('/api/session-binding')
+					? wheelBinding(slug, `operator@${slug}.test`)
+					: writes()
+			})).rejects.toMatchObject({ status: 409, code: 'showrunner_playlist_registration_required' });
+			await mgr.recordExternalFailure(workDir, prior.compId, 'automatic retry refused');
+			expect(readFileSync(path, 'utf8')).toBe(original);
+			expect(writes).not.toHaveBeenCalled();
+		}
 	});
 
 	it('does not reuse prior tenant playlistId or channelId in startPublish() when connected to a different tenant', async () => {
