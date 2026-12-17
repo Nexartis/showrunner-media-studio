@@ -22,6 +22,7 @@ import { sha256FileSync } from './branding-inventory';
 import {
 	analyzeBrandingReviews,
 	listBrandingReviews,
+	getActiveRebrandProtectedPaths,
 	listRebrandJobs,
 	onRebrandJobCompleted,
 	resolveEffectiveBrandingPreset,
@@ -558,12 +559,14 @@ export class ShowrunnerAutopilot {
 		videosUploadedToLibrary: 0
 	};
 	private recentEvents: AutopilotEvent[] = [];
+	private errorCount = 0;
 
 	markKnowledgeGraphDirty(): void {
 		this.kgSyncDirty = true;
 	}
 
 	private record(kind: AutopilotEvent['kind'], message: string): void {
+		if (kind === 'error') this.errorCount += 1;
 		this.recentEvents.unshift({ at: new Date().toISOString(), kind, message });
 		if (this.recentEvents.length > 24) this.recentEvents.length = 24;
 	}
@@ -573,7 +576,7 @@ export class ShowrunnerAutopilot {
 			clearInterval(this.timer);
 			this.timer = null;
 		}
-		if (!this.config.enabled) {
+		if (!this.config.enabled || process.env.MEDIA_STUDIO_DISABLE_AUTOPILOT === '1') {
 			this.nextPollAt = null;
 			if (!this.running) this.state = 'paused';
 			return;
@@ -673,11 +676,8 @@ export class ShowrunnerAutopilot {
 					this.stats.videosUploadedToLibrary += job.counts.uploaded;
 					this.markKnowledgeGraphDirty();
 				}
-				try {
-					this.runDiskSweep(false);
-				} catch {
-					// Non-fatal
-				}
+				// Upload events can arrive after cancellation or a failed catalog poll.
+				// Leave automatic cleanup to the next successful scheduled pass.
 				if (this.pendingBrandedUploadRescan) {
 					this.pendingBrandedUploadRescan = false;
 					if (this.config.enabled && this.config.autoUploadBranded) {
@@ -686,13 +686,8 @@ export class ShowrunnerAutopilot {
 				}
 			});
 		}
-		if (this.config.enabled) {
-			// Run an initial non-blocking check shortly after desktop boot
-			const bootDelay = setTimeout(() => {
-				void this.pollNow('boot');
-			}, 8_000);
-			bootDelay.unref?.();
-		}
+		// Opening the desktop should not start a second, untracked poll. An enabled
+		// profile waits for its configured interval, which stop() can cancel.
 	}
 
 	stop(): void {
@@ -732,20 +727,9 @@ export class ShowrunnerAutopilot {
 		for (const p of getShowrunnerBrandedUploadManager().getActiveUploadPaths()) {
 			paths.add(p);
 		}
-		for (const job of listRebrandJobs()) {
-			if (job.status !== 'running' || !job.manifestPath || !existsSync(job.manifestPath)) continue;
-			try {
-				const manifest = JSON.parse(readFileSync(job.manifestPath, 'utf8')) as {
-					items?: Array<{ sourcePath?: string; outputPath?: string }>;
-				};
-				for (const item of manifest.items ?? []) {
-					if (item.sourcePath) paths.add(item.sourcePath);
-					if (item.outputPath) paths.add(item.outputPath);
-				}
-			} catch {
-				// Best-effort manifest inspection
-			}
-		}
+		// Use full local manifests. Projected job rows deliberately hide absolute paths.
+		// Abort the sweep if an active manifest cannot be verified.
+		for (const path of getActiveRebrandProtectedPaths()) paths.add(path);
 		return [...paths];
 	}
 
@@ -761,7 +745,7 @@ export class ShowrunnerAutopilot {
 			protectedPaths: this.collectActiveProtectedPaths(),
 			dryRun
 		});
-		if (!dryRun && result.freedBytes > 0) {
+		if (!result.dryRun && result.freedBytes > 0) {
 			const freedGb = (result.freedBytes / 1_073_741_824).toFixed(2);
 			this.record(
 				'config',
@@ -815,9 +799,11 @@ export class ShowrunnerAutopilot {
 						`Auto-synced ${added ?? synced} approved branded video(s) into Show Compiler Library.`
 					);
 				}
+			} else {
+				this.record('error', 'Show Compiler sync failed. Cleanup deferred.');
 			}
 		} catch {
-			// Best-effort sync; retries on next approval or poll
+			this.record('error', 'Show Compiler sync unavailable. Cleanup deferred.');
 		}
 	}
 
@@ -906,6 +892,7 @@ export class ShowrunnerAutopilot {
 	}
 
 	async processIntakeOnly(options?: { safeCodriveOnly?: boolean }): Promise<AutopilotSnapshot> {
+		if (process.env.MEDIA_STUDIO_DISABLE_AUTOPILOT === '1') return this.getSnapshot();
 		if (this.running) {
 			this.pendingIntakePass = true;
 			if (options?.safeCodriveOnly) {
@@ -1055,6 +1042,10 @@ export class ShowrunnerAutopilot {
 		trigger: 'manual' | 'scheduled' | 'boot' = 'manual',
 		options?: { safeCodriveOnly?: boolean }
 	): Promise<AutopilotSnapshot> {
+		if (
+			process.env.MEDIA_STUDIO_DISABLE_AUTOPILOT === '1' ||
+			(trigger !== 'manual' && !this.config.enabled)
+		) return this.getSnapshot();
 		if (this.running) {
 			// Never silently drop a scheduled/manual poll while heavy maintenance is running
 			this.pendingPollTrigger = trigger === 'manual' ? 'manual' : (this.pendingPollTrigger ?? trigger);
@@ -1065,6 +1056,7 @@ export class ShowrunnerAutopilot {
 		this.state = 'polling';
 		this.currentStage = 'polling';
 		this.lastError = null;
+		const errorsBeforePoll = this.errorCount;
 
 		try {
 			const session = readStoredDesktopSession();
@@ -1258,13 +1250,21 @@ export class ShowrunnerAutopilot {
 				await this.uploadApprovedBrandedLibrary();
 			}
 
-			// 4. Steady-state disk hygiene sweep (protects active uploads & rebrand jobs automatically)
-			if (!safeCodriveOnly) {
+			// Automatic cleanup has one trigger. Any error during this poll, even a
+			// partial source outage, leaves the files for a future healthy pass.
+			if (
+				trigger === 'scheduled' &&
+				this.config.enabled &&
+				!safeCodriveOnly &&
+				!remotePollError &&
+				!this.lastError &&
+				this.errorCount === errorsBeforePoll
+			) {
 				this.currentStage = 'sweeping';
 				try {
 					this.runDiskSweep(false);
 				} catch {
-					// Non-fatal
+					this.record('error', 'Disk cleanup deferred. Could not verify protected files.');
 				}
 			}
 

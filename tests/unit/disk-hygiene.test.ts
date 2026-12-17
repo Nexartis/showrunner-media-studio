@@ -4,7 +4,7 @@
 import { existsSync, linkSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
 	prunePublishedWheelArtifacts,
 	readEvictedIntakeLedger,
@@ -27,6 +27,7 @@ describe('disk-hygiene automated post-publish and cache-cap management', () => {
 	});
 
 	afterEach(() => {
+		vi.unstubAllEnvs();
 		rmSync(root, { recursive: true, force: true });
 	});
 
@@ -63,6 +64,8 @@ describe('disk-hygiene automated post-publish and cache-cap management', () => {
 		mkdirSync(compDir, { recursive: true });
 		const masterPath = join(compDir, 'dj-sets-comp-01-mastered-broadcast.mp4');
 		writeFileSync(masterPath, Buffer.alloc(8, 1));
+		writeFileSync(join(outDir, 'catalog-v2.json'), JSON.stringify({ items: [] }));
+		writeFileSync(join(outDir, 'state-v2.json'), JSON.stringify({ comps: [] }));
 		const statePath = join(outDir, 'broadcast-publish-state.json');
 		const state = {
 			phase: 'published_to_broadcaster',
@@ -79,6 +82,13 @@ describe('disk-hygiene automated post-publish and cache-cap management', () => {
 		expect(sweep(state)).toEqual([]);
 		expect(sweep({ ...state, broadcastDid, hlsStatus: 'pending' })).toEqual([]);
 		expect(sweep({ ...state, broadcastDid })).toEqual(['comp-01']);
+		const opts = { intakeRoot, outDir, autoDeletePublishedWheels: true, localBrandedCacheLimitGb: 0 };
+		expect(runDiskHygieneSweep({ ...opts, protectedPaths: [compDir] }).publishedWheelsPruned).toEqual([]);
+		writeFileSync(join(outDir, 'state-v2.json'), '{}');
+		expect(runDiskHygieneSweep(opts).publishedWheelsPruned).toEqual([]);
+		rmSync(join(outDir, 'state-v2.json'));
+		expect(runDiskHygieneSweep(opts).publishedWheelsPruned).toEqual([]);
+		expect(existsSync(masterPath)).toBe(true);
 		expect(existsSync(masterPath)).toBe(true);
 	});
 
@@ -142,6 +152,35 @@ describe('disk-hygiene automated post-publish and cache-cap management', () => {
 		// Evicted ledger remembers the DID so Auto-Pilot never re-downloads it
 		const ledger = readEvictedIntakeLedger(intakeRoot);
 		expect(ledger.contentDids.has('did:webvh:prod.ocmeregistry.com:content:upload-QmOLD111')).toBe(true);
+	});
+
+	it('protects descendants without capturing a similarly named sibling and honors disabled mode', () => {
+		const cache = join(outDir, 'showrunner-cache');
+		const active = join(cache, 'batch-1');
+		const sibling = join(cache, 'batch-10');
+		mkdirSync(join(active, 'partial'), { recursive: true });
+		mkdirSync(sibling, { recursive: true });
+		const writing = join(active, 'partial', 'render.mp4');
+		const stale = join(sibling, 'clip.mp4');
+		for (const file of [writing, stale]) writeFileSync(file, Buffer.alloc(16_384));
+		writeFileSync(join(outDir, 'catalog-v2.json'), JSON.stringify({ items: [] }));
+		writeFileSync(join(outDir, 'state-v2.json'), JSON.stringify({ comps: [] }));
+		const opts = {
+			intakeRoot,
+			outDir,
+			autoDeletePublishedWheels: false,
+			localBrandedCacheLimitGb: 0.000001,
+			minShowrunnerCacheAgeMs: 0,
+			protectedPaths: [active]
+		};
+		vi.stubEnv('MEDIA_STUDIO_DISABLE_AUTOPILOT', '1');
+		expect(runDiskHygieneSweep(opts)).toMatchObject({ dryRun: true, showrunnerCacheEvicted: 1 });
+		expect(existsSync(stale)).toBe(true);
+		expect(existsSync(writing)).toBe(true);
+		vi.stubEnv('MEDIA_STUDIO_DISABLE_AUTOPILOT', '0');
+		expect(runDiskHygieneSweep(opts)).toMatchObject({ dryRun: false, showrunnerCacheEvicted: 1 });
+		expect(existsSync(stale)).toBe(false);
+		expect(existsSync(writing)).toBe(true);
 	});
 
 	it('protects freshly hydrated showrunner-cache clips from mid-hydration LRU eviction while evicting stale unreferenced ones', () => {

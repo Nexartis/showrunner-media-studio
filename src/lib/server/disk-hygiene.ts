@@ -423,7 +423,7 @@ function collectProtectedCompilationPaths(
 	const protectedPaths = new Set<string>();
 	const statePath = join(outDir, 'state-v2.json');
 	const catalogPath = join(outDir, 'catalog-v2.json');
-	if (!existsSync(statePath) || !existsSync(catalogPath)) return protectedPaths;
+	if (!existsSync(statePath) || !existsSync(catalogPath)) return null;
 	try {
 		const state = JSON.parse(readFileSync(statePath, 'utf8')) as {
 			comps?: Array<{
@@ -436,6 +436,7 @@ function collectProtectedCompilationPaths(
 		const catalog = JSON.parse(readFileSync(catalogPath, 'utf8')) as {
 			items?: Array<{ id?: string; path?: string; browserPreview?: { path?: string } | null }>;
 		};
+		if (!Array.isArray(state.comps) || !Array.isArray(catalog.items)) return null;
 		const byId = new Map<string, { path?: string; browserPreview?: { path?: string } | null }>();
 		for (const item of catalog.items ?? []) {
 			if (item?.id) byId.set(item.id, item);
@@ -531,7 +532,11 @@ function readCloudLibraryIndexDids(outDir: string): Set<string> {
  *      unverified local files. Fails closed if compilation state cannot be parsed.
  */
 export function runDiskHygieneSweep(opts: DiskHygieneSweepOptions): DiskHygieneSweepResult {
-	const dryRun = opts.dryRun === true;
+	const dryRun = opts.dryRun === true || process.env.MEDIA_STUDIO_DISABLE_AUTOPILOT === '1';
+	const external = new Set<string>();
+	for (const path of opts.protectedPaths ?? []) {
+		if (path) external.add(resolve(path));
+	}
 	const activeSet = new Set<string>(opts.activeCompIds ?? []);
 	const publishedCompIds = readPublishedCompIds(opts.outDir);
 	const protectedPaths = collectProtectedCompilationPaths(opts.outDir, publishedCompIds, activeSet);
@@ -540,7 +545,9 @@ export function runDiskHygieneSweep(opts: DiskHygieneSweepOptions): DiskHygieneS
 	let freedBytes = 0;
 
 	// Pass 1: Prune local wheel MP4s once verified published & live on channel
-	if (opts.autoDeletePublishedWheels) {
+	// A job may be reading a versioned master or writing files in a protected
+	// directory. Defer the entire wheel pass until active producers finish.
+	if (opts.autoDeletePublishedWheels && protectedPaths !== null && external.size === 0) {
 		for (const compId of publishedCompIds) {
 			if (activeSet.has(compId)) continue;
 			const pruned = prunePublishedWheelArtifacts(opts.outDir, compId, { dryRun });
@@ -576,10 +583,6 @@ export function runDiskHygieneSweep(opts: DiskHygieneSweepOptions): DiskHygieneS
 
 	// Fail closed: if state-v2/catalog-v2 could not be parsed, skip Pass 2 LRU eviction completely
 	if (protectedPaths !== null && limitBytes > 0 && currentBytes > limitBytes) {
-		for (const extraPath of opts.protectedPaths ?? []) {
-			if (extraPath) protectedPaths.add(resolve(extraPath));
-		}
-
 		const cloudVerified = readCloudVerifiedBranded(opts.intakeRoot);
 		const cloudIndexDids = readCloudLibraryIndexDids(opts.outDir);
 		const cloudSourcePaths = new Set(cloudVerified.map((e) => resolve(e.sourcePath)));
@@ -606,6 +609,12 @@ export function runDiskHygieneSweep(opts: DiskHygieneSweepOptions): DiskHygieneS
 
 		const evictFile = (filePath: string, size: number): boolean => {
 			if (protectedPaths.has(filePath)) return false;
+			// Protect whole output trees, including files created after the job snapshot.
+			// Walk path components so a sibling with a shared prefix stays independent.
+			for (let path = resolve(filePath); ; path = dirname(path)) {
+				if (external.has(path)) return false;
+				if (path === dirname(path)) break;
+			}
 			if (!dryRun) {
 				try {
 					rmSync(filePath, { force: true });

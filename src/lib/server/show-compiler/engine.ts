@@ -51,7 +51,7 @@ import {
 } from '../../show-compiler/analytics.ts';
 import { writeJsonAtomic } from '../atomic-file.ts';
 import { resolveDisplayDimensions, scanIncomingVideos, type VideoStreamProbeLike } from '../branding-inventory.ts';
-import { brandingStore, resolveIncomingRoot } from '../branding-service.ts';
+import { brandingStore, getActiveRebrandProtectedPaths, resolveIncomingRoot } from '../branding-service.ts';
 import { resolveArtifactRoot, resolveMediaRoots } from '../media-boundary.ts';
 import { listExternalDriveEntries, probeExternalDriveVideo } from './external-drive.ts';
 import { getShowrunnerBrandedUploadManager } from '../showrunner-branded-upload.ts';
@@ -5151,7 +5151,7 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 							}
 						})();
 					});
-					if (!review) {
+					if (!review && process.env.MEDIA_STUDIO_DISABLE_AUTOPILOT !== '1') {
 						// Run hygiene asynchronously right after returning 202 so Approve, Render & Publish
 						// responds instantaneously while protecting active renders from eviction.
 						setImmediate(() => {
@@ -5163,7 +5163,11 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 									outDir: OUT,
 									autoDeletePublishedWheels: policy.autoDeletePublishedWheels,
 									localBrandedCacheLimitGb: policy.localBrandedCacheLimitGb,
-									activeCompIds: selectedWork
+									activeCompIds: selectedWork,
+									protectedPaths: [
+										...getShowrunnerBrandedUploadManager().getActiveUploadPaths(),
+										...getActiveRebrandProtectedPaths()
+									]
 								});
 							} catch (sweepErr) {
 								console.error('[show-compiler] pre-render disk hygiene sweep failed:', sweepErr);
