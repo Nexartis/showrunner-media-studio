@@ -2,6 +2,7 @@
 import {
 	closeSync,
 	existsSync,
+	lstatSync,
 	mkdirSync,
 	openSync,
 	readFileSync,
@@ -1006,10 +1007,74 @@ export function pruneSupersededBrandedOutputs(
 	return { removedFiles, removedDirs, reclaimedBytes };
 }
 
+function protectedPath(value: unknown): string {
+	if (typeof value !== 'string' || !isAbsolute(value) || value.includes('\0')) {
+		throw new Error('branding_job_protection_unverified');
+	}
+	return resolve(value);
+}
+
+// Cleanup needs local paths and a complete inventory. The public list projects
+// basenames and skips unreadable records, either of which would lose protection.
+function unresolvedRebrandJobs(): RebrandJob[] {
+	const root = jobsRoot();
+	if (!lstatSync(root, { throwIfNoEntry: false })) return [];
+	const jobs: RebrandJob[] = [];
+	for (const entry of readdirSync(root, { withFileTypes: true })) {
+		if (!entry.name.startsWith('brand-')) continue;
+		const path = join(root, entry.name, 'job.json');
+		if (!entry.isDirectory() || !lstatSync(path).isFile()) {
+			throw new Error('branding_job_protection_unverified');
+		}
+		const job = JSON.parse(readFileSync(path, 'utf8')) as RebrandJob;
+		if (job?.id !== entry.name) throw new Error('branding_job_protection_unverified');
+		// Older reads could write this failure without observing an exit.
+		const interrupted = job.status === 'failed' && job.error === 'branding_job_interrupted';
+		if (job.status === 'running' || interrupted) jobs.push(job);
+		else if (!['completed', 'completed_with_errors', 'failed'].includes(job.status)) {
+			throw new Error('branding_job_protection_unverified');
+		}
+	}
+	return jobs;
+}
+
 function runningRebrandOutDirs(): string[] {
-	return listRebrandJobs()
-		.filter((job) => job.status === 'running' && job.outDir)
-		.map((job) => job.outDir);
+	return unresolvedRebrandJobs().map((job) => protectedPath(job.outDir));
+}
+
+/** A partial set is unsafe. Callers must skip the sweep if collection fails. */
+export function getActiveRebrandProtectedPaths(): string[] {
+	const paths = new Set<string>();
+	try {
+		for (const job of unresolvedRebrandJobs()) {
+			const manifest = join(jobsRoot(), job.id, 'manifest.json');
+			if (job.manifestPath !== manifest || !lstatSync(manifest).isFile()) {
+				throw new Error('branding_job_manifest_invalid');
+			}
+			const parsed = JSON.parse(readFileSync(manifest, 'utf8'));
+			const items = Array.isArray(parsed) ? parsed : parsed?.items;
+			if (!Array.isArray(items) || !items.length || items.length !== job.itemCount) {
+				throw new Error('branding_job_items_invalid');
+			}
+			for (const item of items) {
+				const source = Array.isArray(parsed) ? item?.source : item?.sourcePath;
+				paths.add(protectedPath(source));
+				if (item.outputPath !== undefined) paths.add(protectedPath(item.outputPath));
+			}
+			// The current worker chooses output names at render time. Protect the
+			// directory even before creation and the files already visible to eviction.
+			const outDir = protectedPath(job.outDir);
+			paths.add(outDir);
+			const output = lstatSync(outDir, { throwIfNoEntry: false });
+			if (output) {
+				if (!output.isDirectory()) throw new Error('branding_job_output_invalid');
+				for (const name of readdirSync(outDir)) paths.add(join(outDir, name));
+			}
+		}
+	} catch {
+		throw new Error('branding_job_protection_unverified');
+	}
+	return [...paths];
 }
 
 export function startRebrandJob(
@@ -1349,55 +1414,9 @@ export function readRebrandJob(id: string): RebrandJob {
 	} catch {
 		job.logTail = '';
 	}
-	if (job.status === 'running') {
-		let staleOrDead = false;
-		let latestActivityMs = Date.parse(job.startedAt) || 0;
-		for (const candidatePath of [job.logPath, resultsPath, jobPath]) {
-			try {
-				const mtime = statSync(candidatePath).mtimeMs;
-				if (mtime > latestActivityMs) latestActivityMs = mtime;
-			} catch {
-				// File may not exist yet
-			}
-		}
-		if (typeof job.pid === 'number' && job.pid > 0) {
-			try {
-				process.kill(job.pid, 0);
-				// Even if the PID is alive, a wedged FFmpeg worker with zero log/result
-				// progress for 20 minutes must be terminated so future batches aren't blocked.
-				const HUNG_PID_STALE_MS = 20 * 60 * 1000;
-				if (latestActivityMs > 0 && Date.now() - latestActivityMs > HUNG_PID_STALE_MS) {
-					try {
-						process.kill(job.pid, 'SIGTERM');
-					} catch {
-						// Ignore if already exited
-					}
-					staleOrDead = true;
-				}
-			} catch (err) {
-				const code = (err as NodeJS.ErrnoException)?.code;
-				if (code === 'ESRCH') staleOrDead = true;
-			}
-		} else {
-			// Legacy job.json recorded before PID tracking: if neither job.json nor brand.log
-			// has been touched in over 5 minutes, the detached worker is no longer running.
-			const STALE_MS = 5 * 60 * 1000;
-			if (latestActivityMs > 0 && Date.now() - latestActivityMs > STALE_MS) {
-				staleOrDead = true;
-			}
-		}
-		if (staleOrDead) {
-			const completedAt = new Date().toISOString();
-			job.status = 'failed';
-			job.completedAt = completedAt;
-			job.error = 'branding_job_interrupted';
-			persistJobOutcome(
-				jobPath,
-				{ status: 'failed', completedAt, error: 'branding_job_interrupted' },
-				true
-			);
-		}
-	}
+	// Persisted PIDs can be reused. Reading, listing and previewing cleanup must
+	// never probe/signal a PID or rewrite a receipt. Only the spawned child's
+	// own exit/error callbacks persist its outcome. Keep unresolved work protected.
 	return projectRebrandJob(job);
 }
 
