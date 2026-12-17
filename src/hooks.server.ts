@@ -6,6 +6,7 @@ import { createAuthHandle } from '$lib/auth/hooks';
 import { isLocalRuntime, mergeDefinedRuntimeEnv } from '$lib/config/runtime';
 import { getLocalControlPlaneStore } from '$lib/server/local-sqlite/host';
 import { logger } from '$lib/server/logger';
+import { deploymentCsp } from '$lib/server/studio-csp';
 import {
 	STUDIO_ENV_COOKIE,
 	isStudioEnvError,
@@ -376,6 +377,10 @@ export const handle: Handle = async ({ event, resolve }) => {
 			baseUrl: resolveBaseUrl(event, env)
 		});
 		response = await authHandle({ event, resolve });
+	}
+	const csp = response.headers.get('content-security-policy');
+	if (csp && deploymentEnv === 'prod') {
+		response.headers.set('content-security-policy', deploymentCsp(csp, deploymentEnv));
 	}
 	response.headers.set('x-request-id', event.locals.requestId);
 	logger.info('request.complete', {

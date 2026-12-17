@@ -33,10 +33,8 @@ import {
 	markDesktopSessionNeedsReconnect,
 	readStoredDesktopSession,
 	refreshDesktopShowrunnerTokens,
-	resolveDesktopIntakeRoot,
 	type StoredDesktopShowrunnerSession
 } from './local-showrunner-session';
-import { archiveAndPrunePublishedWheelAsync, readDiskHygienePolicy } from './disk-hygiene';
 import { logger } from './logger';
 import { ClassifiedError, classifyHttpStatus, parseRetryAfterMs, withRetry } from './resilience';
 import { PLANE_HOSTS } from './studio-env';
@@ -83,6 +81,10 @@ export interface CompilationBroadcastRecord {
 	error: string | null;
 	playlistId: string | null;
 	playlistDid: string | null;
+	/** Set on disk before a non-idempotent POST, cleared by a definitive response. */
+	playlistCreateUnconfirmed?: boolean;
+	/** Evidence only. Never use a DID from a failed create to authorize a resume. */
+	unconfirmedPlaylistDid?: string;
 	wheelContentDid: string | null;
 	wheelMediaDid: string | null;
 	wheelStorageKey: string | null;
@@ -107,6 +109,29 @@ interface BroadcastStateFile {
 }
 
 const STATE_FILENAME = 'broadcast-publish-state.json';
+const REGISTRY_CREATE_ERROR = 'Playlist create requires Registry playlistDid';
+
+function needsCreateReconciliation(record: CompilationBroadcastRecord): boolean {
+	if (record.playlistCreateUnconfirmed !== undefined) return record.playlistCreateUnconfirmed;
+	// Earlier versions could save both identifiers on errors, or lose the row ID entirely.
+	if (record.phase === 'registering_playlist') return record.percent >= 8;
+	if (record.phase !== 'failed') return false;
+	if (record.error === REGISTRY_CREATE_ERROR) return true;
+	if (record.percent !== 8) return false;
+	if (record.playlistId || record.playlistDid) return true;
+	// The old error formatter included a code only for typed refusals.
+	return !['REGISTRY_UNAVAILABLE', 'PLAYLIST_REGISTRATION_FAILED', 'PLAYLIST_REGISTRATION_CONFLICT']
+		.some((code) => record.error?.startsWith(`${REGISTRY_CREATE_ERROR} (${code})`));
+}
+
+function isPreInsertRegistryFailure(status: number, code?: string): boolean {
+	// These are emitted by Showrunner before createPlaylist. A generic 503 or
+	// D1_TRANSIENT_UNAVAILABLE can also come from the post-insert error handler.
+	return (status === 503 && code === 'REGISTRY_UNAVAILABLE') ||
+		(status === 502 && code === 'PLAYLIST_REGISTRATION_FAILED') ||
+		(status === 409 && code === 'PLAYLIST_REGISTRATION_CONFLICT');
+}
+
 export const SHOWRUNNER_SESSION_MISMATCH_CODE = 'showrunner_session_mismatch';
 
 function normalizeShowrunnerBaseUrl(url: string | null | undefined): string | null {
@@ -134,16 +159,24 @@ function stateFilePath(outDir: string): string {
 	return join(outDir, STATE_FILENAME);
 }
 
-export function readBroadcastStateFile(outDir: string): Record<string, CompilationBroadcastRecord> {
+export function readBroadcastStateFile(
+	outDir: string,
+	requireValid = false
+): Record<string, CompilationBroadcastRecord> {
 	const file = stateFilePath(outDir);
 	if (!existsSync(file)) return {};
 	try {
 		const parsed = JSON.parse(readFileSync(file, 'utf8')) as Partial<BroadcastStateFile>;
-		if (parsed && typeof parsed.records === 'object' && parsed.records) {
+		if (parsed?.records && typeof parsed.records === 'object' && !Array.isArray(parsed.records)) {
 			return parsed.records;
 		}
 	} catch {
-		// ignore malformed file
+		// Status reads can continue, but a write must never erase an unreadable receipt.
+	}
+	if (requireValid) {
+		throw Object.assign(new Error('Restore the unreadable broadcast state before retrying this wheel.'), {
+			status: 409, code: 'showrunner_playlist_registration_required'
+		});
 	}
 	return {};
 }
@@ -452,6 +485,7 @@ class ShowrunnerWheelPublishManager {
 	}
 
 	async reconcileInterruptedJobs(outDir: string): Promise<number> {
+		if (process.env.MEDIA_STUDIO_DISABLE_AUTOPILOT === '1') return 0;
 		const transientPhases = new Set<WheelPublishPhase>([
 			'registering_playlist',
 			'probing_master',
@@ -466,8 +500,11 @@ class ShowrunnerWheelPublishManager {
 		for (const [compId, rec] of Object.entries(records)) {
 			if (this.activeJobs.has(this.jobKey(outDir, compId))) continue;
 			if (!transientPhases.has(rec.phase)) continue;
+			if (needsCreateReconciliation(rec)) rec.playlistCreateUnconfirmed = true;
 			rec.phase = 'failed';
-			rec.error = 'Interrupted by app restart — click Re-sync to resume.';
+			rec.error = rec.playlistCreateUnconfirmed
+				? 'Playlist creation was interrupted. Check Showrunner for the saved row before retrying.'
+				: 'Interrupted by app restart — click Re-sync to resume.';
 			rec.message = rec.error;
 			rec.updatedAt = now;
 			await this.persistRecord(outDir, rec);
@@ -483,6 +520,10 @@ class ShowrunnerWheelPublishManager {
 	): Promise<void> {
 		const existing =
 			this.activeJobs.get(this.jobKey(outDir, compId)) ?? readBroadcastStateFile(outDir)[compId];
+		// Auto-publish reports start failures here. Keep the original create receipt.
+		if (existing && (
+			needsCreateReconciliation(existing) || (existing.playlistId && !existing.playlistDid)
+		)) return;
 		const now = new Date().toISOString();
 		const record: CompilationBroadcastRecord = existing
 			? {
@@ -540,7 +581,7 @@ class ShowrunnerWheelPublishManager {
 	 * `add-to-channel` the instant HLS transcoding finishes (zero operator clicks).
 	 */
 	ensureHlsWatcher(outDir: string, fetchFn: typeof fetch = fetch): void {
-		if (this.hlsWatchers.has(outDir)) return;
+		if (process.env.MEDIA_STUDIO_DISABLE_AUTOPILOT === '1' || this.hlsWatchers.has(outDir)) return;
 		const tick = async () => {
 			if (this.hlsPollInFlight.has(outDir)) return;
 			this.hlsPollInFlight.add(outDir);
@@ -573,7 +614,7 @@ class ShowrunnerWheelPublishManager {
 		const op = this.writeLock
 			.catch(() => undefined)
 			.then(async () => {
-				const all = readBroadcastStateFile(outDir);
+				const all = readBroadcastStateFile(outDir, true);
 				all[record.compId] = structuredClone(record);
 				await writeBroadcastStateFile(outDir, all);
 			});
@@ -594,7 +635,7 @@ class ShowrunnerWheelPublishManager {
 			}
 		}
 		const targetIds = compId ? (stored[compId] ? [compId] : []) : Object.keys(stored);
-		const pollCandidateIds = options.pollRemoteHls
+		const pollCandidateIds = options.pollRemoteHls && process.env.MEDIA_STUDIO_DISABLE_AUTOPILOT !== '1'
 			? targetIds.filter((id) => {
 					const rec = stored[id];
 					if (!rec?.playlistId) return false;
@@ -807,7 +848,7 @@ class ShowrunnerWheelPublishManager {
 		const fetchFn = params.fetchFn ?? fetch;
 		const stored = readBroadcastStateFile(params.outDir);
 		const rec = this.activeJobs.get(this.jobKey(params.outDir, params.compId)) ?? stored[params.compId];
-		if (!rec?.playlistId) {
+		if (!rec?.playlistId || needsCreateReconciliation(rec)) {
 			throw new Error('Register and upload this compilation wheel before attaching a channel.');
 		}
 		const { session: initialSession, baseUrl } = await resolveSession(fetchFn);
@@ -1034,17 +1075,8 @@ class ShowrunnerWheelPublishManager {
 		rec.message = `Live on ${rec.channelName} (${confirmedBroadcastDid}) and ready to schedule.`;
 		rec.updatedAt = new Date().toISOString();
 		await this.persistRecord(params.outDir, rec);
-		if (rec.phase === 'published_to_broadcaster' && rec.hlsStatus === 'ready') {
-			const policy = readDiskHygienePolicy(resolveDesktopIntakeRoot());
-			if (policy.autoDeletePublishedWheels) {
-				// Wheel is verified live on the channel with HLS ready and permanent R2 bytes;
-				// archive to configured published_archive storage (e.g. Synology NAS) and reclaim
-				// local SSD MP4s asynchronously without blocking the HTTP response.
-				void archiveAndPrunePublishedWheelAsync(params.outDir, params.compId).catch(() => {
-					// Non-fatal: periodic disk hygiene sweep will retry
-				});
-			}
-		}
+		// Attachment alone cannot prove that a reused compilation slot still
+		// contains the published master. Defer cleanup to the verified sweep.
 		return structuredClone(rec);
 	}
 
@@ -1091,17 +1123,15 @@ class ShowrunnerWheelPublishManager {
 		const resolved = await resolveSession(fetchFn);
 
 		const now = new Date().toISOString();
-		const prior = readBroadcastStateFile(params.outDir)[params.compId];
+		const prior = readBroadcastStateFile(params.outDir, true)[params.compId];
 		const normalizedResolvedBaseUrl = normalizeShowrunnerBaseUrl(resolved.baseUrl);
 		const sameTenantPrior =
 			Boolean(prior) &&
 			normalizeShowrunnerBaseUrl(prior?.showrunnerBaseUrl) === normalizedResolvedBaseUrl;
-		const canReusePlaylist = Boolean(
-			sameTenantPrior &&
-				prior?.playlistId &&
-				prior.planDigest === params.planDigest &&
-				prior.title === params.title
-		);
+		const samePlan =
+			sameTenantPrior && prior.planDigest === params.planDigest && prior.title === params.title;
+		const needsReconciliation = samePlan && needsCreateReconciliation(prior);
+		const canReusePlaylist = Boolean(samePlan && prior.playlistId && !needsReconciliation);
 
 		// New playlists request approval. Only a live tenant binding can authorize it.
 		// A registered wheel can also be resumed by a Showrunner operator.
@@ -1135,6 +1165,11 @@ class ShowrunnerWheelPublishManager {
 		) {
 			throw Object.assign(new Error('A Showrunner admin must approve the playlist. The master is still on disk. Ask an admin to publish this package.'), {
 				status: 403, code: 'showrunner_playlist_admin_required'
+			});
+		}
+		if (needsReconciliation) {
+			throw Object.assign(new Error('An earlier attempt may have saved this playlist. Have an admin reconcile the existing Showrunner row before retrying this wheel.'), {
+				status: 409, code: 'showrunner_playlist_registration_required'
 			});
 		}
 		if (canReusePlaylist && !prior?.playlistDid) {
@@ -1289,7 +1324,10 @@ class ShowrunnerWheelPublishManager {
 					success?: boolean;
 					code?: string;
 					retryable?: boolean;
+					registrationDeferred?: boolean;
 					reasons?: string[];
+					playlistDid?: string;
+					did?: string;
 					data?: { id?: string; playlistDid?: string; did?: string };
 					playlist?: { id?: string; playlistDid?: string; did?: string };
 					id?: string;
@@ -1298,6 +1336,10 @@ class ShowrunnerWheelPublishManager {
 					requestId?: string;
 				} = {};
 				let refreshedCreateOn401 = false;
+				let persistedRowId: string | null = null;
+				let persistedDid: string | null = null;
+				// If the process exits or the response is lost, a restart must not replay this POST.
+				await touch({ playlistCreateUnconfirmed: true });
 				for (let attempt = 1; attempt <= 3; attempt += 1) {
 					createRes = await fetchFn(`${baseUrl}/api/showrunner/playlists`, {
 						method: 'POST',
@@ -1318,46 +1360,51 @@ class ShowrunnerWheelPublishManager {
 						signal: AbortSignal.timeout(30_000)
 					});
 					session = absorbDesktopSetCookieRotation(createRes, session);
-					created = (await createRes.json().catch(() => ({}))) as typeof created;
+					created = ((await createRes.json().catch(() => null)) ?? {}) as typeof created;
+					persistedRowId = created.data?.id || created.playlist?.id || created.id || null;
+					persistedDid =
+						created.data?.playlistDid || created.data?.did ||
+						created.playlist?.playlistDid || created.playlist?.did ||
+						created.playlistDid || created.did ||
+						(persistedRowId?.startsWith('did:') ? persistedRowId : null);
 					if (createRes.ok && created.success !== false) break;
-					// Never retry POST if the server already persisted a draft/pending_approval row
-					// (e.g. musicvideoshow-ai returning `data.id` on Registry failure), or we would
-					// create duplicate playlists on every retry.
-					const persistedRowId = created.data?.id ?? created.playlist?.id ?? created.id ?? null;
-					if (persistedRowId) break;
-					if (createRes.status === 401 && !refreshedCreateOn401 && attempt < 3) {
+					// A partial row is also evidence. Never let a retry hint override it.
+					if (created.data || created.playlist || persistedRowId || persistedDid ||
+						created.registrationDeferred === true) break;
+
+					const preInsert = created.success === false &&
+						isPreInsertRegistryFailure(createRes.status, created.code);
+					const authRejected = createRes.status === 401 && created.success === false &&
+						created.error === 'Authentication required' && !created.registrationWarning;
+					if (created.retryable !== false && authRejected && !refreshedCreateOn401 && attempt < 3) {
 						refreshedCreateOn401 = true;
 						const ref = await refreshSession(true);
-						if (!ref.ok) break;
-						continue;
+						if (ref.ok) continue;
 					}
-					const isTransientCreate =
-						createRes.status === 429 ||
-						createRes.status === 502 ||
-						createRes.status === 503 ||
-						createRes.status === 504 ||
-						(createRes.status >= 500 && created.retryable !== false) ||
-						created.retryable === true;
+					const isTransientCreate = preInsert && created.retryable === true;
 					if (isTransientCreate && attempt < 3) {
 						const delayMs = retryDelayFromResponseMs(createRes, attempt * 2000);
 						await new Promise((r) => setTimeout(r, delayMs));
 						continue;
 					}
+					// A validation or authentication refusal can be corrected by the operator.
+					if (preInsert || authRejected || (
+						[400, 403, 422].includes(createRes.status) && created.success === false &&
+						created.error !== REGISTRY_CREATE_ERROR && !created.registrationWarning
+					)) {
+						record.playlistCreateUnconfirmed = false;
+					}
 					break;
 				}
 				if (!createRes || !createRes.ok || created.success === false) {
+					if (persistedRowId || persistedDid) {
+						await touch({
+							playlistId: persistedRowId,
+							unconfirmedPlaylistDid: persistedDid ?? undefined
+						});
+					}
 					if (createRes?.status === 401) {
 						markDesktopSessionNeedsReconnect(session.email, session.plane);
-					}
-					const persistedRowId = created.data?.id ?? created.playlist?.id ?? created.id ?? null;
-					const persistedDid =
-						created.data?.playlistDid ??
-						created.data?.did ??
-						created.playlist?.playlistDid ??
-						created.playlist?.did ??
-						(persistedRowId?.startsWith('did:') ? persistedRowId : null);
-					if (persistedRowId) {
-						await touch({ playlistId: persistedRowId, playlistDid: persistedDid });
 					}
 					const codeDetail = created.code ? ` (${created.code})` : '';
 					const reasonsDetail =
@@ -1373,18 +1420,18 @@ class ShowrunnerWheelPublishManager {
 					);
 				}
 				const pl = created.data ?? created.playlist ?? created;
-				const playlistId = pl?.id ?? null;
+				const playlistId = persistedRowId;
 				if (!playlistId) {
+					if (persistedDid) await touch({ unconfirmedPlaylistDid: persistedDid });
 					throw new Error('Showrunner created playlist but returned no playlist ID.');
 				}
-				const playlistDid =
-					(pl as { playlistDid?: string; did?: string }).playlistDid ??
-					(pl as { did?: string }).did ??
-					(playlistId.startsWith('did:') ? playlistId : null);
+				const playlistDid = persistedDid;
 				const playlistStatus = (pl as { status?: string }).status;
-				if (playlistStatus && playlistStatus !== 'approved') {
-					await touch({ playlistId, playlistDid: null });
-					throw new Error(`Showrunner saved playlist ${playlistId} as ${playlistStatus}. An admin must resolve pending items before upload. The master is still on disk.`);
+				if (!playlistDid || (playlistStatus && playlistStatus !== 'approved') || created.registrationDeferred === true) {
+					await touch({ playlistId, unconfirmedPlaylistDid: playlistDid ?? undefined });
+					const reason = playlistStatus && playlistStatus !== 'approved'
+						? playlistStatus : 'awaiting registration';
+					throw new Error(`Showrunner saved playlist ${playlistId} as ${reason}. An admin must resolve pending items before upload. The master is still on disk.`);
 				}
 				if (created.registrationWarning) {
 					logger.warn('showrunner_wheel_playlist_registration_warning', {
@@ -1397,6 +1444,7 @@ class ShowrunnerWheelPublishManager {
 				await touch({
 					playlistId,
 					playlistDid,
+					playlistCreateUnconfirmed: false,
 					percent: 16,
 					message: created.registrationWarning
 						? `Playlist registered with warning (${created.registrationWarning.reason ?? 'projection'}). Probing broadcast master…`

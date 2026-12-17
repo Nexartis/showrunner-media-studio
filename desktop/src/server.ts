@@ -238,12 +238,14 @@ export async function acquireDesktopInstanceLock(options: {
   port: number;
   checkout: string;
   pid?: number;
+  requireFresh?: boolean;
   isAlive?: (pid: number) => boolean;
   liveness?: (pid: number) => ProcessLiveness;
   portInUse?: (port: number) => Promise<boolean>;
   instanceResponding?: (port: number) => Promise<boolean>;
 }): Promise<DesktopInstanceVerdict> {
-  const lock = await readDesktopLock(options.lockPath);
+  // An isolated launch cannot adopt, signal, or reclaim an existing owner.
+  const lock = options.requireFresh ? null : await readDesktopLock(options.lockPath);
   const portInUse = options.portInUse ?? probePortInUse;
   const instanceResponding = options.instanceResponding ??
     probeDesktopInstanceHealth;
@@ -255,7 +257,7 @@ export async function acquireDesktopInstanceLock(options: {
   const healthPort = Number.isSafeInteger(lock?.port) && (lock?.port ?? 0) > 0
     ? (lock!.port as number)
     : options.port;
-  const identityConfirmed = await instanceResponding(healthPort);
+  const identityConfirmed = !options.requireFresh && await instanceResponding(healthPort);
   if (identityConfirmed) {
     return { status: "existing", pid: lock?.pid, port: healthPort };
   }
@@ -288,6 +290,13 @@ export async function acquireDesktopInstanceLock(options: {
   };
   const dir = dirname(options.lockPath);
   await Deno.mkdir(dir, { recursive: true, mode: 0o700 });
+  if (options.requireFresh) {
+    // Exclusive create also rejects unreadable or malformed prior lock files.
+    await Deno.writeTextFile(options.lockPath, `${JSON.stringify(state, null, 2)}\n`, {
+      mode: 0o600, createNew: true,
+    });
+    return { status: "acquired" };
+  }
   const temp = `${options.lockPath}.${state.pid}.tmp`;
   await Deno.writeTextFile(temp, `${JSON.stringify(state, null, 2)}\n`, {
     mode: 0o600,

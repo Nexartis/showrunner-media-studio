@@ -207,7 +207,39 @@ describe('showrunner-wheel-publish autonomous 1-approval pipeline', () => {
 		attachmentReply = { success: true, deferred: false, data: { playlistId, channelId, broadcast } };
 		const attached = await attach();
 		expect(attached).toMatchObject({ phase: 'published_to_broadcaster', channelAttachStatus: 'published', broadcastDid });
-		expect(archiveAndPrunePublishedWheelAsync).toHaveBeenCalledExactlyOnceWith(outDir, 'comp-99');
+		expect(archiveAndPrunePublishedWheelAsync).not.toHaveBeenCalled();
+	});
+
+	it('does not reconcile, poll, attach or prune on disabled startup', async () => {
+		const outDir = join(workDir, 'disabled');
+		const { mkdirSync, readFileSync } = await import('node:fs');
+		mkdirSync(outDir);
+		const file = join(outDir, 'broadcast-publish-state.json');
+		const original = JSON.stringify({
+			schema: 'aimvs-broadcast-publish-state/v1',
+			records: {
+				'comp-01': { compId: 'comp-01', phase: 'encoding_hls', playlistId: 'playlist' },
+				'comp-02': { compId: 'comp-02', phase: 'registering_playlist' }
+			}
+		});
+		writeFileSync(file, original);
+		const fetchFn = vi.fn();
+		const manager = getShowrunnerWheelPublishManager();
+		vi.stubEnv('MEDIA_STUDIO_DISABLE_AUTOPILOT', '1');
+		vi.useFakeTimers();
+		try {
+			expect(await manager.reconcileInterruptedJobs(outDir)).toBe(0);
+			manager.ensureHlsWatcher(outDir, fetchFn);
+			await vi.advanceTimersByTimeAsync(60_000);
+			const records = await manager.getStatus(outDir, undefined, { pollRemoteHls: true, fetchFn });
+			expect(records['comp-01'].phase).toBe('encoding_hls');
+			expect(fetchFn).not.toHaveBeenCalled();
+			expect(archiveAndPrunePublishedWheelAsync).not.toHaveBeenCalled();
+			expect(readFileSync(file, 'utf8')).toBe(original);
+		} finally {
+			vi.useRealTimers();
+			vi.unstubAllEnvs();
+		}
 	});
 
 	it('treats 409 CHANNEL_ATTACHED as published_to_broadcaster when /airings confirms already published, and reconciles interrupted jobs', async () => {

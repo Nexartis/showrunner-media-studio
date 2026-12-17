@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Nexartis, LLC. All rights reserved.
 
-import { existsSync, linkSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { statSync, existsSync, linkSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+	brandedFileIdentity,
 	prunePublishedWheelArtifacts,
 	readEvictedIntakeLedger,
 	recordCloudVerifiedBranded,
@@ -27,62 +29,89 @@ describe('disk-hygiene automated post-publish and cache-cap management', () => {
 	});
 
 	afterEach(() => {
+		vi.unstubAllEnvs();
 		rmSync(root, { recursive: true, force: true });
 	});
 
-	it('deletes both hardlinks of a published wheel MP4 while keeping JSON/CSV manifests', () => {
-		const compDir = join(outDir, 'comp-01');
-		const deliveryDir = join(outDir, 'delivery-versions', 'comp-01', 'rev1');
+	function publishedFixture() {
+		const compId = 'comp-01';
+		const compDir = join(outDir, compId);
 		mkdirSync(compDir, { recursive: true });
-		mkdirSync(deliveryDir, { recursive: true });
-
 		const masterPath = join(compDir, 'dj-sets-comp-01-mastered-broadcast.mp4');
-		const hardlinkPath = join(deliveryDir, 'dj-sets-comp-01-rev1-broadcast.mp4');
-		const preMasterPath = join(compDir, 'dj-sets-comp-01-v2.mp4');
-		const csvPath = join(deliveryDir, 'showrunner-import.csv');
-		const planPath = join(compDir, 'render-plan.json');
-
-		writeFileSync(masterPath, Buffer.alloc(4096, 1));
+		const bytes = Buffer.alloc(4096, 1);
+		writeFileSync(masterPath, bytes);
+		const sha256 = createHash('sha256').update(bytes).digest('hex');
+		const planDigest = 'a'.repeat(64);
+		const proof = {
+			schema: 'aimvs-dj-sets-delivery/v1', compId, planDigest, master: { sha256, bytes: bytes.length }
+		};
+		const version = createHash('sha256').update(JSON.stringify(proof)).digest('hex');
+		const deliveryDir = join(outDir, 'delivery-versions', compId, version);
+		mkdirSync(deliveryDir, { recursive: true });
+		const filename = `dj-sets-${compId}-${version.slice(0, 12)}-broadcast.mp4`;
+		const hardlinkPath = join(deliveryDir, filename);
 		linkSync(masterPath, hardlinkPath);
-		writeFileSync(preMasterPath, Buffer.alloc(8192, 2));
-		writeFileSync(csvPath, 'Order,Title\n1,Track\n');
-		writeFileSync(planPath, '{"ok":true}\n');
+		const cues = join(deliveryDir, 'cues.json');
+		const plan = join(compDir, 'render-plan.json');
+		const report = {
+			comp: compId, output: masterPath, planDigest, sha256,
+			bytes: bytes.length, mtimeMs: statSync(masterPath).mtimeMs
+		};
+		writeFileSync(cues, JSON.stringify({ ...proof, version, master: { ...proof.master, filename } }));
+		writeFileSync(plan, JSON.stringify({ digest: planDigest }));
+		writeFileSync(join(compDir, 'compilation.json'), JSON.stringify({ compId, planDigest }));
+		writeFileSync(join(outDir, 'mastering-report-broadcast-comp-01.json'), JSON.stringify({ comps: [report] }));
+		writeFileSync(join(outDir, 'catalog-v2.json'), JSON.stringify({ items: [] }));
+		writeFileSync(join(outDir, 'state-v2.json'), JSON.stringify({ comps: [] }));
+		const state = {
+			compId, planDigest, masterSha256: sha256, masterPath: hardlinkPath,
+			channelAttachStatus: 'published', phase: 'published_to_broadcaster', hlsStatus: 'ready',
+			playlistId: 'playlist', playlistDid: 'did:webvh:test:playlist:fixture',
+			broadcastDid: 'did:webvh:test:broadcast:fixture'
+		};
+		const publish = (patch: Partial<typeof state> = {}) => {
+			writeFileSync(join(outDir, 'broadcast-publish-state.json'), JSON.stringify({
+				schema: 'aimvs-broadcast-publish-state/v1', records: { [compId]: { ...state, ...patch } }
+			}));
+		};
+		publish();
+		return { publish, masterPath, hardlinkPath, cues, plan, compDir };
+	}
 
+	it('deletes only the published hardlinks and preserves other masters, manifests and CSV', () => {
+		const { masterPath, hardlinkPath, compDir, cues, plan } = publishedFixture();
+		const alternate = join(compDir, 'dj-sets-comp-01-v2.mp4');
+		const csvPath = join(compDir, 'showrunner-import.csv');
+		writeFileSync(alternate, Buffer.alloc(8192, 2));
+		writeFileSync(csvPath, 'Order,Title\n1,Track\n');
 		const res = prunePublishedWheelArtifacts(outDir, 'comp-01');
-		expect(res.freedBytes).toBe(4096 + 8192);
+		expect(res.freedBytes).toBe(4096);
 		expect(existsSync(masterPath)).toBe(false);
 		expect(existsSync(hardlinkPath)).toBe(false);
-		expect(existsSync(preMasterPath)).toBe(false);
-		// Manifests & CSVs stay intact
-		expect(existsSync(csvPath)).toBe(true);
-		expect(existsSync(planPath)).toBe(true);
+		for (const file of [alternate, csvPath, plan, cues]) expect(existsSync(file)).toBe(true);
 	});
 
-	it('sweep only considers a published HLS-ready wheel with a Broadcast DID', () => {
-		const compDir = join(outDir, 'comp-01');
-		mkdirSync(compDir, { recursive: true });
-		const masterPath = join(compDir, 'dj-sets-comp-01-mastered-broadcast.mp4');
-		writeFileSync(masterPath, Buffer.alloc(8, 1));
-		const statePath = join(outDir, 'broadcast-publish-state.json');
-		const state = {
-			phase: 'published_to_broadcaster',
-			channelAttachStatus: 'published',
-			hlsStatus: 'ready'
-		};
-		const sweep = (record: typeof state & { broadcastDid?: string }) => {
-			writeFileSync(statePath, JSON.stringify({ records: { 'comp-01': record } }));
-			return runDiskHygieneSweep({
-				intakeRoot, outDir, autoDeletePublishedWheels: true, localBrandedCacheLimitGb: 0, dryRun: true
-			}).publishedWheelsPruned;
-		};
-		const broadcastDid = 'did:webvh:prod.ocmeregistry.com:broadcast:fixture';
-		expect(sweep(state)).toEqual([]);
-		expect(sweep({ ...state, broadcastDid, hlsStatus: 'pending' })).toEqual([]);
-		expect(sweep({ ...state, broadcastDid })).toEqual(['comp-01']);
+	it('requires publication, HLS, Broadcast DID, custody and complete compilation state', () => {
+		const { publish, masterPath, compDir } = publishedFixture();
+		const opts = { intakeRoot, outDir, autoDeletePublishedWheels: true, localBrandedCacheLimitGb: 0 };
+		const preview = () => runDiskHygieneSweep({ ...opts, dryRun: true }).publishedWheelsPruned;
+		publish({ broadcastDid: '' });
+		expect(preview()).toEqual([]);
+		publish({ hlsStatus: 'pending' });
+		expect(preview()).toEqual([]);
+		publish({ masterSha256: 'b'.repeat(64) });
+		expect(preview()).toEqual([]);
+		publish();
+		expect(preview()).toEqual(['comp-01']);
+		expect(runDiskHygieneSweep({ ...opts, protectedPaths: [compDir] }).publishedWheelsPruned).toEqual([]);
+		writeFileSync(join(outDir, 'state-v2.json'), '{}');
+		expect(runDiskHygieneSweep(opts).publishedWheelsPruned).toEqual([]);
+		rmSync(join(outDir, 'state-v2.json'));
+		expect(runDiskHygieneSweep(opts).publishedWheelsPruned).toEqual([]);
 		expect(existsSync(masterPath)).toBe(true);
 	});
 
-	it('evicts cloud-verified branded & raw intake oldest-first while protecting active unpublished wheels', () => {
+	it('evicts only unchanged verified branded copies and preserves originals and active wheels', () => {
 		const rawOld = join(intakeRoot, 'musicvideoshow.ai', 'upload-QmOLD111.mp4');
 		const brandedOld = join(intakeRoot, '_branded_curated_batch1', 'upload-QmOLD111__branded.mp4');
 		const brandedProtected = join(intakeRoot, '_branded_curated_batch1', 'upload-QmACTIVE222__branded.mp4');
@@ -99,6 +128,8 @@ describe('disk-hygiene automated post-publish and cache-cap management', () => {
 		recordCloudVerifiedBranded(intakeRoot, {
 			sourcePath: rawOld,
 			brandedPath: brandedOld,
+			brandedIdentity: brandedFileIdentity(statSync(brandedOld)),
+			brandedSha256: createHash('sha256').update(Buffer.alloc(2048, 4)).digest('hex'),
 			contentDid: 'did:webvh:prod.ocmeregistry.com:content:upload-QmOLD111',
 			title: 'Old Track',
 			creatorName: 'Artist One',
@@ -107,6 +138,8 @@ describe('disk-hygiene automated post-publish and cache-cap management', () => {
 		recordCloudVerifiedBranded(intakeRoot, {
 			sourcePath: brandedProtected,
 			brandedPath: brandedProtected,
+			brandedIdentity: brandedFileIdentity(statSync(brandedProtected)),
+			brandedSha256: createHash('sha256').update(Buffer.alloc(2048, 5)).digest('hex'),
 			contentDid: 'did:webvh:prod.ocmeregistry.com:content:upload-QmACTIVE222',
 			title: 'Active Track',
 			creatorName: 'Artist Two',
@@ -131,9 +164,9 @@ describe('disk-hygiene automated post-publish and cache-cap management', () => {
 			localBrandedCacheLimitGb: 0.000001
 		});
 
-		expect(res.rawIntakeRemoved).toBe(1);
+		expect(res.rawIntakeRemoved).toBe(0);
 		expect(res.brandedCacheEvicted).toBe(1);
-		expect(existsSync(rawOld)).toBe(false);
+		expect(existsSync(rawOld)).toBe(true);
 		expect(existsSync(brandedOld)).toBe(false);
 		// Protected active wheel clip & unuploaded pending review item are NEVER deleted
 		expect(existsSync(brandedProtected)).toBe(true);
@@ -142,6 +175,57 @@ describe('disk-hygiene automated post-publish and cache-cap management', () => {
 		// Evicted ledger remembers the DID so Auto-Pilot never re-downloads it
 		const ledger = readEvictedIntakeLedger(intakeRoot);
 		expect(ledger.contentDids.has('did:webvh:prod.ocmeregistry.com:content:upload-QmOLD111')).toBe(true);
+	});
+
+	it('keeps unverified same-DID versions and a replacement at a previously uploaded path', () => {
+		const original = join(intakeRoot, '_branded_curated_batch1', 'upload-QmOLD111__branded.mp4');
+		const copy = join(intakeRoot, '_branded_curated_batch1', 'upload-QmOLD111__second.mp4');
+		writeFileSync(original, Buffer.alloc(4096, 2));
+		recordCloudVerifiedBranded(intakeRoot, {
+			sourcePath: original, brandedPath: original,
+			brandedIdentity: brandedFileIdentity(statSync(original)),
+			brandedSha256: createHash('sha256').update(Buffer.alloc(4096, 2)).digest('hex'),
+			contentDid: 'did:webvh:test:content:upload-QmOLD111', verifiedAt: new Date().toISOString()
+		});
+		writeFileSync(copy, Buffer.alloc(4096, 1));
+		writeFileSync(original, Buffer.alloc(8192, 3));
+		writeFileSync(join(outDir, 'catalog-v2.json'), JSON.stringify({ items: [] }));
+		writeFileSync(join(outDir, 'state-v2.json'), JSON.stringify({ comps: [] }));
+		const result = runDiskHygieneSweep({
+			intakeRoot, outDir, autoDeletePublishedWheels: false, localBrandedCacheLimitGb: 0.000001
+		});
+		expect(result.freedBytes).toBe(0);
+		expect(existsSync(original)).toBe(true);
+		expect(existsSync(copy)).toBe(true);
+	});
+
+	it('protects descendants without capturing a similarly named sibling and honors disabled mode', () => {
+		const cache = join(outDir, 'showrunner-cache');
+		const active = join(cache, 'batch-1');
+		const sibling = join(cache, 'batch-10');
+		mkdirSync(join(active, 'partial'), { recursive: true });
+		mkdirSync(sibling, { recursive: true });
+		const writing = join(active, 'partial', 'render.mp4');
+		const stale = join(sibling, 'clip.mp4');
+		for (const file of [writing, stale]) writeFileSync(file, Buffer.alloc(16_384));
+		writeFileSync(join(outDir, 'catalog-v2.json'), JSON.stringify({ items: [] }));
+		writeFileSync(join(outDir, 'state-v2.json'), JSON.stringify({ comps: [] }));
+		const opts = {
+			intakeRoot,
+			outDir,
+			autoDeletePublishedWheels: false,
+			localBrandedCacheLimitGb: 0.000001,
+			minShowrunnerCacheAgeMs: 0,
+			protectedPaths: [active]
+		};
+		vi.stubEnv('MEDIA_STUDIO_DISABLE_AUTOPILOT', '1');
+		expect(runDiskHygieneSweep(opts)).toMatchObject({ dryRun: true, showrunnerCacheEvicted: 1 });
+		expect(existsSync(stale)).toBe(true);
+		expect(existsSync(writing)).toBe(true);
+		vi.stubEnv('MEDIA_STUDIO_DISABLE_AUTOPILOT', '0');
+		expect(runDiskHygieneSweep(opts)).toMatchObject({ dryRun: false, showrunnerCacheEvicted: 1 });
+		expect(existsSync(stale)).toBe(false);
+		expect(existsSync(writing)).toBe(true);
 	});
 
 	it('protects freshly hydrated showrunner-cache clips from mid-hydration LRU eviction while evicting stale unreferenced ones', () => {

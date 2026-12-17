@@ -35,6 +35,7 @@ export function resolveDesktopServePort(raw = Deno.env.get('MEDIA_STUDIO_PORT'))
 
 async function main(): Promise<void> {
 	const servePort = resolveDesktopServePort();
+	const isolated = Deno.env.get('MEDIA_STUDIO_DISABLE_AUTOPILOT') === '1';
 	const explicitWorkspace = Deno.env.get('CUBICLE_WORKSPACE')?.trim() || '';
 	const cwd = Deno.cwd();
 	const hasWritableWorkspace = Boolean(explicitWorkspace) || (cwd !== '/' && cwd !== '');
@@ -49,7 +50,8 @@ async function main(): Promise<void> {
 	const ownership = await acquireDesktopInstanceLock({
 		lockPath,
 		port: servePort,
-		checkout: workspaceRoot
+		checkout: workspaceRoot,
+		requireFresh: isolated
 	});
 	if (ownership.status === 'existing') {
 		const holder = ownership.pid === undefined ? '' : ` (pid ${ownership.pid})`;
@@ -66,24 +68,34 @@ async function main(): Promise<void> {
 		Deno.exit(1);
 	}
 
-	let attach = await resolveStudioOrigin(workspaceRoot);
-	console.log(
-		`[showrunner-desktop] studio origin resolved: ${attach.origin} (online=${attach.ok})`
-	);
-	// A machine that has never run pnpm has no local Studio: start the runtime
-	// that ships inside the bundle, then attach to it.
+	let attach = isolated ? null : await resolveStudioOrigin(workspaceRoot);
+	if (attach) {
+		console.log(
+			`[showrunner-desktop] studio origin resolved: ${attach.origin} (online=${attach.ok})`
+		);
+	}
 	let bundled: BundledRuntimeHandle | null = null;
-	if (!attach.ok) {
-		const plan = planBundledRuntime();
-		if (!plan) {
-			console.log('[showrunner-desktop] bundled_runtime_absent: no StudioRuntime in this bundle');
-		} else {
-			bundled = await startBundledStudio(plan);
-			if (bundled) {
-				attach = { ok: true, origin: bundled.origin, isDev: false };
-				console.log(`[showrunner-desktop] bundled studio runtime ready at ${attach.origin}`);
+	if (!attach?.ok) {
+		try {
+			const plan = planBundledRuntime();
+			if (!plan) {
+				console.log('[showrunner-desktop] bundled_runtime_absent: no StudioRuntime in this bundle');
+			} else {
+				bundled = await startBundledStudio(plan, undefined, workspaceRoot);
+				if (bundled) {
+					attach = { ok: true, origin: bundled.origin, isDev: false };
+					console.log(`[showrunner-desktop] bundled studio runtime ready at ${attach.origin}`);
+				}
 			}
+		} catch (error) {
+			await releaseDesktopInstanceLock(lockPath);
+			throw error;
 		}
+	}
+	// Disabled mode has no discovery or waiting-page fallback to an old server.
+	if (!attach) {
+		await releaseDesktopInstanceLock(lockPath);
+		throw new Error('studio_isolation_fresh_runtime_required');
 	}
 
 	const resolvedFfmpeg = resolveFfmpegPaths(Deno.build.os);

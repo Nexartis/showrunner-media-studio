@@ -47,6 +47,7 @@ import {
 } from './local-showrunner-session';
 import {
 	extractContentDidFromFileName,
+	brandedFileIdentity,
 	recordCloudVerifiedBranded
 } from './disk-hygiene';
 import { logger } from './logger';
@@ -954,6 +955,8 @@ export class ShowrunnerBrandedUploadManager {
 					recordCloudVerifiedBranded(resolveDesktopIntakeRoot(), {
 						sourcePath: reviewItem.filePath,
 						brandedPath: filePath,
+						brandedIdentity: brandedFileIdentity(st),
+						brandedSha256: localBrandedSha256,
 						contentDid: originalContentDid,
 						title: reviewItem.label.title,
 						creatorName: reviewItem.label.artist,
@@ -1330,6 +1333,8 @@ export class ShowrunnerBrandedUploadManager {
 					recordCloudVerifiedBranded(resolveDesktopIntakeRoot(), {
 						sourcePath: reviewItem.filePath,
 						brandedPath: filePath,
+						brandedIdentity: brandedFileIdentity(st),
+						brandedSha256: localBrandedSha256,
 						contentDid: originalContentDid,
 						title: reviewItem.label.title,
 						creatorName: reviewItem.label.artist,
