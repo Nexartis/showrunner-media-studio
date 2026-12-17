@@ -59,7 +59,8 @@ import {
 	BRANDING_CONTENT_TAGS,
 	expandBrandingContentTagAliases,
 	normalizeBrandingContentTags,
-	openBrandingReviewStore
+	openBrandingReviewStore,
+	resolveBrandingDatabasePath
 } from '../branding-reviews.ts';
 import {
 	fetchBroadcastChannels,
@@ -2199,6 +2200,10 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 				creatorName: e.creatorName,
 				contentDid: e.contentDid,
 				...(e.mediaDid ? { mediaDid: e.mediaDid } : {}),
+				...(e.splitSheetId ? { splitSheetId: e.splitSheetId } : {}),
+				...(e.splitAllocationVersionId ? { splitAllocationVersionId: e.splitAllocationVersionId } : {}),
+				...(e.compiledContentHash ? { compiledContentHash: e.compiledContentHash } : {}),
+				...(e.compiledMediaHash ? { compiledMediaHash: e.compiledMediaHash } : {}),
 				...(e.sourceType ? { sourceType: e.sourceType } : {}),
 				durationSeconds: e.durationSeconds,
 				...(e.originAttribution ? { originAttribution: e.originAttribution } : {})
@@ -4423,6 +4428,10 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 							creatorName: e.creatorName,
 							contentDid: e.contentDid,
 							...(e.mediaDid ? { mediaDid: e.mediaDid } : {}),
+							...(e.splitSheetId ? { splitSheetId: e.splitSheetId } : {}),
+							...(e.splitAllocationVersionId ? { splitAllocationVersionId: e.splitAllocationVersionId } : {}),
+							...(e.compiledContentHash ? { compiledContentHash: e.compiledContentHash } : {}),
+							...(e.compiledMediaHash ? { compiledMediaHash: e.compiledMediaHash } : {}),
 							...(e.sourceType ? { sourceType: e.sourceType } : {}),
 							durationSeconds: e.durationSeconds,
 							...(e.originAttribution ? { originAttribution: e.originAttribution } : {})
@@ -4673,7 +4682,7 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 
 				// Keep branding-reviews.db in sync when a matching review record exists
 				try {
-					const dbPath = join(dirname(dirname(OUT)), 'branding-reviews.db');
+					const dbPath = resolveBrandingDatabasePath();
 					if (existsSync(dbPath)) {
 						const store = openBrandingReviewStore(dbPath);
 						try {

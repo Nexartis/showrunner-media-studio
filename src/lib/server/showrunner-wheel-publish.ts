@@ -11,7 +11,7 @@
 //   6. Broadcaster channel attachment (`POST /api/showrunner/playlists/add-to-channel`)
 
 import { execFile } from 'node:child_process';
-import { existsSync, openAsBlob, readFileSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { promisify } from 'node:util';
 import {
@@ -21,6 +21,7 @@ import {
 	LEGACY_PROD_DID_DOMAIN,
 	parseOcmeWebvhDid
 } from '../did/ocme-did';
+import { ricDiskSource } from './ric-disk-source';
 import { RicHttpError, UploadPipeline } from './ric-upload-pipeline';
 import { writeJsonAtomic } from './atomic-file';
 import {
@@ -91,6 +92,7 @@ export interface CompilationBroadcastRecord {
 	channelId: string | null;
 	channelName: string | null;
 	channelAttachStatus: 'none' | 'deferred_pending_hls' | 'published' | 'failed';
+	broadcastDid?: string;
 	showrunnerBaseUrl: string | null;
 	startedAt: string;
 	updatedAt: string;
@@ -413,6 +415,10 @@ export interface StartWheelPublishParams {
 		creatorName: string;
 		contentDid: string;
 		mediaDid?: string | null;
+		splitSheetId?: string;
+		splitAllocationVersionId?: string;
+		compiledContentHash?: string;
+		compiledMediaHash?: string;
 		sourceType?: 'creator' | 'branded' | string;
 		durationSeconds?: number;
 		originAttribution?: OriginAttribution | null;
@@ -742,7 +748,7 @@ class ShowrunnerWheelPublishManager {
 									}
 									continue;
 								}
-							} else if (rec.channelAttachStatus === 'published') {
+							} else if (rec.channelAttachStatus === 'published' && rec.broadcastDid) {
 								rec.phase = 'published_to_broadcaster';
 								rec.percent = 100;
 								rec.message = `HLS ready & live on ${rec.channelName || 'broadcaster channel'}.`;
@@ -879,20 +885,19 @@ class ShowrunnerWheelPublishManager {
 				},
 				{ maxAttempts: 3, baseDelayMs: 800, maxDelayMs: 8_000 }
 			);
-			const body = (await res.json().catch(() => ({}))) as {
+			const body = ((await res.json().catch(() => null)) ?? {}) as {
 				success?: boolean;
-				status?: string;
 				code?: string;
 				deferred?: boolean;
 				error?: string;
 				message?: string;
-				data?: { broadcast?: { broadcastDid?: string; id?: string } };
+				data?: { channelId?: string; broadcast?: { broadcastDid?: string } };
 			};
 			return { res, body };
 		};
 
 		let { res, body } = await callAddToChannel();
-		let alreadyPublishedOnChannel = false;
+		let confirmedBroadcastDid: string | undefined;
 
 		// Recover from a stuck non-published intent OR confirm already-published state on 409 CHANNEL_ATTACHED
 		if (res.status === 409 && body.code === 'CHANNEL_ATTACHED' && rec.hlsStatus === 'ready') {
@@ -906,30 +911,19 @@ class ShowrunnerWheelPublishManager {
 					}
 				);
 				session = absorbDesktopSetCookieRotation(airRes, session);
-				const airBody = (await airRes.json().catch(() => ({}))) as {
+				const airBody = ((await airRes.json().catch(() => null)) ?? {}) as {
+					success?: boolean;
 					data?: {
-						summary?: {
-							publicationState?: string;
-							channelIds?: string[];
-							channels?: Array<{ channelId?: string; id?: string }>;
-						};
-						broadcasts?: Array<{ channelId?: string }>;
-						records?: Array<{ channelId?: string }>;
+						playlistDid?: string;
+						summary?: { publicationState?: string };
+						records?: Array<{ playlistDid?: string; channelId?: string; broadcastDid?: string }>;
 					};
 				};
-				const pubState = airBody.data?.summary?.publicationState ?? '';
-				const mentionedChannelIds = new Set<string>([
-					...(airBody.data?.summary?.channelIds ?? []),
-					...(airBody.data?.summary?.channels ?? [])
-						.map((c) => c.channelId ?? c.id ?? '')
-						.filter(Boolean),
-					...(airBody.data?.broadcasts ?? []).map((b) => b.channelId ?? '').filter(Boolean),
-					...(airBody.data?.records ?? []).map((r) => r.channelId ?? '').filter(Boolean)
-				]);
-				const matchesTargetChannel =
-					mentionedChannelIds.size > 0
-						? mentionedChannelIds.has(params.channelId)
-						: !rec.channelId || rec.channelId === params.channelId;
+				const playlistDid = rec.playlistDid ?? rec.playlistId;
+				const exactPlaylist =
+					airRes.ok && airBody.success === true && airBody.data?.playlistDid === playlistDid;
+				const reportedState = airBody.data?.summary?.publicationState;
+				const pubState = exactPlaylist && typeof reportedState === 'string' ? reportedState : undefined;
 				if (pubState === 'not-channel-published') {
 					const rmRes = await fetchFn(`${baseUrl}/api/showrunner/playlists/remove-from-channel`, {
 						method: 'POST',
@@ -948,11 +942,15 @@ class ShowrunnerWheelPublishManager {
 					if (rmRes.ok) {
 						({ res, body } = await callAddToChannel());
 					}
-				} else if (
-					(pubState.startsWith('published') || pubState === 'aired') &&
-					matchesTargetChannel
-				) {
-					alreadyPublishedOnChannel = true;
+				} else if (pubState?.startsWith('published') || pubState === 'aired') {
+					const records = airBody.data?.records;
+					confirmedBroadcastDid = (Array.isArray(records) ? records : []).find(
+						(row) =>
+							row?.playlistDid === playlistDid &&
+							row.channelId === params.channelId &&
+							typeof row.broadcastDid === 'string' &&
+							parseOcmeWebvhDid(row.broadcastDid)?.entityType === 'broadcast'
+					)?.broadcastDid;
 				}
 			} catch {
 				// Fall through to standard error handling
@@ -965,6 +963,7 @@ class ShowrunnerWheelPublishManager {
 			rec.channelId = params.channelId;
 			rec.channelName = params.channelName ?? rec.channelName ?? params.channelId;
 			rec.channelAttachStatus = 'deferred_pending_hls';
+			delete rec.broadcastDid;
 			rec.phase = 'encoding_hls';
 			rec.error = null;
 			rec.message = `Queued for ${rec.channelName} — auto-publishes when HLS encoding finishes.`;
@@ -974,48 +973,50 @@ class ShowrunnerWheelPublishManager {
 			return structuredClone(rec);
 		}
 
-		if (!alreadyPublishedOnChannel && (!res.ok || body.success === false)) {
+		const returnedBroadcastDid = body.data?.broadcast?.broadcastDid;
+		if (
+			res.ok &&
+			body.success === true &&
+			body.deferred === false &&
+			(body.data?.channelId === undefined || body.data.channelId === params.channelId) &&
+			typeof returnedBroadcastDid === 'string' &&
+			parseOcmeWebvhDid(returnedBroadcastDid)?.entityType === 'broadcast'
+		) {
+			confirmedBroadcastDid = returnedBroadcastDid;
+		}
+		if (!confirmedBroadcastDid) {
 			if (res.status === 401) {
 				markDesktopSessionNeedsReconnect(session.email, session.plane);
 			}
+			const unconfirmed = res.ok && body.success !== false;
 			rec.channelAttachStatus = 'failed';
-			rec.error = body.error || body.message || `add-to-channel HTTP ${res.status}`;
-			if (rec.phase === 'encoding_hls' && rec.hlsStatus === 'ready') {
+			delete rec.broadcastDid;
+			rec.error = unconfirmed
+				? 'Showrunner did not return a confirmed broadcast DID. Verify the channel attachment before retrying.'
+				: body.error || body.message || `add-to-channel HTTP ${res.status}`;
+			if (rec.hlsStatus === 'ready') {
 				rec.phase = 'ready_for_broadcast';
 				rec.message = `HLS ready, but channel attach failed: ${rec.error}`;
 			}
 			rec.updatedAt = new Date().toISOString();
 			await this.persistRecord(params.outDir, rec);
 			throw Object.assign(new Error(rec.error), {
-				status: res.status,
-				code: body.code || (res.status === 401 ? 'showrunner_auth_required' : 'attach_channel_failed'),
+				status: res.ok ? 502 : res.status,
+				code: unconfirmed
+					? 'attach_channel_unconfirmed'
+					: body.code || (res.status === 401 ? 'showrunner_auth_required' : 'attach_channel_failed'),
 				...(res.status === 401 ? { needsReconnect: true } : {})
 			});
 		}
 		rec.channelId = params.channelId;
 		rec.channelName = params.channelName ?? rec.channelName ?? params.channelId;
 		rec.error = null;
-		const serverConfirmedPublished =
-			body.deferred === false || Boolean(body.data?.broadcast?.broadcastDid || body.data?.broadcast?.id);
-		if (
-			!alreadyPublishedOnChannel &&
-			!serverConfirmedPublished &&
-			(body.status === 'pending' || rec.hlsStatus !== 'ready')
-		) {
-			rec.channelAttachStatus = 'deferred_pending_hls';
-			rec.phase = 'encoding_hls';
-			rec.message = `Queued for ${rec.channelName} — auto-publishes when HLS encoding finishes.`;
-			this.ensureHlsWatcher(params.outDir, fetchFn);
-		} else {
-			const broadcastDid = body.data?.broadcast?.broadcastDid || body.data?.broadcast?.id || null;
-			rec.channelAttachStatus = 'published';
-			rec.phase = 'published_to_broadcaster';
-			rec.percent = 100;
-			rec.completedAt = rec.completedAt ?? new Date().toISOString();
-			rec.message = broadcastDid
-				? `Live on ${rec.channelName} (${broadcastDid}) and ready to schedule.`
-				: `Published to ${rec.channelName} and available to the broadcaster.`;
-		}
+		rec.broadcastDid = confirmedBroadcastDid;
+		rec.channelAttachStatus = 'published';
+		rec.phase = 'published_to_broadcaster';
+		rec.percent = 100;
+		rec.completedAt = rec.completedAt ?? new Date().toISOString();
+		rec.message = `Live on ${rec.channelName} (${confirmedBroadcastDid}) and ready to schedule.`;
 		rec.updatedAt = new Date().toISOString();
 		await this.persistRecord(params.outDir, rec);
 		if (rec.phase === 'published_to_broadcaster' && rec.hlsStatus === 'ready') {
@@ -1216,6 +1217,10 @@ class ShowrunnerWheelPublishManager {
 						broadcastId: e.contentDid,
 						contentDid: e.contentDid,
 						...(e.mediaDid?.trim() ? { mediaDid: e.mediaDid.trim() } : {}),
+						...(e.splitSheetId ? { splitSheetId: e.splitSheetId } : {}),
+						...(e.splitAllocationVersionId ? { splitAllocationVersionId: e.splitAllocationVersionId } : {}),
+						...(e.compiledContentHash ? { compiledContentHash: e.compiledContentHash } : {}),
+						...(e.compiledMediaHash ? { compiledMediaHash: e.compiledMediaHash } : {}),
 						...(e.sourceType?.trim() ? { sourceType: e.sourceType.trim() } : {}),
 						order: e.order,
 						durationSeconds: Math.max(1, Math.round(e.durationSeconds ?? 0)),
@@ -1488,8 +1493,7 @@ class ShowrunnerWheelPublishManager {
 				}
 			});
 
-			const blob = await openAsBlob(params.masterPath, { type: 'video/mp4' });
-			const file = new File([blob], fileName, { type: 'video/mp4' });
+			const file = ricDiskSource(params.masterPath, fileName, 'video/mp4', params.masterSha256);
 			const handle = pipeline.start(file, {
 				title: params.title,
 				filename: fileName,
@@ -1604,7 +1608,7 @@ class ShowrunnerWheelPublishManager {
 				contentDid: linkContentDid,
 				mediaDid: linkMediaDid,
 				storageKey: uploadedStorageKey,
-				fileHash: uploaded.fileHash || params.masterSha256,
+				fileHash: uploaded.fileHash,
 				fileSize: file.size,
 				filename: fileName,
 				thumbnailBase64,

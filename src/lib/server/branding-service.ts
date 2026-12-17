@@ -29,6 +29,7 @@ import {
 	normalizeBrandingContentTags,
 	normalizeBrandingContextFlags,
 	openBrandingReviewStore,
+	resolveBrandingDatabasePath,
 	parseBrandingContentTags,
 	parseBrandingContextFlags,
 	type BrandingContentTag,
@@ -190,13 +191,6 @@ export function projectRebrandJob(job: RebrandJob): RebrandJob {
 
 let storeSingleton: BrandingReviewStore | null = null;
 
-function brandingDatabasePath(): string {
-	return (
-		process.env.MEDIA_STUDIO_BRANDING_DB_PATH ??
-		resolve(process.cwd(), '.media-studio/branding-reviews.db')
-	);
-}
-
 function staleReviewError(): BrandingReviewError {
 	return new BrandingReviewError(
 		'branding_review_stale',
@@ -286,7 +280,7 @@ function compareAndSetBrandingReview(input: {
 	assertCasInput(input);
 	// Ensure schema migrations (including content_tags_json and dismissed_flags_json) have run before raw CAS SQL.
 	brandingStore();
-	const db = new Database(brandingDatabasePath());
+	const db = new Database(resolveBrandingDatabasePath());
 	db.pragma('busy_timeout = 5000');
 	try {
 		const write = db.transaction(() => {

@@ -481,10 +481,13 @@ function readPublishedCompIds(outDir: string): Set<string> {
 				: parsed;
 		for (const [compId, raw] of Object.entries(records)) {
 			if (!COMP_ID_RE.test(compId) || !raw || typeof raw !== 'object') continue;
-			const rec = raw as { phase?: string; hlsStatus?: string; channelAttachStatus?: string };
+			const rec = raw as { phase?: string; hlsStatus?: string; channelAttachStatus?: string; broadcastDid?: string };
 			if (
 				rec.phase === 'published_to_broadcaster' &&
-				(rec.hlsStatus === 'ready' || rec.channelAttachStatus === 'published')
+				rec.hlsStatus === 'ready' &&
+				rec.channelAttachStatus === 'published' &&
+				typeof rec.broadcastDid === 'string' &&
+				rec.broadcastDid.trim() !== ''
 			) {
 				published.add(compId);
 			}

@@ -5,6 +5,13 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { archiveAndPrunePublishedWheelAsync } from '../../src/lib/server/disk-hygiene';
+import { buildRegisteredTrackList } from '../../scripts/dj-sets-delivery-package.mjs';
+
+vi.mock('../../src/lib/server/disk-hygiene', () => ({
+	archiveAndPrunePublishedWheelAsync: vi.fn().mockResolvedValue({}),
+	readDiskHygienePolicy: () => ({ autoDeletePublishedWheels: true })
+}));
 import {
 	fetchBroadcastChannels,
 	getShowrunnerWheelPublishManager,
@@ -16,6 +23,7 @@ describe('showrunner-wheel-publish autonomous 1-approval pipeline', () => {
 	let prevSessionPath: string | undefined;
 
 	beforeEach(() => {
+		vi.mocked(archiveAndPrunePublishedWheelAsync).mockClear();
 		workDir = mkdtempSync(join(tmpdir(), 'wheel-publish-autonomy-'));
 		prevSessionPath = process.env.MEDIA_STUDIO_SHOWRUNNER_SESSION_PATH;
 		const sessionFile = join(workDir, 'showrunner-connection.json');
@@ -115,6 +123,7 @@ describe('showrunner-wheel-publish autonomous 1-approval pipeline', () => {
 		);
 
 		let hlsReady = false;
+		let attachmentReply: unknown = {};
 		let addCalls = 0;
 		const mockFetch: typeof fetch = async (resource) => {
 			const url = typeof resource === 'string' ? resource : resource instanceof URL ? resource.href : resource.url;
@@ -130,18 +139,7 @@ describe('showrunner-wheel-publish autonomous 1-approval pipeline', () => {
 						{ status: 409, headers: { 'content-type': 'application/json' } }
 					);
 				}
-				return new Response(
-					JSON.stringify({
-						success: true,
-						deferred: false,
-						data: {
-							broadcast: {
-								broadcastDid: 'did:webvh:prod.ocmeregistry.com:broadcast:auto-live-1'
-							}
-						}
-					}),
-					{ status: 200, headers: { 'content-type': 'application/json' } }
-				);
+				return Response.json(attachmentReply);
 			}
 			if (url.includes('/wheel/transcode-status')) {
 				return new Response(
@@ -173,9 +171,33 @@ describe('showrunner-wheel-publish autonomous 1-approval pipeline', () => {
 		hlsReady = true;
 		const status = await mgr.getStatus(outDir, 'comp-99', { pollRemoteHls: true, fetchFn: mockFetch });
 		expect(addCalls).toBe(2);
-		expect(status['comp-99']?.phase).toBe('published_to_broadcaster');
-		expect(status['comp-99']?.channelAttachStatus).toBe('published');
-		expect(status['comp-99']?.message).toContain('did:webvh:prod.ocmeregistry.com:broadcast:auto-live-1');
+		expect(status['comp-99']?.phase).toBe('ready_for_broadcast');
+		expect(status['comp-99']?.channelAttachStatus).toBe('failed');
+		expect(status['comp-99']?.broadcastDid).toBeUndefined();
+		expect(archiveAndPrunePublishedWheelAsync).not.toHaveBeenCalled();
+
+		const attach = () => mgr.attachChannel({
+			outDir, compId: 'comp-99', channelId: 'channel-prod-default', fetchFn: mockFetch
+		});
+		for (const partialReply of [
+			{ success: true, deferred: false },
+			{ success: true, deferred: false, data: { broadcast: { id: 'opaque-id' } } },
+			{ success: true, deferred: false, data: { channelId: 'wrong', broadcast: {
+				broadcastDid: 'did:webvh:prod.ocmeregistry.com:broadcast:wrong-channel'
+			} } }
+		]) {
+			attachmentReply = partialReply;
+			await expect(attach()).rejects.toMatchObject({ status: 502, code: 'attach_channel_unconfirmed' });
+		}
+		expect(archiveAndPrunePublishedWheelAsync).not.toHaveBeenCalled();
+
+		const broadcastDid = 'did:webvh:prod.ocmeregistry.com:broadcast:auto-live-1';
+		attachmentReply = { success: true, deferred: false, data: {
+			channelId: 'channel-prod-default', broadcast: { broadcastDid }
+		} };
+		const attached = await attach();
+		expect(attached).toMatchObject({ phase: 'published_to_broadcaster', channelAttachStatus: 'published', broadcastDid });
+		expect(archiveAndPrunePublishedWheelAsync).toHaveBeenCalledExactlyOnceWith(outDir, 'comp-99');
 	});
 
 	it('treats 409 CHANNEL_ATTACHED as published_to_broadcaster when /airings confirms already published, and reconciles interrupted jobs', async () => {
@@ -183,6 +205,7 @@ describe('showrunner-wheel-publish autonomous 1-approval pipeline', () => {
 		const { mkdirSync } = await import('node:fs');
 		mkdirSync(outDir, { recursive: true });
 		const playlistId = 'did:webvh:test:playlist:already-live';
+		let exactReadback = false;
 		writeFileSync(
 			join(outDir, 'broadcast-publish-state.json'),
 			JSON.stringify({
@@ -259,7 +282,15 @@ describe('showrunner-wheel-publish autonomous 1-approval pipeline', () => {
 				return new Response(
 					JSON.stringify({
 						success: true,
-						data: { summary: { publicationState: 'published-never-aired' } }
+						data: {
+							playlistDid: playlistId,
+							summary: { publicationState: exactReadback ? 'aired' : 'published-never-aired' },
+							records: exactReadback ? [{
+								playlistDid: playlistId,
+								channelId: 'channel-prod-default',
+								broadcastDid: 'did:webvh:prod.ocmeregistry.com:broadcast:confirmed-from-airing'
+							}] : []
+						}
 					}),
 					{ status: 200, headers: { 'content-type': 'application/json' } }
 				);
@@ -274,6 +305,11 @@ describe('showrunner-wheel-publish autonomous 1-approval pipeline', () => {
 		expect(afterReconcile['comp-11']?.phase).toBe('failed');
 		expect(afterReconcile['comp-11']?.error).toContain('Interrupted by app restart');
 
+		await expect(mgr.attachChannel({
+			outDir, compId: 'comp-10', channelId: 'channel-prod-default', fetchFn: mockFetch
+		})).rejects.toThrow('Already attached');
+		expect(archiveAndPrunePublishedWheelAsync).not.toHaveBeenCalled();
+		exactReadback = true;
 		const attached = await mgr.attachChannel({
 			outDir,
 			compId: 'comp-10',
@@ -284,6 +320,27 @@ describe('showrunner-wheel-publish autonomous 1-approval pipeline', () => {
 		expect(attached.phase).toBe('published_to_broadcaster');
 		expect(attached.channelAttachStatus).toBe('published');
 		expect(attached.error).toBeNull();
+		expect(attached.broadcastDid).toBe('did:webvh:prod.ocmeregistry.com:broadcast:confirmed-from-airing');
+	});
+
+	it('retains explicit frozen lineage in the compiler track selection', () => {
+		const lineage = {
+			splitSheetDid: 'did:webvh:prod.ocmeregistry.com:splitsheet:fixture',
+			splitAllocationVersionId: 'allocation-2',
+			compiledContentHash: 'a'.repeat(64),
+			compiledMediaHash: 'b'.repeat(64)
+		};
+		const { entries } = buildRegisteredTrackList({
+			fps: 30, premiereClipIds: [],
+			segments: [{ id: 'track', kind: 'clip', startFrame: 0, frameCount: 30 }]
+		}, { items: [{
+			id: 'track', title: 'Track', creatorName: 'Fixture Artist',
+			contentDid: 'did:webvh:prod.ocmeregistry.com:content:fixture',
+			creatorDid: 'did:webvh:prod.ocmeregistry.com:creator:fixture',
+			...lineage
+		}] }, {});
+		expect(entries).toHaveLength(1);
+		expect(entries[0]).toMatchObject({ ...lineage, splitSheetId: lineage.splitSheetDid });
 	});
 
 	it('propagates optional originAttribution per broadcastSchedule entry to POST /api/showrunner/playlists', async () => {
@@ -339,6 +396,10 @@ describe('showrunner-wheel-publish autonomous 1-approval pipeline', () => {
 					creatorName: 'NASA',
 					contentDid: 'did:webvh:prod.ocmeregistry.com:content:apollo-1',
 					durationSeconds: 30,
+					splitSheetId: 'did:webvh:prod.ocmeregistry.com:splitsheet:apollo-split',
+					splitAllocationVersionId: 'compiled-allocation-2',
+					compiledContentHash: 'a'.repeat(64),
+					compiledMediaHash: 'b'.repeat(64),
 					originAttribution
 				},
 				{
@@ -362,7 +423,14 @@ describe('showrunner-wheel-publish autonomous 1-approval pipeline', () => {
 			...originAttribution,
 			custodianRole: 'archivist_custodian'
 		});
+		expect(captured.body?.broadcastSchedule?.[0]).toMatchObject({
+			splitSheetId: 'did:webvh:prod.ocmeregistry.com:splitsheet:apollo-split',
+			splitAllocationVersionId: 'compiled-allocation-2',
+			compiledContentHash: 'a'.repeat(64),
+			compiledMediaHash: 'b'.repeat(64)
+		});
 		expect(captured.body?.broadcastSchedule?.[1]).not.toHaveProperty('originAttribution');
+		expect(captured.body?.broadcastSchedule?.[1]).not.toHaveProperty('splitSheetId');
 
 		await expect(
 			mgr.startPublish({

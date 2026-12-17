@@ -811,7 +811,15 @@ describe('desktop-to-web integration stabilization (2026-12-16)', () => {
 			if (url.includes('/airings')) {
 				return Response.json({
 					success: true,
-					data: { summary: { publicationState: 'aired', channelIds: ['ch-1'] } }
+					data: {
+						playlistDid: 'did:webvh:did.ocmeregistry.com:playlist:p73',
+						summary: { publicationState: 'aired' },
+						records: [{
+							playlistDid: 'did:webvh:did.ocmeregistry.com:playlist:p73',
+							channelId: 'ch-1',
+							broadcastDid: 'did:webvh:did.ocmeregistry.com:broadcast:b73'
+						}]
+					}
 				});
 			}
 			return new Response('unexpected', { status: 404 });

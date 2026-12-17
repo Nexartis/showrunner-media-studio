@@ -157,13 +157,24 @@ function sanitizeSegment(value: string, fallback: string): string {
 	const cleaned = withoutControls
 		.replace(/[<>:"/\\|?*]/gu, '_')
 		.replace(/\s+/gu, ' ')
-		.trim()
-		.slice(0, 120);
-	return cleaned || fallback;
+		.trim();
+	return Array.from(cleaned).slice(0, 120).join('') || fallback;
 }
 
-function didSlug(did: string): string {
-	return encodeContentDidForFileName(did);
+// Leave space within a 255-byte component for the download and metadata
+// temporary suffixes and the branding variant, preset and temporary suffixes.
+const MAX_DOWNLOAD_FILENAME_BYTES = 255 - 64;
+
+function buildDownloadFilename(contentDid: string, title: string, ext: string): string {
+	const prefix = `${encodeContentDidForFileName(contentDid)}__`;
+	let remaining = MAX_DOWNLOAD_FILENAME_BYTES - Buffer.byteLength(prefix + ext);
+	let fittedTitle = '';
+	for (const character of title) {
+		remaining -= Buffer.byteLength(character);
+		if (remaining < 0) break;
+		fittedTitle += character;
+	}
+	return `${prefix}${fittedTitle.trimEnd()}${ext}`;
 }
 
 function hostSlug(baseUrl: string): string {
@@ -1204,7 +1215,13 @@ export class ShowrunnerDownloadManager {
 						job.totalBytes = expectedTotalBytes;
 
 						let finalPath = job.localPath;
-						if (!finalPath || !job.fileName) {
+						// Old failures may have journaled an oversized name before opening
+						// the file. Rebudget it on retry while preserving existing files and parts.
+						const retryNeedsShorterName =
+							finalPath && job.fileName &&
+							Buffer.byteLength(job.fileName) > MAX_DOWNLOAD_FILENAME_BYTES &&
+							!activePartPath && !existsSync(finalPath);
+						if (!finalPath || !job.fileName || retryNeedsShorterName) {
 							const dispositionName = parseContentDispositionFilename(
 								response.headers.get('content-disposition')
 							);
@@ -1213,9 +1230,7 @@ export class ShowrunnerDownloadManager {
 								dispositionName ? dispositionName.replace(/\.[^.]+$/u, '') : job.title,
 								'video'
 							);
-							const slug = didSlug(job.contentDid);
-							const maxTitleLen = Math.max(16, 240 - slug.length - ext.length - 2);
-							const fileName = `${slug}__${baseTitle.slice(0, maxTitleLen)}${ext}`;
+							const fileName = buildDownloadFilename(job.contentDid, baseTitle, ext);
 							const targetDir = join(
 								this.intakeRoot,
 								hostSlug(session.baseUrl),

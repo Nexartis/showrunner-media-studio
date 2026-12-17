@@ -56,6 +56,10 @@ function buildCueSheet(plan, catalog, corrections) {
 		const creatorDid = value('creatorDid');
 		const mediaDid = value('mediaDid');
 		const splitSheetDid = value('splitSheetDid');
+		const splitSheetId = value('splitSheetId') || splitSheetDid;
+		const splitAllocationVersionId = value('splitAllocationVersionId');
+		const compiledContentHash = value('compiledContentHash');
+		const compiledMediaHash = value('compiledMediaHash');
 		const sourceType = value('sourceType');
 		const originAttribution =
 			correction?.originAttribution ?? item?.originAttribution ?? undefined;
@@ -83,6 +87,10 @@ function buildCueSheet(plan, catalog, corrections) {
 			creatorDid,
 			...(mediaDid ? { mediaDid } : {}),
 			...(splitSheetDid ? { splitSheetDid } : {}),
+			...(splitSheetId ? { splitSheetId } : {}),
+			...(splitAllocationVersionId ? { splitAllocationVersionId } : {}),
+			...(compiledContentHash ? { compiledContentHash } : {}),
+			...(compiledMediaHash ? { compiledMediaHash } : {}),
 			...(sourceType ? { sourceType } : {}),
 			...(originAttribution !== undefined ? { originAttribution } : {}),
 			creatorName,

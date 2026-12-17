@@ -278,10 +278,12 @@ export function nextUpdatedAt(previous: string | undefined): string {
 	).toISOString();
 }
 
-export function openBrandingReviewStore(
-	path = process.env.MEDIA_STUDIO_BRANDING_DB_PATH ??
-		resolve(process.cwd(), '.media-studio/branding-reviews.db')
-) {
+export function resolveBrandingDatabasePath(): string {
+	return process.env.MEDIA_STUDIO_BRANDING_DB_PATH ??
+		resolve(process.cwd(), '.media-studio/branding-reviews.db');
+}
+
+export function openBrandingReviewStore(path = resolveBrandingDatabasePath()) {
 	mkdirSync(dirname(path), { recursive: true });
 	const db = new Database(path);
 	db.pragma('journal_mode = WAL');
