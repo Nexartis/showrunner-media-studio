@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Nexartis, LLC. All rights reserved.
 
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -127,6 +127,13 @@ describe('desktop startup and automatic disk maintenance', () => {
 		expect(fixture.sweep).toHaveBeenCalledExactlyOnceWith(
 			expect.objectContaining({ protectedPaths: ['upload.mp4', 'active-batch'], dryRun: false })
 		);
+	});
+
+	it('defers cleanup until existing render receipts have been recovered', async () => {
+		mkdirSync(join(dir, 'render-jobs'));
+		expect(() => pilot.runDiskSweep()).toThrow('compiler_cleanup_deferred');
+		await pilot.pollNow('scheduled');
+		expect(fixture.sweep).not.toHaveBeenCalled();
 	});
 
 	it('aborts before sweeping when a branding manifest cannot be verified', async () => {

@@ -55,7 +55,7 @@ import {
 } from './multi-source-catalog';
 import { getEmbeddedSignalRuntime, resolveSignalProviderEnv } from './signal-runtime';
 import { getShowrunnerBrandedUploadManager } from './showrunner-branded-upload';
-import { getOrCreateShowCompilerEngine } from './show-compiler/engine';
+import { canSweepCompilerOutput, getOrCreateShowCompilerEngine } from './show-compiler/engine';
 import {
 	DEFAULT_AUTO_DELETE_PUBLISHED_WHEELS,
 	DEFAULT_LOCAL_BRANDED_CACHE_LIMIT_GB,
@@ -737,13 +737,16 @@ export class ShowrunnerAutopilot {
 		const runtime = { ...process.env } as Record<string, unknown>;
 		const intakeRoot = resolveDesktopIntakeRoot();
 		const outDir = resolveShowCompilerOutDir(runtime);
+		const preview = dryRun || process.env.MEDIA_STUDIO_DISABLE_AUTOPILOT === '1';
+		if (!preview && !canSweepCompilerOutput(outDir)) throw new Error('compiler_cleanup_deferred');
 		const result = runDiskHygieneSweep({
 			intakeRoot,
 			outDir,
 			autoDeletePublishedWheels: this.config.autoDeletePublishedWheels,
 			localBrandedCacheLimitGb: this.config.localBrandedCacheLimitGb,
 			protectedPaths: this.collectActiveProtectedPaths(),
-			dryRun
+			stillSafe: () => canSweepCompilerOutput(outDir) && this.collectActiveProtectedPaths().length === 0,
+			dryRun: preview
 		});
 		if (!result.dryRun && result.freedBytes > 0) {
 			const freedGb = (result.freedBytes / 1_073_741_824).toFixed(2);

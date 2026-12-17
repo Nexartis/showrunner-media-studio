@@ -33,10 +33,8 @@ import {
 	markDesktopSessionNeedsReconnect,
 	readStoredDesktopSession,
 	refreshDesktopShowrunnerTokens,
-	resolveDesktopIntakeRoot,
 	type StoredDesktopShowrunnerSession
 } from './local-showrunner-session';
-import { archiveAndPrunePublishedWheelAsync, readDiskHygienePolicy } from './disk-hygiene';
 import { logger } from './logger';
 import { ClassifiedError, classifyHttpStatus, parseRetryAfterMs, withRetry } from './resilience';
 import { PLANE_HOSTS } from './studio-env';
@@ -487,6 +485,7 @@ class ShowrunnerWheelPublishManager {
 	}
 
 	async reconcileInterruptedJobs(outDir: string): Promise<number> {
+		if (process.env.MEDIA_STUDIO_DISABLE_AUTOPILOT === '1') return 0;
 		const transientPhases = new Set<WheelPublishPhase>([
 			'registering_playlist',
 			'probing_master',
@@ -582,7 +581,7 @@ class ShowrunnerWheelPublishManager {
 	 * `add-to-channel` the instant HLS transcoding finishes (zero operator clicks).
 	 */
 	ensureHlsWatcher(outDir: string, fetchFn: typeof fetch = fetch): void {
-		if (this.hlsWatchers.has(outDir)) return;
+		if (process.env.MEDIA_STUDIO_DISABLE_AUTOPILOT === '1' || this.hlsWatchers.has(outDir)) return;
 		const tick = async () => {
 			if (this.hlsPollInFlight.has(outDir)) return;
 			this.hlsPollInFlight.add(outDir);
@@ -636,7 +635,7 @@ class ShowrunnerWheelPublishManager {
 			}
 		}
 		const targetIds = compId ? (stored[compId] ? [compId] : []) : Object.keys(stored);
-		const pollCandidateIds = options.pollRemoteHls
+		const pollCandidateIds = options.pollRemoteHls && process.env.MEDIA_STUDIO_DISABLE_AUTOPILOT !== '1'
 			? targetIds.filter((id) => {
 					const rec = stored[id];
 					if (!rec?.playlistId) return false;
@@ -1076,17 +1075,8 @@ class ShowrunnerWheelPublishManager {
 		rec.message = `Live on ${rec.channelName} (${confirmedBroadcastDid}) and ready to schedule.`;
 		rec.updatedAt = new Date().toISOString();
 		await this.persistRecord(params.outDir, rec);
-		if (rec.phase === 'published_to_broadcaster' && rec.hlsStatus === 'ready') {
-			const policy = readDiskHygienePolicy(resolveDesktopIntakeRoot());
-			if (policy.autoDeletePublishedWheels) {
-				// Wheel is verified live on the channel with HLS ready and permanent R2 bytes;
-				// archive to configured published_archive storage (e.g. Synology NAS) and reclaim
-				// local SSD MP4s asynchronously without blocking the HTTP response.
-				void archiveAndPrunePublishedWheelAsync(params.outDir, params.compId).catch(() => {
-					// Non-fatal: periodic disk hygiene sweep will retry
-				});
-			}
-		}
+		// Attachment alone cannot prove that a reused compilation slot still
+		// contains the published master. Defer cleanup to the verified sweep.
 		return structuredClone(rec);
 	}
 

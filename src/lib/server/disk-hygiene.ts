@@ -1,18 +1,11 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Nexartis, LLC. All rights reserved.
 //
-// Automated Disk Space Management & Post-Publish Hygiene.
-// 1. Removes local broadcast wheel MP4s (both hardlinks + pre-master render) once a wheel
-//    is verified published & HLS-ready on the broadcaster channel, while preserving
-//    lightweight JSON/CSV manifests, cues, and mastering reports. When a `published_archive`
-//    storage volume (e.g. Synology NAS) is configured, fails CLOSED — archiving and verifying
-//    exact byte size before unlinking local SSD copies.
-// 2. Enforces a user-configured local storage cap (`localBrandedCacheLimitGb`) by
-//    evicting cloud-verified branded content and uploaded raw intake downloads oldest-first
-//    (LRU), while strictly protecting any file referenced by an active/unpublished wheel
-//    or pending Brand & Label Review item (fail-closed on state parse errors).
-// 3. Maintains a lightweight evicted-intake ledger so Auto-Pilot never re-downloads
-//    already-uploaded content after local eviction.
+// Cleanup retains raw intake, pre-masters, alternate deliveries and receipts.
+// Published master removal requires verified delivery bytes and both hardlinks.
+// When configured, the archive must also pass verification before unlinking.
+// The local cap is a target. Only unchanged verified branded copies and old,
+// unreferenced Showrunner cache files can be evicted.
 
 import { randomUUID } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
@@ -45,7 +38,15 @@ export interface EvictedIntakeLedger {
 	titleCreatorKeys: string[];
 }
 
+/** Capture this before reading upload bytes, not after a delayed cloud response. */
+export function brandedFileIdentity(st: ReturnType<typeof statSync>): string | undefined {
+	if (!st?.isFile() || !st.ino || st.size <= 0) return undefined;
+	return [st.dev, st.ino, st.size, st.mtimeMs, st.ctimeMs].join(':');
+}
+
 export interface CloudVerifiedBrandedEntry {
+	brandedIdentity?: string;
+	brandedSha256?: string;
 	sourcePath: string;
 	brandedPath?: string | null;
 	contentDid?: string | null;
@@ -61,6 +62,8 @@ export interface DiskHygieneSweepOptions {
 	localBrandedCacheLimitGb: number;
 	activeCompIds?: Iterable<string>;
 	protectedPaths?: Iterable<string>;
+	/** Check for new render reservations, uploads or branding after asynchronous archival. */
+	stillSafe?: () => boolean;
 	/** Grace period protecting newly downloaded/hydrated showrunner-cache clips from mid-render LRU eviction (default: 60 min). */
 	minShowrunnerCacheAgeMs?: number;
 	dryRun?: boolean;
@@ -411,15 +414,11 @@ export async function archiveAndPrunePublishedWheelAsync(
 }
 
 /**
- * Returns the set of resolved local file paths referenced by active or unpublished wheels
+ * Returns the set of resolved local file paths referenced by current wheels
  * (including `items`, legacy `clipIds`, and `bookends`), or `null` if state cannot be parsed
  * (fail-closed: callers MUST abort eviction when `null` is returned).
  */
-function collectProtectedCompilationPaths(
-	outDir: string,
-	publishedCompIds: Set<string>,
-	activeCompIds: Set<string>
-): Set<string> | null {
+function collectProtectedCompilationPaths(outDir: string): Set<string> | null {
 	const protectedPaths = new Set<string>();
 	const statePath = join(outDir, 'state-v2.json');
 	const catalogPath = join(outDir, 'catalog-v2.json');
@@ -442,9 +441,8 @@ function collectProtectedCompilationPaths(
 			if (item?.id) byId.set(item.id, item);
 		}
 		for (const comp of state.comps ?? []) {
-			if (!comp?.id) continue;
-			// Protect every unpublished wheel AND every actively rendering wheel (even if previously published)
-			if (publishedCompIds.has(comp.id) && !activeCompIds.has(comp.id)) continue;
+			// A published slot can be reused. Keep inputs for all current plans.
+			if (!comp?.id) return null;
 			const referencedIds = new Set<string>();
 			for (const cue of comp.items ?? []) {
 				if (cue?.id) referencedIds.add(cue.id);
@@ -457,7 +455,8 @@ function collectProtectedCompilationPaths(
 			}
 			for (const refId of referencedIds) {
 				const catItem = byId.get(refId);
-				if (catItem?.path) protectedPaths.add(resolve(catItem.path));
+				if (!catItem) return null;
+				if (catItem.path) protectedPaths.add(resolve(catItem.path));
 				if (catItem?.browserPreview?.path) protectedPaths.add(resolve(catItem.browserPreview.path));
 			}
 		}
@@ -499,35 +498,13 @@ function readPublishedCompIds(outDir: string): Set<string> {
 	return published;
 }
 
-function readCloudLibraryIndexDids(outDir: string): Set<string> {
-	const dids = new Set<string>();
-	const idxPath = join(outDir, 'showrunner-cache', 'library-index.json');
-	if (!existsSync(idxPath)) return dids;
-	try {
-		const parsed = JSON.parse(readFileSync(idxPath, 'utf8')) as {
-			items?: Array<{ contentDid?: string }>;
-		};
-		for (const item of parsed.items ?? []) {
-			if (typeof item?.contentDid === 'string' && item.contentDid.startsWith('did:')) {
-				dids.add(didEquivalenceKey(item.contentDid));
-			}
-		}
-	} catch {
-		// Ignore malformed index
-	}
-	return dids;
-}
-
 /**
  * Runs a full automated disk hygiene pass:
  *   1. If `autoDeletePublishedWheels` is enabled, prunes local wheel MP4s for verified-live wheels
  *      (non-blocking: kicks off async NAS archival if `published_archive` storage is configured).
  *   2. If `localBrandedCacheLimitGb > 0` and local media cache exceeds the user-configured cap,
- *      evicts oldest-first (LRU):
- *        (a) raw intake downloads whose branded version is verified in cloud,
- *        (b) superseded duplicate branded renders (keeping newest only),
- *        (c) cloud-verified branded renders,
- *        (d) unreferenced `showrunner-cache` clips.
+ *      evicts unchanged verified branded files and unreferenced cache clips oldest-first.
+ *      A branded upload does not verify the original or other copies with the same DID.
  *      Strictly protects active/unpublished compilations, active upload/rebrand files, and
  *      unverified local files. Fails closed if compilation state cannot be parsed.
  */
@@ -539,7 +516,7 @@ export function runDiskHygieneSweep(opts: DiskHygieneSweepOptions): DiskHygieneS
 	}
 	const activeSet = new Set<string>(opts.activeCompIds ?? []);
 	const publishedCompIds = readPublishedCompIds(opts.outDir);
-	const protectedPaths = collectProtectedCompilationPaths(opts.outDir, publishedCompIds, activeSet);
+	const protectedPaths = collectProtectedCompilationPaths(opts.outDir);
 
 	const publishedWheelsPruned: string[] = [];
 	let freedBytes = 0;
@@ -553,7 +530,7 @@ export function runDiskHygieneSweep(opts: DiskHygieneSweepOptions): DiskHygieneS
 			const pruned = prunePublishedWheelArtifacts(opts.outDir, compId, { dryRun });
 			if (pruned.skippedAwaitingArchive && !dryRun) {
 				// Trigger async non-blocking archive-then-prune in background
-				void archiveAndPrunePublishedWheelAsync(opts.outDir, compId).catch(() => {});
+				void archiveAndPrunePublishedWheelAsync(opts.outDir, compId, opts.stillSafe).catch(() => {});
 				continue;
 			}
 			if (pruned.removedFiles.length > 0) {
@@ -576,29 +553,17 @@ export function runDiskHygieneSweep(opts: DiskHygieneSweepOptions): DiskHygieneS
 		cacheFiles.reduce((acc, f) => acc + f.size, 0);
 	let currentBytes = localCacheBytesBefore;
 
-	let rawIntakeRemoved = 0;
-	let supersededBrandedRemoved = 0;
+	const rawIntakeRemoved = 0;
+	const supersededBrandedRemoved = 0;
 	let brandedCacheEvicted = 0;
 	let showrunnerCacheEvicted = 0;
 
 	// Fail closed: if state-v2/catalog-v2 could not be parsed, skip Pass 2 LRU eviction completely
 	if (protectedPaths !== null && limitBytes > 0 && currentBytes > limitBytes) {
 		const cloudVerified = readCloudVerifiedBranded(opts.intakeRoot);
-		const cloudIndexDids = readCloudLibraryIndexDids(opts.outDir);
-		const cloudSourcePaths = new Set(cloudVerified.map((e) => resolve(e.sourcePath)));
-		const cloudBrandedPaths = new Set(
-			cloudVerified.filter((e) => e.brandedPath).map((e) => resolve(e.brandedPath!))
-		);
-		const cloudDids = new Set<string>([
-			...cloudIndexDids,
-			...cloudVerified
-				.map((e) => didEquivalenceKey(e.contentDid))
-				.filter((d): d is string => Boolean(d))
-		]);
 		const verifiedByPath = new Map<string, CloudVerifiedBrandedEntry>();
 		for (const entry of cloudVerified) {
-			verifiedByPath.set(resolve(entry.sourcePath), entry);
-			if (entry.brandedPath) verifiedByPath.set(resolve(entry.brandedPath), entry);
+			if (entry?.brandedPath) verifiedByPath.set(resolve(entry.brandedPath), entry);
 		}
 
 		const evictedLedgerBatch: Array<{
@@ -636,62 +601,22 @@ export function runDiskHygieneSweep(opts: DiskHygieneSweepOptions): DiskHygieneS
 			return true;
 		};
 
-		// Priority A: Evict raw unbranded intake downloads whose branded version is already in cloud
-		const rawCandidates = intakeFiles
-			.filter((f) => !f.path.includes('/_branded_curated_'))
-			.filter((f) => {
-				if (cloudSourcePaths.has(f.path)) return true;
-				const did = extractContentDidFromFileName(f.path);
-				return Boolean(did && cloudDids.has(didEquivalenceKey(did)));
-			})
-			.sort((a, b) => a.mtimeMs - b.mtimeMs);
-		for (const file of rawCandidates) {
+		// A DID, label or newer timestamp is not evidence that an older file
+		// was backed up. Never infer custody of the original from a branded upload.
+		for (const file of intakeFiles.sort((a, b) => a.mtimeMs - b.mtimeMs)) {
 			if (currentBytes <= limitBytes) break;
-			if (evictFile(file.path, file.size)) rawIntakeRemoved += 1;
+			if (!file.path.includes('/_branded_curated_')) continue;
+			const receipt = verifiedByPath.get(file.path);
+			if (!receipt?.brandedIdentity || !/^[a-f0-9]{64}$/iu.test(receipt.brandedSha256 ?? '')) continue;
+			try {
+				if (brandedFileIdentity(statSync(file.path)) !== receipt.brandedIdentity) continue;
+			} catch {
+				continue;
+			}
+			if (evictFile(file.path, file.size)) brandedCacheEvicted += 1;
 		}
 
-		// Priority B: Evict older superseded branded copies (same content DID, keeping newest only)
-		if (currentBytes > limitBytes) {
-			const brandedByDid = new Map<string, Array<{ path: string; size: number; mtimeMs: number }>>();
-			for (const f of intakeFiles) {
-				if (!f.path.includes('/_branded_curated_')) continue;
-				const did = extractContentDidFromFileName(f.path);
-				if (!did) continue;
-				const key = didEquivalenceKey(did);
-				const list = brandedByDid.get(key) ?? [];
-				list.push(f);
-				brandedByDid.set(key, list);
-			}
-			const superseded: Array<{ path: string; size: number; mtimeMs: number }> = [];
-			for (const list of brandedByDid.values()) {
-				if (list.length <= 1) continue;
-				list.sort((a, b) => b.mtimeMs - a.mtimeMs);
-				superseded.push(...list.slice(1));
-			}
-			superseded.sort((a, b) => a.mtimeMs - b.mtimeMs);
-			for (const file of superseded) {
-				if (currentBytes <= limitBytes) break;
-				if (evictFile(file.path, file.size)) supersededBrandedRemoved += 1;
-			}
-		}
-
-		// Priority C: Evict cloud-uploaded branded videos oldest-first (LRU) while over user cap
-		if (currentBytes > limitBytes) {
-			const cloudBrandedCandidates = intakeFiles
-				.filter((f) => f.path.includes('/_branded_curated_'))
-				.filter((f) => {
-					if (cloudBrandedPaths.has(f.path)) return true;
-					const did = extractContentDidFromFileName(f.path);
-					return Boolean(did && cloudDids.has(didEquivalenceKey(did)));
-				})
-				.sort((a, b) => a.mtimeMs - b.mtimeMs);
-			for (const file of cloudBrandedCandidates) {
-				if (currentBytes <= limitBytes) break;
-				if (evictFile(file.path, file.size)) brandedCacheEvicted += 1;
-			}
-		}
-
-		// Priority D: Evict unreferenced showrunner-cache clips oldest-first (already permanent in R2),
+		// Evict unreferenced showrunner-cache clips oldest-first (already permanent in R2),
 		// preserving freshly downloaded/hydrated files within the grace window (default 60 min) so
 		// multi-clip compilation hydration never loses clip #1 while downloading clip #4.
 		if (currentBytes > limitBytes) {

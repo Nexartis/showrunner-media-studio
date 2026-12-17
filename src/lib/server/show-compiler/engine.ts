@@ -51,7 +51,7 @@ import {
 } from '../../show-compiler/analytics.ts';
 import { writeJsonAtomic } from '../atomic-file.ts';
 import { resolveDisplayDimensions, scanIncomingVideos, type VideoStreamProbeLike } from '../branding-inventory.ts';
-import { brandingStore, getActiveRebrandProtectedPaths, resolveIncomingRoot } from '../branding-service.ts';
+import { brandingStore, resolveIncomingRoot } from '../branding-service.ts';
 import { resolveArtifactRoot, resolveMediaRoots } from '../media-boundary.ts';
 import { listExternalDriveEntries, probeExternalDriveVideo } from './external-drive.ts';
 import { getShowrunnerBrandedUploadManager } from '../showrunner-branded-upload.ts';
@@ -66,13 +66,11 @@ import {
 	fetchBroadcastChannels,
 	getShowrunnerWheelPublishManager
 } from '../showrunner-wheel-publish.ts';
-import { readDiskHygienePolicy, runDiskHygieneSweep } from '../disk-hygiene.ts';
 import {
 	absorbDesktopSetCookieRotation,
 	buildDesktopAuthHeaders,
 	ensureFreshDesktopSession,
-	readStoredDesktopSession,
-	resolveDesktopIntakeRoot
+	readStoredDesktopSession
 } from '../local-showrunner-session.ts';
 import {
 	BROADCAST_TRANSITION_TEMPLATES,
@@ -283,6 +281,7 @@ export interface ShowCompilerEngineOptions {
 
 export interface ShowCompilerEngine {
 	readonly out: string;
+	canSweep(): boolean;
 	handle(request: Request, subPath: string): Promise<Response>;
 }
 
@@ -439,6 +438,7 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 	let correctionWrite: Promise<unknown> = Promise.resolve();
 	let stateWrite: Promise<unknown> = Promise.resolve();
 	let recoveredPromise: Promise<void> | null = null;
+	let recoveredRenders = false;
 	const activeRenders = new Map<string, { log: string | null; local: boolean }>();
 
 	const jsonCache = new Map<string, { signature: string; value: any }>();
@@ -2242,6 +2242,8 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 			recoveredPromise = recoverActiveJobs(OUT)
 				.then(async (recovered: Map<string, string>) => {
 					for (const [compId, log] of recovered) activeRenders.set(compId, { log, local: false });
+					recoveredRenders = true;
+					if (process.env.MEDIA_STUDIO_DISABLE_AUTOPILOT === '1') return;
 					const publishManager = getShowrunnerWheelPublishManager();
 					await publishManager.reconcileInterruptedJobs(OUT);
 					const pendingHls = Object.values(publishManager.getPersistedRecords?.(OUT) ?? {}).some(
@@ -5151,29 +5153,7 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 							}
 						})();
 					});
-					if (!review && process.env.MEDIA_STUDIO_DISABLE_AUTOPILOT !== '1') {
-						// Run hygiene asynchronously right after returning 202 so Approve, Render & Publish
-						// responds instantaneously while protecting active renders from eviction.
-						setImmediate(() => {
-							try {
-								const intakeRoot = resolveDesktopIntakeRoot();
-								const policy = readDiskHygienePolicy(intakeRoot);
-								runDiskHygieneSweep({
-									intakeRoot,
-									outDir: OUT,
-									autoDeletePublishedWheels: policy.autoDeletePublishedWheels,
-									localBrandedCacheLimitGb: policy.localBrandedCacheLimitGb,
-									activeCompIds: selectedWork,
-									protectedPaths: [
-										...getShowrunnerBrandedUploadManager().getActiveUploadPaths(),
-										...getActiveRebrandProtectedPaths()
-									]
-								});
-							} catch (sweepErr) {
-								console.error('[show-compiler] pre-render disk hygiene sweep failed:', sweepErr);
-							}
-						});
-					}
+					// Do not launch competing cleanup while a render is reserved or running.
 					return jsonResponse(202, {
 						ok: true,
 						started: true,
@@ -5292,10 +5272,18 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 		}
 	}
 
-	return { out: OUT, handle };
+	return { out: OUT, handle, canSweep: () => recoveredRenders && activeRenders.size === 0 };
 }
 
 const engines = new Map<string, ShowCompilerEngine>();
+
+/** Do not trigger recovery or start watchers to answer a cleanup check. */
+export function canSweepCompilerOutput(out: string): boolean {
+	const root = resolve(out);
+	const matching = [...engines.values()].filter((engine) => engine.out === root);
+	if (matching.length === 0) return !existsSync(join(root, 'render-jobs'));
+	return matching.every((engine) => engine.canSweep());
+}
 
 export function getOrCreateShowCompilerEngine(options: ShowCompilerEngineOptions): ShowCompilerEngine {
 	const key = JSON.stringify([
