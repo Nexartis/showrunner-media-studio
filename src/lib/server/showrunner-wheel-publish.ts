@@ -892,7 +892,11 @@ class ShowrunnerWheelPublishManager {
 				deferred?: boolean;
 				error?: string;
 				message?: string;
-				data?: { channelId?: string; broadcast?: { broadcastDid?: string } };
+				data?: {
+					playlistId?: string;
+					channelId?: string;
+					broadcast?: { id?: string; broadcastDid?: string; channelId?: string };
+				};
 			};
 			return { res, body };
 		};
@@ -958,9 +962,13 @@ class ShowrunnerWheelPublishManager {
 			}
 		}
 
-		// Showrunner returns HTTP 409 with `deferred: true` while HLS is still encoding.
-		// Treat that as a valid queued attachment and start the autonomous HLS watcher.
-		if (body.deferred === true) {
+		// MusicVideoShow queues an intent. Core Showrunner returns WHEEL_NOT_READY
+		// before creating an intent. In both cases a pending encode needs a watcher.
+		const waitingForHls =
+			res.status === 409 &&
+			body.success === false &&
+			(body.deferred === true || (body.code === 'WHEEL_NOT_READY' && rec.hlsStatus === 'pending'));
+		if (waitingForHls) {
 			rec.channelId = params.channelId;
 			rec.channelName = params.channelName ?? rec.channelName ?? params.channelId;
 			rec.channelAttachStatus = 'deferred_pending_hls';
@@ -974,13 +982,19 @@ class ShowrunnerWheelPublishManager {
 			return structuredClone(rec);
 		}
 
-		const returnedBroadcastDid = body.data?.broadcast?.broadcastDid;
+		// Both Showrunner endpoints echo the saved playlist and channel. A
+		// different publication cannot authorize cleanup of this wheel.
+		const broadcast = body.data?.broadcast;
+		const returnedBroadcastDid = broadcast?.broadcastDid;
 		if (
 			res.ok &&
 			body.success === true &&
 			body.deferred === false &&
-			(body.data?.channelId === undefined || body.data.channelId === params.channelId) &&
+			body.data?.playlistId === rec.playlistId &&
+			body.data.channelId === params.channelId &&
 			typeof returnedBroadcastDid === 'string' &&
+			broadcast?.id === returnedBroadcastDid &&
+			(broadcast.channelId == null || broadcast.channelId === params.channelId) &&
 			parseOcmeWebvhDid(returnedBroadcastDid)?.entityType === 'broadcast'
 		) {
 			confirmedBroadcastDid = returnedBroadcastDid;

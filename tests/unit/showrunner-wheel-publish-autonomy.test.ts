@@ -83,7 +83,10 @@ describe('showrunner-wheel-publish autonomous 1-approval pipeline', () => {
 		expect(result.channels[0]?.id).toBe('channel-prod-default');
 	});
 
-	it('treats 409 deferred:true as deferred_pending_hls and auto-attaches when HLS hits ready', async () => {
+	it.each([
+		{ deferred: true },
+		{ code: 'WHEEL_NOT_READY', informational: true }
+	])('waits after HTTP 409 %j and auto-attaches when HLS hits ready', async (pendingReply) => {
 		const outDir = join(workDir, 'out');
 		const playlistId = 'did:webvh:test:playlist:auto1';
 		const seedRecord: CompilationBroadcastRecord = {
@@ -135,7 +138,7 @@ describe('showrunner-wheel-publish autonomous 1-approval pipeline', () => {
 					return new Response(
 						JSON.stringify({
 							success: false,
-							deferred: true,
+							...pendingReply,
 							error: 'Queued — retry Add to Channel after HLS is ready.'
 						}),
 						{ status: 409, headers: { 'content-type': 'application/json' } }
@@ -181,7 +184,15 @@ describe('showrunner-wheel-publish autonomous 1-approval pipeline', () => {
 		const attach = () => mgr.attachChannel({
 			outDir, compId: 'comp-99', channelId: 'channel-prod-default', fetchFn: mockFetch
 		});
+		const broadcastDid = 'did:webvh:prod.ocmeregistry.com:broadcast:auto-live-1';
+		const channelId = 'channel-prod-default';
+		const broadcast = { id: broadcastDid, broadcastDid, channelId };
 		for (const partialReply of [
+			{ success: true, deferred: false, data: { playlistId: 'other', channelId, broadcast } },
+			{ success: true, deferred: false, data: { playlistId, broadcast } },
+			{ success: true, deferred: false, data: { channelId, broadcast } },
+			{ success: true, deferred: false, data: { playlistId, channelId, broadcast: { ...broadcast, channelId: 'other' } } },
+			{ success: true, deferred: false, data: { playlistId, channelId, broadcast: { ...broadcast, id: 'other' } } },
 			{ success: true, deferred: false },
 			{ success: true, deferred: false, data: { broadcast: { id: 'opaque-id' } } },
 			{ success: true, deferred: false, data: { channelId: 'wrong', broadcast: {
@@ -193,10 +204,7 @@ describe('showrunner-wheel-publish autonomous 1-approval pipeline', () => {
 		}
 		expect(archiveAndPrunePublishedWheelAsync).not.toHaveBeenCalled();
 
-		const broadcastDid = 'did:webvh:prod.ocmeregistry.com:broadcast:auto-live-1';
-		attachmentReply = { success: true, deferred: false, data: {
-			channelId: 'channel-prod-default', broadcast: { broadcastDid }
-		} };
+		attachmentReply = { success: true, deferred: false, data: { playlistId, channelId, broadcast } };
 		const attached = await attach();
 		expect(attached).toMatchObject({ phase: 'published_to_broadcaster', channelAttachStatus: 'published', broadcastDid });
 		expect(archiveAndPrunePublishedWheelAsync).toHaveBeenCalledExactlyOnceWith(outDir, 'comp-99');
