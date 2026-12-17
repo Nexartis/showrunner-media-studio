@@ -244,16 +244,32 @@ on a receiver with the renewal fix.
      pnpm run handoff:validate --handoff compilations/<compilationId>/showrunner-playlist-handoff.json
    ```
 
-   - Call `showrunner_save_compilation` with `handoff.saveCompilation`.
-   - Read `playlistId` and `playlistDid` from the response.
-   - Call `showrunner_upload_media` with `handoff.wheelUpload`, substituting the
-     returned id and DID.
+   - Call `showrunner_save_compilation` with `handoff.saveCompilation`. Require
+     an approved playlist and read `playlistId` and `playlistDid` from the response.
+   - Call `showrunner_upload_media` with `handoff.wheelUpload`, substituting both
+     IDs. The upload uses `localPath` and the supplied whole-second duration.
+     For an older `filePath`-only handoff, map the verified path to `localPath`
+     and use a positive whole-second duration from the verified final artifact.
+     Regenerate an older handoff that asks the save operation to publish.
+   - Check that the upload hash and byte count match the artifact and that
+     `registration.data` confirms the link to the saved playlist. Query
+     `playlists.wheel_status` with that playlist ID and wait for HLS `ready`.
 
-   These are Showrunner MCP tools, not tools of this server. Media Studio does
-   not observe the publication result and must not display one.
+8. **Broadcast (external)** — when `handoff.publish` is present and HLS is ready,
+   substitute the saved playlist ID and pass the descriptor to
+   `showrunner_execute`. Verify the channel before submitting. Show resolves
+   the broadcaster from its deployment. Save the complete MCP tool result
+   with its `structuredContent` to verify the publication receipt offline.
 
-8. **Broadcast (external)** — confirm HLS status `ready`, the channel binding
-   and the scheduled slot. The channel runtime owns the playout fallback.
+   ```bash
+   SHOWRUNNER_UPLOAD_ROOTS="<abs upload root>[:<abs root>...]" \
+     pnpm run handoff:validate --handoff "<handoff.json>" \
+     --publication-receipt "<execute-result.json>" --playlist-id "<saved playlist id>"
+   ```
+
+   Publication requires the exact playlist and channel and the Registry
+   Broadcast DID. The Studio finalization response reports `handoff_ready`.
+   Confirm the scheduled slot separately on the broadcaster.
 
 ## Refusal classes in this repository
 
