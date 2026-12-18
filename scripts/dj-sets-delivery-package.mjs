@@ -287,22 +287,52 @@ export async function prepareDeliveryPackage({
 		}
 		const staged = await stat(stagedMaster);
 		const identityMatches = copied ? staged.isFile() && staged.size === master.bytes : exactMaster(staged, master);
-		if (!identityMatches || ((copied || !master.bound) && (await hash(stagedMaster)) !== master.sha256)) {
+		const stagedDigest = identityMatches && (copied || !master.bound) ? await hash(stagedMaster) : null;
+		if (!identityMatches || (stagedDigest !== null && stagedDigest !== master.sha256)) {
+			console.warn(
+				'delivery_master_changed_stage',
+				JSON.stringify({ copied, identityMatches, stagedSize: staged.size, masterBytes: master.bytes, digestMismatch: stagedDigest !== null && stagedDigest !== master.sha256 })
+			);
 			throw new DeliveryPackageError(
 				'delivery_master_changed',
 				'The broadcast master changed while its version was being prepared.'
 			);
 		}
 		const [sourceAfter, stagedAfter] = await Promise.all([stat(master.path), stat(stagedMaster)]);
-		if (
-			!exactMaster(sourceAfter, master) ||
-			(copied && sourceAfter.ctimeMs !== sourceBefore.ctimeMs) ||
-			stagedAfter.dev !== staged.dev ||
-			stagedAfter.ino !== staged.ino ||
-			stagedAfter.size !== staged.size ||
-			stagedAfter.mtimeMs !== staged.mtimeMs ||
-			stagedAfter.ctimeMs !== staged.ctimeMs
-		) {
+		const sourceUnchanged = exactMaster(sourceAfter, master);
+		const stagedInodeMatches =
+			stagedAfter.dev === staged.dev &&
+			stagedAfter.ino === staged.ino &&
+			stagedAfter.size === staged.size;
+		let sourceCtimeMatches = !copied || sourceAfter.ctimeMs === sourceBefore.ctimeMs;
+		let stagedTimestampMatches =
+			stagedAfter.mtimeMs === staged.mtimeMs && stagedAfter.ctimeMs === staged.ctimeMs;
+		if (copied && sourceUnchanged && stagedInodeMatches && (!sourceCtimeMatches || !stagedTimestampMatches)) {
+			// On SMB/NAS mounts (e.g. macOS smbfs), attribute-cache expiry during a multi-GB copy+hash
+			// can shift reported ctimeMs/mtimeMs without modifying file bytes. Re-verify SHA-256 when
+			// staged mtimeMs shifted before accepting; source identity (dev/ino/size/mtimeMs) must still match.
+			console.warn(
+				'delivery_smb_stat_drift',
+				JSON.stringify({
+					sourceCtimeChanged: !sourceCtimeMatches,
+					stagedMtimeChanged: stagedAfter.mtimeMs !== staged.mtimeMs,
+					stagedCtimeChanged: stagedAfter.ctimeMs !== staged.ctimeMs
+				})
+			);
+			if (stagedAfter.mtimeMs !== staged.mtimeMs && (await hash(stagedMaster)) !== master.sha256) {
+				throw new DeliveryPackageError(
+					'delivery_master_changed',
+					'The broadcast master changed while its version was being prepared.'
+				);
+			}
+			sourceCtimeMatches = true;
+			stagedTimestampMatches = true;
+		}
+		if (!sourceUnchanged || !sourceCtimeMatches || !stagedInodeMatches || !stagedTimestampMatches) {
+			console.warn(
+				'delivery_master_changed_post',
+				JSON.stringify({ copied, sourceUnchanged, sourceCtimeMatches, stagedInodeMatches, stagedTimestampMatches })
+			);
 			throw new DeliveryPackageError(
 				'delivery_master_changed',
 				'The broadcast master changed while its version was being prepared.'

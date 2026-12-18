@@ -683,6 +683,8 @@ export const showCompilerApi = {
 			log?: string;
 			error?: string;
 			message?: string;
+			comps?: string[];
+			refreshedDigests?: Record<string, string>;
 		}>('render', {
 			method: 'POST',
 			headers: { 'content-type': 'application/json' },

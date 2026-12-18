@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Nexartis, LLC. All rights reserved.
 
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -16,6 +16,7 @@ const prevEnv = {
 	MEDIA_STUDIO_DESKTOP_RUNTIME: process.env.MEDIA_STUDIO_DESKTOP_RUNTIME,
 	MEDIA_STUDIO_DB_PATH: process.env.MEDIA_STUDIO_DB_PATH,
 	MEDIA_STUDIO_WORKING_STORAGE: process.env.MEDIA_STUDIO_WORKING_STORAGE,
+	MEDIA_STUDIO_STORAGE_CONFIG_PATH: process.env.MEDIA_STUDIO_STORAGE_CONFIG_PATH,
 	MEDIA_STUDIO_ARTIFACT_ROOT: process.env.MEDIA_STUDIO_ARTIFACT_ROOT,
 	DJ_SETS_OUT: process.env.DJ_SETS_OUT
 };
@@ -66,7 +67,7 @@ describe('GET /api/local/readiness', () => {
 			schema: 'studio-working-storage/v1',
 			locationId: 'missing-nas',
 			volume: '/Volumes/NonExistentStudioShare',
-			identity: 'id-123',
+			identity: '11111111-1111-4111-8111-111111111111',
 			workspace: 'studio-test'
 		});
 
@@ -91,5 +92,56 @@ describe('GET /api/local/readiness', () => {
 			'codrive_and_automation'
 		]);
 		expect(body.checks.find((c) => c.id === 'working_storage')?.status).toBe('action_required');
+	});
+
+	it('reports mounted-but-unreadable storage accurately instead of offline when the location itself is reachable', async () => {
+		const dir = mkdtempSync(join(tmpdir(), 'aimvs-readiness-mounted-'));
+		tempDirs.push(dir);
+		const storageCfg = join(dir, 'storage-locations.json');
+		writeFileSync(
+			storageCfg,
+			JSON.stringify({
+				schema: 'aimvs-storage-locations/v1',
+				updatedAt: new Date().toISOString(),
+				locations: [
+					{
+						id: 'mounted-local',
+						label: 'Studio Share',
+						path: dir,
+						kind: 'local',
+						smbUrl: null,
+						roles: ['media_library'],
+						enabled: true,
+						maxScanDepth: 2,
+						addedAt: new Date().toISOString(),
+						updatedAt: new Date().toISOString()
+					}
+				]
+			})
+		);
+		process.env.MEDIA_STUDIO_DESKTOP_RUNTIME = '1';
+		process.env.MEDIA_STUDIO_DB_PATH = join(dir, 'studio.db');
+		process.env.MEDIA_STUDIO_STORAGE_CONFIG_PATH = storageCfg;
+		process.env.MEDIA_STUDIO_ARTIFACT_ROOT = join(dir, 'artifacts');
+		process.env.DJ_SETS_OUT = join(dir, 'dj-sets');
+		// Point working storage at the existing dir without its workspace marker so loc.online is true while ws.online is false.
+		process.env.MEDIA_STUDIO_WORKING_STORAGE = JSON.stringify({
+			schema: 'studio-working-storage/v1',
+			locationId: 'mounted-local',
+			volume: dir,
+			identity: '22222222-2222-4222-8222-222222222222',
+			workspace: 'missing-workspace'
+		});
+
+		const res = await GET(makeEvent());
+		expect(res.status).toBe(200);
+		const body = (await res.json()) as {
+			checks: Array<{ id: string; status: string; summary: string; action?: { kind: string } }>;
+		};
+		const ws = body.checks.find((c) => c.id === 'working_storage');
+		expect(ws?.status).toBe('action_required');
+		expect(ws?.summary).toContain('is mounted');
+		expect(ws?.summary).not.toContain('is offline');
+		expect(ws?.action?.kind).toBe('open_storage');
 	});
 });

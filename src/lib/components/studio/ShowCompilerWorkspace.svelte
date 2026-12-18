@@ -2768,6 +2768,7 @@
 		try {
 			const savedOk = await flushSave();
 			if (!savedOk) return;
+			const submitRevision = revision;
 			const expectedDigests: Record<string, string> = {};
 			for (const id of opts.comps) {
 				const digest = planByCompId.get(id)?.plan?.digest;
@@ -2777,18 +2778,53 @@
 				}
 				expectedDigests[id] = digest;
 			}
-			const res = await showCompilerApi.startRender({
-				comps: opts.comps,
-				revision,
-				expectedDigests,
-				purpose: opts.purpose,
-				audio: opts.audio,
-				video: opts.video,
-				target: opts.target ?? 'broadcast',
-				autoPublish: opts.autoPublish,
-				channelId: opts.channelId,
-				channelName: opts.channelName
-			});
+			const sendRender = (digests: Record<string, string>) =>
+				showCompilerApi.startRender({
+					comps: opts.comps,
+					revision: submitRevision,
+					expectedDigests: digests,
+					purpose: opts.purpose,
+					audio: opts.audio,
+					video: opts.video,
+					target: opts.target ?? 'broadcast',
+					autoPublish: opts.autoPublish,
+					channelId: opts.channelId,
+					channelName: opts.channelName
+				});
+			let res = await sendRender(expectedDigests);
+			if (
+				!res.ok &&
+				res.status === 409 &&
+				res.data.error === 'render_plan_changed' &&
+				res.data.refreshedDigests &&
+				typeof res.data.refreshedDigests === 'object'
+			) {
+				// Hydrating cloud clips updates cached SHA-256 digests without changing the saved running order.
+				// Re-check state.revision and retry once automatically only when the revision is unchanged.
+				setStatus('Cloud clips hydrated — confirming updated digest and starting render…', 'info');
+				const [stateRes, planRes] = await Promise.all([
+					showCompilerApi.fetchState(),
+					showCompilerApi.fetchPlan()
+				]);
+				if (stateRes.ok && planRes.ok && stateRes.data.revision === submitRevision) {
+					planStatus = planRes.data;
+					const freshComps = planRes.data.comps ?? [];
+					const refreshedDigests: Record<string, string> = {};
+					let allValid = true;
+					for (const id of opts.comps) {
+						const digest = freshComps.find((entry) => entry.compId === id)?.plan?.digest;
+						if (typeof digest === 'string' && digest) {
+							refreshedDigests[id] = digest;
+						} else {
+							allValid = false;
+							break;
+						}
+					}
+					if (allValid) {
+						res = await sendRender(refreshedDigests);
+					}
+				}
+			}
 			if (!res.ok) {
 				setStatus(res.data.message ?? res.data.error ?? 'Render refused.', 'error');
 				return;
