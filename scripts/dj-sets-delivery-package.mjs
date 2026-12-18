@@ -192,6 +192,18 @@ function exactMaster(info, master) {
 	);
 }
 
+/** @param {import('node:fs').Stats} before @param {import('node:fs').Stats} after */
+function unchangedDuringRecheck(before, after) {
+	return (
+		after.isFile() &&
+		after.dev === before.dev &&
+		after.ino === before.ino &&
+		after.size === before.size &&
+		after.mtimeMs === before.mtimeMs &&
+		after.ctimeMs === before.ctimeMs
+	);
+}
+
 /** @param {{ out: string; compId: string; revision: number; correctionsRevision: number; plan: any; catalog: any; corrections: Record<string, any>; master: any }} params */
 export async function prepareDeliveryPackage({
 	out,
@@ -308,9 +320,8 @@ export async function prepareDeliveryPackage({
 		let stagedTimestampMatches =
 			stagedAfter.mtimeMs === staged.mtimeMs && stagedAfter.ctimeMs === staged.ctimeMs;
 		if (copied && sourceUnchanged && stagedInodeMatches && (!sourceCtimeMatches || !stagedTimestampMatches)) {
-			// On SMB/NAS mounts (e.g. macOS smbfs), attribute-cache expiry during a multi-GB copy+hash
-			// can shift reported ctimeMs/mtimeMs without modifying file bytes. Re-verify SHA-256 when
-			// staged mtimeMs shifted before accepting; source identity (dev/ino/size/mtimeMs) must still match.
+			// SMB attribute caches can report timestamp drift during a copy. Rehash each
+			// affected file, including ctime-only changes, and require a stable recheck.
 			console.warn(
 				'delivery_smb_stat_drift',
 				JSON.stringify({
@@ -319,14 +330,11 @@ export async function prepareDeliveryPackage({
 					stagedCtimeChanged: stagedAfter.ctimeMs !== staged.ctimeMs
 				})
 			);
-			if (stagedAfter.mtimeMs !== staged.mtimeMs && (await hash(stagedMaster)) !== master.sha256) {
-				throw new DeliveryPackageError(
-					'delivery_master_changed',
-					'The broadcast master changed while its version was being prepared.'
-				);
-			}
-			sourceCtimeMatches = true;
-			stagedTimestampMatches = true;
+			const sourceVerified = sourceCtimeMatches || (await hash(master.path)) === master.sha256;
+			const stagedVerified = stagedTimestampMatches || (await hash(stagedMaster)) === master.sha256;
+			const [sourceFinal, stagedFinal] = await Promise.all([stat(master.path), stat(stagedMaster)]);
+			sourceCtimeMatches = sourceVerified && unchangedDuringRecheck(sourceAfter, sourceFinal);
+			stagedTimestampMatches = stagedVerified && unchangedDuringRecheck(stagedAfter, stagedFinal);
 		}
 		if (!sourceUnchanged || !sourceCtimeMatches || !stagedInodeMatches || !stagedTimestampMatches) {
 			console.warn(
