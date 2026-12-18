@@ -10,6 +10,7 @@ import {
 	readFileSync,
 	rmSync,
 	statSync,
+	symlinkSync,
 	writeFileSync
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -54,6 +55,12 @@ describe('user-configured storage locations and role wiring', () => {
 		expect(addOrUpdateStorageLocation({ path: '/etc', label: 'Bad' }).ok).toBe(false);
 		expect(addOrUpdateStorageLocation({ path: '/System/Library', label: 'Bad2' }).ok).toBe(false);
 		expect(addOrUpdateStorageLocation({ path: '/Volumes', label: 'Bad3' }).ok).toBe(false);
+		if (process.platform === 'darwin') {
+			expect(addOrUpdateStorageLocation({ path: '/system/library', label: 'BadCase' }).ok).toBe(false);
+		}
+		const etcAlias = join(root, 'etc-alias');
+		symlinkSync('/etc', etcAlias, 'dir');
+		expect(addOrUpdateStorageLocation({ path: etcAlias, label: 'BadSymlink' }).ok).toBe(false);
 
 		// Embedded passwords in SMB URLs must be stripped before persistence
 		expect(sanitizeSmbUrl('smb://tony:supersecret@nas.local/media')).toBe(

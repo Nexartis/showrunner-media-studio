@@ -16,7 +16,8 @@ const handler: RequestHandler = async (event) => {
 	if (event.request.method === 'POST') {
 		if (
 			event.request.headers.get('origin') !== event.url.origin ||
-			event.request.headers.get('content-type')?.split(';')[0] !== 'application/json'
+			event.request.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() !==
+				'application/json'
 		)
 			return localApiError('invalid_request', 403, 'Save from this Studio window.');
 		try {

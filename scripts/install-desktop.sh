@@ -72,6 +72,10 @@ fi
 rm -rf "$RUNTIME_DEST"
 ditto "$RUNTIME_SRC" "$RUNTIME_DEST"
 node "$REPO_ROOT/scripts/stage-portable-node.mjs" "$RUNTIME_DEST/node"
+if [ ! -x "$RUNTIME_DEST/node" ]; then
+    echo "Error: staged portable Node binary is missing or not executable at $RUNTIME_DEST/node" >&2
+    exit 1
+fi
 
 # Ad-hoc sign every Mach-O component inside StudioRuntime before sealing the app bundle
 runtime_signed=0
@@ -89,10 +93,21 @@ echo "Bundled StudioRuntime staged and signed ($runtime_signed Mach-O components
 
 # 5. Enhance Info.plist with custom URL schemes, AppIcon, and Display Name
 INFO_PLIST="$STAGED_APP/Contents/Info.plist"
+APP_VERSION="$(node -e "const fs = require('node:fs'); console.log(JSON.parse(fs.readFileSync(process.argv[1], 'utf8')).version);" "$REPO_ROOT/package.json")"
+if [ -z "$APP_VERSION" ]; then
+    echo "Error: failed to read version from $REPO_ROOT/package.json" >&2
+    exit 1
+fi
 if [ -f "$INFO_PLIST" ]; then
-    echo "--- Step 5/6: Configuring Info.plist (AppIcon, Display Name, URL schemes) ---"
+    echo "--- Step 5/6: Configuring Info.plist (AppIcon, Display Name, Version $APP_VERSION, URL schemes) ---"
     /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName 'Showrunner Media Studio'" "$INFO_PLIST" 2>/dev/null || \
     /usr/libexec/PlistBuddy -c "Add :CFBundleDisplayName string 'Showrunner Media Studio'" "$INFO_PLIST" 2>/dev/null || true
+
+    /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString '$APP_VERSION'" "$INFO_PLIST" 2>/dev/null || \
+    /usr/libexec/PlistBuddy -c "Add :CFBundleShortVersionString string '$APP_VERSION'" "$INFO_PLIST" 2>/dev/null || true
+
+    /usr/libexec/PlistBuddy -c "Set :CFBundleVersion '$APP_VERSION'" "$INFO_PLIST" 2>/dev/null || \
+    /usr/libexec/PlistBuddy -c "Add :CFBundleVersion string '$APP_VERSION'" "$INFO_PLIST" 2>/dev/null || true
 
     /usr/libexec/PlistBuddy -c "Set :CFBundleIconFile 'AppIcon'" "$INFO_PLIST" 2>/dev/null || \
     /usr/libexec/PlistBuddy -c "Add :CFBundleIconFile string 'AppIcon'" "$INFO_PLIST" 2>/dev/null || true
@@ -109,10 +124,12 @@ if [ -f "$INFO_PLIST" ]; then
 fi
 
 # Read back required metadata before the staged bundle can replace the old app.
-for PLIST_KEY in CFBundleDisplayName CFBundleIdentifier CFBundleIconFile CFBundleURLTypes:0:CFBundleURLSchemes:0 CFBundleURLTypes:0:CFBundleURLSchemes:1; do
+for PLIST_KEY in CFBundleDisplayName CFBundleIdentifier CFBundleIconFile CFBundleShortVersionString CFBundleVersion CFBundleURLTypes:0:CFBundleURLSchemes:0 CFBundleURLTypes:0:CFBundleURLSchemes:1; do
     /usr/libexec/PlistBuddy -c "Print :$PLIST_KEY" "$INFO_PLIST" >/dev/null
 done
 [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$INFO_PLIST")" = "com.nexartis.showrunner-media-studio" ]
+[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$INFO_PLIST")" = "$APP_VERSION" ]
+[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$INFO_PLIST")" = "$APP_VERSION" ]
 [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleURLTypes:0:CFBundleURLSchemes:0' "$INFO_PLIST")" = "showrunner" ]
 [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleURLTypes:0:CFBundleURLSchemes:1' "$INFO_PLIST")" = "aimvs" ]
 
@@ -205,7 +222,7 @@ fi
 APP_DATA_DJ_SETS="\$HOME/Library/Application Support/Showrunner Media Studio/artifacts/dj-sets-drafts-v2"
 if [ -n "\${DJ_SETS_OUT:-}" ]; then
     OPEN_ARGS+=(--env "DJ_SETS_OUT=\$DJ_SETS_OUT")
-elif [ ! -f "\$APP_DATA_DJ_SETS/state-v2.json" ] && [ -f "\$REPO_DIR/.media-studio/artifacts/dj-sets-drafts-v2/state-v2.json" ]; then
+elif [ ! -L "\$APP_DATA_DJ_SETS" ] && [ ! -f "\$APP_DATA_DJ_SETS/state-v2.json" ] && [ -f "\$REPO_DIR/.media-studio/artifacts/dj-sets-drafts-v2/state-v2.json" ]; then
     OPEN_ARGS+=(--env "DJ_SETS_OUT=\$REPO_DIR/.media-studio/artifacts/dj-sets-drafts-v2")
 fi
 if [ "\${#PASS_ARGS[@]}" -gt 0 ]; then

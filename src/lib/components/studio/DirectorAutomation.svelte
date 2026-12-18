@@ -5,10 +5,18 @@
 	type Snapshot = ReturnType<typeof readDirectorIntake>;
 	const endpoint = '/api/local/intake/automation';
 	let info = $state<Snapshot | null>(null);
-	let busy = $state(false);
-	let problem = $state('');
+	let loading = $state(false);
+	let saving = $state(false);
+	let desktopUnavailable = $state(false);
+	let loadProblem = $state('');
+	let saveProblem = $state('');
 	let saved = $state('');
 	let now = $state(0);
+	let loadController: AbortController | null = null;
+	let saveController: AbortController | null = null;
+	let unmounted = false;
+	const busy = $derived(loading || saving);
+	const problem = $derived(saveProblem || loadProblem);
 	const last = $derived(info?.last);
 	const enabled = $derived(Boolean(info?.settings.enabled));
 	const stale = $derived(enabled && last && now - Date.parse(last.checkedAt) > 90 * 60 * 1000);
@@ -26,40 +34,88 @@
 				'Save the title, creator and verified handle on an internal review copy. Hold missing credits for review.'
 		}
 	] as const;
-	async function request(settings?: Snapshot['settings']) {
-		if (busy) return;
-		busy = true;
-		problem = '';
-		saved = '';
+	async function request(settings?: Snapshot['settings'], background = false) {
+		if (settings) {
+			if (saving) return;
+			loadController?.abort();
+			const controller = new AbortController();
+			saveController = controller;
+			saving = true;
+			saveProblem = '';
+			saved = '';
+			try {
+				const response = await fetch(endpoint, {
+					method: 'POST',
+					headers: { 'content-type': 'application/json' },
+					body: JSON.stringify(settings),
+					signal: controller.signal
+				});
+				if (!response.ok) throw Error();
+				const next = await response.json();
+				if (unmounted || controller.signal.aborted) return;
+				info = next;
+				desktopUnavailable = false;
+				loadProblem = '';
+				now = Date.now();
+				saved = 'Saved. New work will follow these settings.';
+			} catch {
+				if (unmounted || controller.signal.aborted) return;
+				saveProblem = 'Save failed. Check your connection and try again.';
+			} finally {
+				if (saveController === controller) saveController = null;
+				if (!unmounted) saving = false;
+			}
+			return;
+		}
+		if (saving || (background && loading)) return;
+		loadController?.abort();
+		const controller = new AbortController();
+		loadController = controller;
+		loading = true;
+		if (!background) {
+			loadProblem = '';
+			saved = '';
+		}
 		try {
-			const response = await fetch(
-				endpoint,
-				settings
-					? {
-							method: 'POST',
-							headers: { 'content-type': 'application/json' },
-							body: JSON.stringify(settings)
-						}
-					: { cache: 'no-store' }
-			);
+			const response = await fetch(endpoint, { cache: 'no-store', signal: controller.signal });
+			if (response.status === 503) {
+				const body = await response.json().catch(() => null);
+				if (unmounted || controller.signal.aborted) return;
+				if (body?.error === 'desktop_required' || body?.code === 'desktop_required') {
+					desktopUnavailable = true;
+					loadProblem = '';
+					return;
+				}
+			}
 			if (!response.ok) throw Error();
-			info = await response.json();
+			const next = await response.json();
+			if (unmounted || controller.signal.aborted) return;
+			info = next;
+			desktopUnavailable = false;
+			loadProblem = '';
 			now = Date.now();
-			if (settings) saved = 'Saved. New work will follow these settings.';
 		} catch {
-			problem = settings
-				? 'Save failed. Reload to check which settings are active.'
-				: 'Couldn’t read the local hourly check. Open the connected desktop app and try again.';
+			if (unmounted || controller.signal.aborted) return;
+			if (!background) {
+				loadProblem =
+					'Couldn’t read the local hourly check. Open the connected desktop app and try again.';
+			}
 		} finally {
-			busy = false;
+			if (loadController === controller) loadController = null;
+			if (!unmounted) loading = false;
 		}
 	}
 	onMount(() => {
 		void request();
 		const timer = setInterval(() => {
-			if (!document.hidden) void request();
+			if (!document.hidden && !saving) void request(undefined, true);
 		}, 60000);
-		return () => clearInterval(timer);
+		return () => {
+			unmounted = true;
+			clearInterval(timer);
+			loadController?.abort();
+			saveController?.abort();
+		};
 	});
 </script>
 
@@ -69,26 +125,31 @@
 			<p class="kicker">Private review</p>
 			<h2 id="hourly-heading">Hourly intake</h2>
 		</div>
-		<span class="state" class:on={enabled && !stale && !!last && !problem}
-			>{problem
-				? 'Check connection'
-				: !info
-					? 'Connecting…'
-					: !info.linked
-						? 'Not linked'
-						: !enabled
-							? 'Paused'
-							: stale
-								? 'Check overdue'
-								: last
-									? 'Enabled'
-									: 'Awaiting first check'}</span
+		<span class="state" class:on={enabled && !stale && !!last && !problem && !desktopUnavailable}
+			>{desktopUnavailable
+				? 'Desktop only'
+				: problem
+					? 'Check connection'
+					: !info
+						? 'Connecting…'
+						: !info.linked
+							? 'Not linked'
+							: !enabled
+								? 'Paused'
+								: stale
+									? 'Check overdue'
+									: last
+										? 'Enabled'
+										: 'Awaiting first check'}</span
 		>
 	</header>
 	<p>
 		Codex runs this check on this Mac. Keep the Mac awake, Studio and Codex running, and Synology
 		connected.
 	</p>
+	{#if desktopUnavailable}<p>
+			Hourly intake controls are available in the Showrunner Media Studio desktop app on this Mac.
+		</p>{/if}
 	{#if problem}<p role="alert">{problem}</p>{/if}
 	{#if info && !info.linked}<p>
 			The hourly task hasn’t been linked on this Mac. Its controls will appear here once connected.
@@ -99,17 +160,17 @@
 				{@const checked = info.settings[item.id]}
 				<div class="setting">
 					<div>
-						<h3 id={item.id}>{item.title}</h3>
-						<p id={item.id + '-description'}>{item.detail}</p>
+						<h3 id={'director-intake-' + item.id}>{item.title}</h3>
+						<p id={'director-intake-' + item.id + '-description'}>{item.detail}</p>
 					</div>
 					<button
 						class="switch"
 						role="switch"
 						type="button"
-						aria-labelledby={item.id}
-						aria-describedby={item.id + '-description'}
+						aria-labelledby={'director-intake-' + item.id}
+						aria-describedby={'director-intake-' + item.id + '-description'}
 						aria-checked={checked}
-						disabled={busy || !!problem || (item.id === 'brandAimv' && !enabled)}
+						disabled={saving || !!loadProblem || (item.id === 'brandAimv' && !enabled)}
 						onclick={() => info && request({ ...info.settings, [item.id]: !checked })}
 						><span></span></button
 					>
@@ -136,7 +197,7 @@
 		<header>
 			<h3>Last successful check</h3>
 			<button type="button" class="reload" disabled={busy} onclick={() => request()}
-				>{busy ? 'Loading…' : 'Reload status'}</button
+				>{saving ? 'Saving…' : loading ? 'Loading…' : 'Reload status'}</button
 			>
 		</header>
 		{#if last}

@@ -62,6 +62,7 @@ it('excludes both copies if only one sidecar carries the OCME tag', () => {
 	writeFileSync(join(root, 'second.mp4.meta.json'), JSON.stringify({ keywords: ['OCME'] }));
 	const scan = scanIncomingVideos(root);
 	expect(scan.excluded.previewOnly).toBe(1);
+	expect(scan.excludedStems.sort()).toEqual(['first', 'second']);
 	expect(scan.items).toHaveLength(0);
 });
 it('separates audio-only masters while keeping silent bumpers and probe errors visible', () => {
@@ -78,6 +79,7 @@ it('separates audio-only masters while keeping silent bumpers and probe errors v
 	writeFileSync(join(root, 'missing.mp4'), '');
 	const scan = scanIncomingVideos(root);
 	expect(scan.excluded.audioOnly).toBe(1);
+	expect(scan.excludedStems).toEqual(['audio']);
 	expect(scan.items.map((i) => i.fileName).sort()).toEqual(['missing.mp4', 'silent.mp4']);
 	expect(scan.items.find((i) => i.fileName === 'silent.mp4')?.sourceSha256).toBe(
 		createHash('sha256').update('video').digest('hex')

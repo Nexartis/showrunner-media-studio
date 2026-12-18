@@ -17,6 +17,7 @@ import {
 } from '$lib/server/agent-os/action-registry';
 import { getAgentOsHub } from '$lib/server/agent-os/session-hub';
 import {
+	scopeAllowsAuthorityTier,
 	verifyAnyAgentOsToken,
 	type VerifiedAgentToken
 } from '$lib/server/agent-os/oauth-store';
@@ -111,6 +112,9 @@ export const GET: RequestHandler = async (event) => {
 	if (ctx instanceof Response) return ctx;
 	const authCheck = authenticateMcpRequest(event.request, event.url.origin);
 	if (!authCheck.ok) return authCheck.response;
+	if (!scopeAllowsAuthorityTier(authCheck.auth.scopes, 'read')) {
+		return rpcError(null, -32003, 'Forbidden: OAuth token lacks required scope "studio:read".', 403);
+	}
 	const accept = (event.request.headers.get('accept') ?? '').toLowerCase();
 	if (accept.includes('text/event-stream') && !accept.includes('application/json')) {
 		return new Response('SSE stream not offered on /api/mcp; use POST JSON-RPC 2.0', {
@@ -250,6 +254,14 @@ export const POST: RequestHandler = async (event) => {
 			});
 
 		case 'resources/read': {
+			if (!scopeAllowsAuthorityTier(tokenAuth.scopes, 'read')) {
+				return rpcError(
+					body.id,
+					-32003,
+					'Forbidden: OAuth token lacks required scope "studio:read".',
+					403
+				);
+			}
 			const uri = typeof body.params?.uri === 'string' ? body.params.uri : '';
 			const snap = hub.getSnapshot();
 			if (uri === 'studio://codrive/state') {

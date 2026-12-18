@@ -16,7 +16,7 @@ import {
 	writeFileSync
 } from 'node:fs';
 import { stat } from 'node:fs/promises';
-import { basename, dirname, join, resolve } from 'node:path';
+import { basename, dirname, extname, join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { extractSocialHandles } from '../../../packages/signal-core/src/index';
 import { lookupCreatorAttribution } from './creator-attributions';
@@ -744,6 +744,7 @@ export function scanIncomingVideos(
 	manifestPath: string | null;
 	items: BrandingInventoryItem[];
 	excluded: { audioOnly: number; previewOnly: number };
+	excludedStems: string[];
 } {
 	const manifest = loadManifest(root);
 	const hashCache = loadHashCache();
@@ -751,6 +752,10 @@ export function scanIncomingVideos(
 	const entries = collectVideoFiles(root);
 	const protectedFiles = protectedDigests();
 	const excluded = { audioOnly: 0, previewOnly: 0 };
+	const excludedStems = new Set<string>();
+	const recordExcludedStem = (filePath: string) => {
+		excludedStems.add(basename(filePath, extname(filePath)).normalize('NFC'));
+	};
 	const restricted = new Set<string>();
 	const brandedPaths = options.brandedPaths ?? indexBrandedPaths(root);
 
@@ -791,6 +796,7 @@ export function scanIncomingVideos(
 			!probeResult.height
 		) {
 			excluded.audioOnly += 1;
+			recordExcludedStem(filePath);
 			continue;
 		}
 		let hash: string;
@@ -817,6 +823,7 @@ export function scanIncomingVideos(
 			)
 		) {
 			restricted.add(hash);
+			recordExcludedStem(filePath);
 			continue;
 		}
 		const classified = classifyContentTemplateAndTags({
@@ -885,7 +892,10 @@ export function scanIncomingVideos(
 	const bySha = new Map<string, BrandingInventoryItem>();
 	for (const item of items) {
 		// A protected twin always wins, independent of traversal order.
-		if (restricted.has(item.sourceSha256)) continue;
+		if (restricted.has(item.sourceSha256)) {
+			recordExcludedStem(item.filePath);
+			continue;
+		}
 		const prev = bySha.get(item.sourceSha256);
 		if (!prev) {
 			bySha.set(item.sourceSha256, item);
@@ -901,5 +911,11 @@ export function scanIncomingVideos(
 		}
 	}
 	excluded.previewOnly = restricted.size;
-	return { root, manifestPath: manifest.path, items: [...bySha.values()], excluded };
+	return {
+		root,
+		manifestPath: manifest.path,
+		items: [...bySha.values()],
+		excluded,
+		excludedStems: [...excludedStems]
+	};
 }

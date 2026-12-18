@@ -608,7 +608,8 @@ class ShowrunnerWheelPublishManager {
 						!r.error?.startsWith(SHOWRUNNER_SESSION_MISMATCH_CODE) &&
 						(r.phase === 'encoding_hls' ||
 							r.channelAttachStatus === 'deferred_pending_hls' ||
-							(r.phase === 'attaching_channel' && r.hlsStatus !== 'ready'))
+							((r.phase === 'attaching_channel' || r.phase === 'published_to_broadcaster') &&
+								r.hlsStatus !== 'ready'))
 				);
 				if (!hasPending) {
 					this.stopHlsWatcher(outDir);
@@ -962,6 +963,9 @@ class ShowrunnerWheelPublishManager {
 		let confirmedBroadcastDid: string | undefined;
 
 		// Recover from a stuck non-published intent OR confirm already-published state on 409 CHANNEL_ATTACHED
+		const samePlaylistRef = (a: string | null | undefined, b: string | null | undefined): boolean =>
+			Boolean(a && b && (a === b || areWebvhDidsEquivalent(a, b)));
+
 		if (res.status === 409 && body.code === 'CHANNEL_ATTACHED' && rec.hlsStatus === 'ready') {
 			try {
 				const airRes = await fetchFn(
@@ -983,7 +987,9 @@ class ShowrunnerWheelPublishManager {
 				};
 				const playlistDid = rec.playlistDid ?? rec.playlistId;
 				const exactPlaylist =
-					airRes.ok && airBody.success === true && airBody.data?.playlistDid === playlistDid;
+					airRes.ok &&
+					airBody.success === true &&
+					samePlaylistRef(airBody.data?.playlistDid, playlistDid);
 				const reportedState = airBody.data?.summary?.publicationState;
 				const pubState = exactPlaylist && typeof reportedState === 'string' ? reportedState : undefined;
 				if (pubState === 'not-channel-published') {
@@ -1008,7 +1014,7 @@ class ShowrunnerWheelPublishManager {
 					const records = airBody.data?.records;
 					confirmedBroadcastDid = (Array.isArray(records) ? records : []).find(
 						(row) =>
-							row?.playlistDid === playlistDid &&
+							samePlaylistRef(row?.playlistDid, playlistDid) &&
 							row.channelId === params.channelId &&
 							typeof row.broadcastDid === 'string' &&
 							parseOcmeWebvhDid(row.broadcastDid)?.entityType === 'broadcast'
@@ -1021,10 +1027,14 @@ class ShowrunnerWheelPublishManager {
 
 		// MusicVideoShow queues an intent. Core Showrunner returns WHEEL_NOT_READY
 		// before creating an intent. In both cases a pending encode needs a watcher.
+		const pendingHlsStates = new Set(['pending', 'queued', 'encoding', 'processing']);
 		const waitingForHls =
 			res.status === 409 &&
 			body.success === false &&
-			(body.deferred === true || (body.code === 'WHEEL_NOT_READY' && rec.hlsStatus === 'pending'));
+			(body.deferred === true ||
+				(body.code === 'WHEEL_NOT_READY' &&
+					typeof rec.hlsStatus === 'string' &&
+					pendingHlsStates.has(rec.hlsStatus.toLowerCase())));
 		if (waitingForHls) {
 			rec.channelId = params.channelId;
 			rec.channelName = params.channelName ?? rec.channelName ?? params.channelId;
@@ -1047,8 +1057,8 @@ class ShowrunnerWheelPublishManager {
 			res.ok &&
 			body.success === true &&
 			body.deferred === false &&
-			body.data?.playlistId === rec.playlistId &&
-			body.data.channelId === params.channelId &&
+			samePlaylistRef(body.data?.playlistId, rec.playlistId) &&
+			body.data?.channelId === params.channelId &&
 			typeof returnedBroadcastDid === 'string' &&
 			broadcast?.id === returnedBroadcastDid &&
 			(broadcast.channelId == null || broadcast.channelId === params.channelId) &&
@@ -1219,10 +1229,15 @@ class ShowrunnerWheelPublishManager {
 			completedAt: null
 		};
 
+		const activeResolved = {
+			...resolved,
+			showrunnerDid: actor.did.trim(),
+			siteDid: actor.siteDid.trim()
+		};
 		this.activeJobs.set(jobKey, record);
 		await this.persistRecord(params.outDir, record);
 
-		void this.runPublishPipeline(record, params, resolved, fetchFn);
+		void this.runPublishPipeline(record, params, activeResolved, fetchFn);
 		return structuredClone(record);
 	}
 
@@ -1527,8 +1542,11 @@ class ShowrunnerWheelPublishManager {
 				}
 				const pipelineHandlesRetries =
 					urlPath === '/api/upload/chunk' ||
+					urlPath === '/api/upload/init' ||
+					urlPath === '/api/upload/finalize' ||
 					urlPath === '/api/upload/check-duplicate' ||
-					urlPath === '/api/upload/finalize/status';
+					urlPath === '/api/upload/finalize/status' ||
+					urlPath.endsWith('/publish');
 				const buildHeaders = () => {
 					const headers = new Headers(resource instanceof Request ? resource.headers : undefined);
 					for (const [key, value] of new Headers(init.headers).entries()) {
@@ -1868,11 +1886,24 @@ class ShowrunnerWheelPublishManager {
 		} catch (cause) {
 			const msg = cause instanceof Error ? cause.message : String(cause);
 			logger.error('showrunner_wheel_publish_failed', { compId: params.compId, error: msg });
+			const preservedPhase =
+				record.hlsStatus === 'ready'
+					? 'ready_for_broadcast'
+					: record.phase === 'encoding_hls' ||
+						  (record.phase === 'attaching_channel' && Boolean(record.wheelContentDid))
+						? 'encoding_hls'
+						: 'failed';
 			await touch({
-				phase: 'failed',
+				phase: preservedPhase,
+				...(preservedPhase !== 'failed' ? { channelAttachStatus: 'failed' } : {}),
 				error: msg,
-				message: `Broadcast publish failed: ${msg}`
-			});
+				message:
+					preservedPhase === 'ready_for_broadcast'
+						? `HLS ready, but channel attach failed: ${msg}`
+						: preservedPhase === 'encoding_hls'
+							? `Wheel uploaded & encoding HLS, but channel attach failed: ${msg}`
+							: `Broadcast publish failed: ${msg}`
+			}).catch(() => {});
 		} finally {
 			this.activeJobs.delete(this.jobKey(params.outDir, params.compId));
 		}

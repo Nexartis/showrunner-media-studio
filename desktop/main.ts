@@ -115,6 +115,7 @@ async function main(): Promise<void> {
 
 	const handler = createDesktopHandler({
 		studioOrigin: attach.origin,
+		desktopOrigin: `http://127.0.0.1:${servePort}`,
 		workspaceRoot,
 		probeHardwareAcceleration: probeAcceleration,
 		resolveStudioOrigin: async () =>
@@ -134,6 +135,12 @@ async function main(): Promise<void> {
 		);
 	} catch (error) {
 		bundled?.stop();
+		if (bundled) {
+			await Promise.race([
+				bundled.exited.catch(() => null),
+				new Promise((resolve) => setTimeout(resolve, 3000))
+			]);
+		}
 		await releaseDesktopInstanceLock(lockPath);
 		const code = (error as { code?: string } | null)?.code;
 		console.error(
@@ -179,6 +186,12 @@ async function main(): Promise<void> {
 			// Server already stopped.
 		}
 		bundled?.stop();
+		if (bundled) {
+			await Promise.race([
+				bundled.exited.catch(() => null),
+				new Promise((resolve) => setTimeout(resolve, 3000))
+			]);
+		}
 		await releaseDesktopInstanceLock(lockPath);
 		Deno.exit(0);
 	};
@@ -237,6 +250,12 @@ async function main(): Promise<void> {
 	} finally {
 		shuttingDown = true;
 		bundled?.stop();
+		if (bundled) {
+			await Promise.race([
+				bundled.exited.catch(() => null),
+				new Promise((resolve) => setTimeout(resolve, 3000))
+			]);
+		}
 		await releaseDesktopInstanceLock(lockPath);
 	}
 }

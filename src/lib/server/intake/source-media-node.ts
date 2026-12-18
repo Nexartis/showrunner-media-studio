@@ -286,7 +286,7 @@ export function admitSourceMediaToIncoming(input: {
 		} catch (error) {
 			const code = (error as { code?: string } | null)?.code;
 			if (code === 'EEXIST') continue;
-			if (code !== 'EXDEV' && code !== 'ENOTSUP' && code !== 'EOPNOTSUPP')
+			if (code !== 'EXDEV' && code !== 'ENOTSUP' && code !== 'EOPNOTSUPP' && code !== 'EPERM')
 				return incomingAdmissionFailure(error);
 			try {
 				copyFileSync(input.sourceMedia.privateLocator, candidate, constants.COPYFILE_EXCL);

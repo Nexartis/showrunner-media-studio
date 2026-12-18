@@ -219,7 +219,10 @@ export async function startBundledStudio(
 			Deno.mkdirSync(artifactsDir, { recursive: true });
 		}
 		Deno.mkdirSync(modelsDir, { recursive: true });
-	} catch {
+	} catch (error) {
+		console.error(
+			`[showrunner-desktop] bundled_runtime_dir_init_failed: ${error instanceof Error ? error.message : String(error)}`
+		);
 		return null;
 	}
 	const ffmpeg = resolveFfmpegPaths(Deno.build.os);
@@ -314,14 +317,32 @@ export async function startBundledStudio(
 		return null;
 	}
 
+	const exitState: { status: Deno.CommandStatus | null } = { status: null };
+	const exitPromise = child.status
+		.then((status) => {
+			exitState.status = status;
+			return status;
+		})
+		.catch(() => {
+			const fallback: Deno.CommandStatus = { success: false, code: 1, signal: null };
+			exitState.status = fallback;
+			return fallback;
+		});
+
 	const started = Date.now();
 	while (Date.now() - started < timeoutMs) {
+		if (exitState.status) {
+			console.error(
+				`[showrunner-desktop] bundled_runtime_exited_early: code=${exitState.status.code} signal=${exitState.status.signal ?? "none"}`
+			);
+			return null;
+		}
 		if (await probeHttpOrigin(origin, 1000, launchNonce)) {
 			return {
 				origin,
 				port: plan.port,
 				dataDir: plan.dataDir,
-				exited: child.status.then((s) => (s.success ? 0 : s.code ?? 1)).catch(() => null),
+				exited: exitPromise.then((s) => (s ? (s.success ? 0 : s.code ?? 1) : null)).catch(() => null),
 				stop() {
 					try {
 						child.kill("SIGTERM");

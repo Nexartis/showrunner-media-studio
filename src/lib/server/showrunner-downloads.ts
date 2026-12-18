@@ -276,6 +276,7 @@ export class ShowrunnerDownloadManager {
 		| { ok: false; code: string; message: string }
 	>();
 	private jobs: ShowrunnerDownloadJob[] = [];
+	private journalDegraded = false;
 	private readonly activeControllers = new Map<string, AbortController>();
 	private readonly runningIds = new Set<string>();
 	private readonly completionListeners = new Set<(job: ShowrunnerDownloadJob) => void>();
@@ -312,10 +313,22 @@ export class ShowrunnerDownloadManager {
 	}
 
 	private loadJournal(): void {
-		if (!existsSync(this.journalPath)) return;
+		let raw: string;
 		try {
-			const parsed = JSON.parse(readFileSync(this.journalPath, 'utf8')) as Partial<JournalFile>;
-			if (!Array.isArray(parsed.jobs)) return;
+			raw = readFileSync(this.journalPath, 'utf8');
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException | null)?.code === 'ENOENT') return;
+			this.journalDegraded = true;
+			this.jobs = [];
+			return;
+		}
+		try {
+			const parsed = JSON.parse(raw) as Partial<JournalFile>;
+			if (!Array.isArray(parsed.jobs)) {
+				this.journalDegraded = true;
+				this.jobs = [];
+				return;
+			}
 			const now = new Date().toISOString();
 			let changed = false;
 			let hasAutoResumable = false;
@@ -394,6 +407,7 @@ export class ShowrunnerDownloadManager {
 				timer.unref?.();
 			}
 		} catch {
+			this.journalDegraded = true;
 			this.jobs = [];
 		}
 	}
@@ -436,22 +450,32 @@ export class ShowrunnerDownloadManager {
 	}
 
 	private persistJournal(force = false): void {
+		if (this.journalDegraded) return;
 		const now = Date.now();
 		if (!force && now - this.lastJournalWriteMs < 1500) return;
 		this.lastJournalWriteMs = now;
+		let tmp: string | null = null;
 		try {
 			// Configured workspaces are created by Storage Settings only.
 			if (!process.env.MEDIA_STUDIO_WORKING_STORAGE) {
 				mkdirSync(this.intakeRoot, { recursive: true, mode: 0o700 });
 			}
-			const tmp = `${this.journalPath}.${process.pid}.${randomUUID().slice(0, 6)}.tmp`;
+			tmp = `${this.journalPath}.${process.pid}.${randomUUID().slice(0, 6)}.tmp`;
 			const payload: JournalFile = {
 				schemaVersion: 1,
 				jobs: this.jobs.slice(0, 250)
 			};
 			writeFileSync(tmp, `${JSON.stringify(payload, null, 2)}\n`, { mode: 0o600 });
 			renameSync(tmp, this.journalPath);
+			tmp = null;
 		} catch {
+			if (tmp) {
+				try {
+					rmSync(tmp, { force: true });
+				} catch {
+					// Best-effort temp cleanup
+				}
+			}
 			// Persistence failures must not crash active transfers.
 		}
 	}

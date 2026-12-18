@@ -9,6 +9,7 @@ import {
 	openSync,
 	readFileSync,
 	readdirSync,
+	realpathSync,
 	renameSync,
 	statSync,
 	statfsSync,
@@ -513,7 +514,17 @@ export function listBrandingReviews(runtime: Record<string, unknown> = {}): Bran
 function eligibleOriginals(root: string) {
 	if (!directorManaged()) return null;
 	const inventory = scanIncomingVideos(root);
-	return new Map(inventory.items.map((row) => [row.sourceSha256, row.filePath]));
+	return new Map(
+		inventory.items.map((row) => {
+			let canonical = row.filePath;
+			try {
+				canonical = realpathSync(row.filePath);
+			} catch {
+				// Keep inventory path when unreadable; requireEligible handles mismatch.
+			}
+			return [row.sourceSha256, canonical];
+		})
+	);
 }
 
 function requireEligible(originals: Map<string, string> | null, sha: string, canonical: string) {
@@ -1215,6 +1226,7 @@ export function startRebrandJob(
 	const canonicalSources = new Map<string, string>();
 	const validApproved: BrandingReviewRecord[] = [];
 	const skippedOutsideRoots: BrandingReviewRecord[] = [];
+	const skippedIneligible: BrandingReviewRecord[] = [];
 	for (const row of approved) {
 		const candidate = isAbsolute(row.sourcePath) ? row.sourcePath : resolve(root, row.sourcePath);
 		const containment = checkContainment(candidate, mediaRoots.roots);
@@ -1222,17 +1234,46 @@ export function startRebrandJob(
 			skippedOutsideRoots.push(row);
 			continue;
 		}
-		requireEligible(originals, row.sourceSha256, containment.canonical);
+		if (sourceShas === undefined) {
+			try {
+				requireEligible(originals, row.sourceSha256, containment.canonical);
+			} catch (err) {
+				if (err instanceof BrandingReviewError && err.code === 'branding_ineligible_source') {
+					skippedIneligible.push(row);
+					continue;
+				}
+				throw err;
+			}
+		} else {
+			requireEligible(originals, row.sourceSha256, containment.canonical);
+		}
 		canonicalSources.set(row.sourceSha256, containment.canonical);
 		validApproved.push(row);
 	}
 	if (validApproved.length === 0) {
+		if (skippedIneligible.length > 0 && skippedOutsideRoots.length === 0) {
+			throw new BrandingReviewError(
+				'branding_ineligible_source',
+				'This file is outside the current video queue. OCME remains preview only. Refresh Brand & Label to see eligible originals.',
+				422
+			);
+		}
 		const outside = skippedOutsideRoots[0];
 		throw new BrandingReviewError(
 			'branding_source_outside_media_roots',
 			`The branding source is outside the media roots: ${outside?.sourcePath ?? 'unknown'}`,
 			422
 		);
+	}
+	if (skippedIneligible.length > 0) {
+		logger.warn('branding_batch_skipped_ineligible_sources', {
+			skippedCount: skippedIneligible.length,
+			remainingCount: validApproved.length,
+			skippedPaths: skippedIneligible
+				.slice(0, 5)
+				.map((r) => r.sourcePath)
+				.join(', ')
+		});
 	}
 	if (skippedOutsideRoots.length > 0) {
 		logger.warn('branding_batch_skipped_missing_or_outside_sources', {

@@ -837,8 +837,8 @@ export class ShowrunnerBrandedUploadManager {
 			}
 			const remote = await fetchAllRemoteAssignments(baseUrl, hydratedSession, fetchFn);
 			let latestSession = remote.session;
-			const showrunnerDid = preferCanonicalDid(latestSession.showrunnerDid, remote.showrunnerDid);
-			const siteDid = preferCanonicalDid(latestSession.siteDid, remote.siteDid);
+			const showrunnerDid = preferCanonicalDid(remote.showrunnerDid, latestSession.showrunnerDid);
+			const siteDid = preferCanonicalDid(remote.siteDid, latestSession.siteDid);
 			job.showrunnerDid = showrunnerDid;
 			job.siteDid = siteDid;
 

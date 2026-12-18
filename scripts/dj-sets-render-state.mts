@@ -257,7 +257,7 @@ export async function renderComp(
 				await link(probe, probe + '.link');
 			} catch (error) {
 				const { code } = error as NodeJS.ErrnoException;
-				if (code !== 'ENOTSUP' && code !== 'EOPNOTSUPP') throw error;
+				if (code !== 'EXDEV' && code !== 'ENOTSUP' && code !== 'EOPNOTSUPP' && code !== 'EPERM') throw error;
 				keepSegmentCache = false;
 				console.log('The render volume does not support hard links. Using temporary render segments.');
 			} finally {

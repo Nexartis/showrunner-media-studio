@@ -8,6 +8,7 @@ import {
 	readFile,
 	realpath,
 	rename,
+	rm,
 	unlink,
 	writeFile
 } from 'node:fs/promises';
@@ -67,7 +68,7 @@ export function checkMountedLocation(
 				const desired = new URL(location.smbUrl);
 				const actual = new URL('smb:' + mount.entry.source);
 				return (
-					actual.hostname === desired.hostname &&
+					actual.hostname.toLowerCase() === desired.hostname.toLowerCase() &&
 					decodeURIComponent(actual.pathname).replace(/\/$/u, '') ===
 						decodeURIComponent(desired.pathname).replace(/\/$/u, '')
 				);
@@ -183,8 +184,13 @@ export async function selectWorkingStorage(locationId: string) {
 			if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
 		}
 		if (created) {
-			for (const dir of WORKSPACE_FOLDERS) await mkdir(join(root, dir), { mode: 0o700 });
-			await writeFile(join(root, WORKING_STORAGE_MARKER), identity, { flag: 'wx', mode: 0o600 });
+			try {
+				for (const dir of WORKSPACE_FOLDERS) await mkdir(join(root, dir), { mode: 0o700 });
+				await writeFile(join(root, WORKING_STORAGE_MARKER), identity, { flag: 'wx', mode: 0o600 });
+			} catch (error) {
+				await rm(root, { recursive: true, force: true }).catch(() => {});
+				throw error;
+			}
 		}
 		await verifyLocation(plan);
 		// A successful capacity query does not prove that Studio can publish files atomically.

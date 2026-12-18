@@ -110,9 +110,11 @@ import {
 	readEnrichedMetadataLibrary,
 	type EnrichedMetadataPatch
 } from '../enriched-metadata-store.ts';
+import { isPreviewOnly, protectedDigests } from '../director-guard.ts';
 import {
 	getOrSyncContextualCatalog,
 	pullRemoteContextualItems,
+	readCachedContextualCatalog,
 	syncContextualCatalog
 } from '../contextual-catalog.ts';
 import { refineConceptToV4 } from '../concept-refinement.ts';
@@ -942,7 +944,7 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 
 		const flushHydratedPatch = async (
 			id: string,
-			patch: { path: string; bytes: number; mtimeMs: number }
+			patch: { path: string; sha256?: string; bytes: number; mtimeMs: number }
 		): Promise<void> => {
 			const op = catalogWrite
 				.catch(() => undefined)
@@ -955,6 +957,7 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 					for (const entry of items) {
 						if (String(entry.id ?? '') !== id) continue;
 						entry.path = patch.path;
+						if (patch.sha256) entry.sha256 = patch.sha256;
 						entry.bytes = patch.bytes;
 						entry.mtimeMs = patch.mtimeMs;
 						delete entry.browserPreview;
@@ -2612,6 +2615,10 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 
 						if (existsSync(intakeRoot)) {
 							const scanned = scanIncomingVideos(intakeRoot, { artifactRoot });
+							const protectedFiles = protectedDigests();
+							for (const stem of scanned.excludedStems ?? []) {
+								syncedStems.add(stem.normalize('NFC'));
+							}
 							let store: ReturnType<typeof brandingStore> | null;
 							try {
 								store = brandingStore();
@@ -2752,10 +2759,10 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 							}
 
 							for (const item of scanned.items) {
-								if (item.isTest || item.probeError || !item.durationSeconds) continue;
-								// Always register intake stem so non-approved/held items can never
+								// Always register intake stem so excluded/test/held items can never
 								// leak back in via the standalone _branded* directory scan below.
-								syncedStems.add(basename(item.filePath, extname(item.filePath)));
+								syncedStems.add(basename(item.filePath, extname(item.filePath)).normalize('NFC'));
+								if (item.isTest || item.probeError || !item.durationSeconds) continue;
 								const id = `local-${item.sourceSha256.slice(0, 16)}`;
 								const savedReview = store ? store.get(item.sourceSha256) : null;
 								const effectiveDecision = savedReview?.decision ?? 'pending';
@@ -2894,17 +2901,27 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 							for (const [key, entry] of [...byKey.entries()]) {
 								if (!key.startsWith('branded-')) continue;
 								const entryPath = String(entry.path ?? '');
-								const entryStem = basename(entryPath).replace(
-									/(__[a-f0-9]{6,12})?(__collection-standard|__short-episodic|__bumper|__music-video|__world-premiere)?\.(mp4|mov|m4v)$/iu,
-									''
-								);
+								const entryStem = basename(entryPath)
+									.replace(
+										/(__[a-f0-9]{6,12})?(__collection-standard|__short-episodic|__bumper|__music-video|__world-premiere)?\.(mp4|mov|m4v)$/iu,
+										''
+									)
+									.normalize('NFC');
 								const duration = Number(entry.durationSeconds ?? 0);
 								if (
 									!entryPath ||
 									!existsSync(entryPath) ||
 									!Number.isFinite(duration) ||
 									duration <= 0 ||
-									syncedStems.has(entryStem)
+									syncedStems.has(entryStem) ||
+									isPreviewOnly(
+										{
+											sourceSha256: String(entry.sha256 ?? ''),
+											filePath: entryPath,
+											title: String(entry.title ?? entry.name ?? '')
+										},
+										protectedFiles
+									)
 								) {
 									byKey.delete(key);
 								}
@@ -2927,10 +2944,12 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 										(entry) => entry.path === fullPath
 									);
 									if (alreadyListed) continue;
-									const rawStem = fileEntry.name.replace(
-										/(__[a-f0-9]{6,12})?(__collection-standard|__short-episodic|__bumper|__music-video|__world-premiere)?\.(mp4|mov|m4v)$/iu,
-										''
-									);
+									const rawStem = fileEntry.name
+										.replace(
+											/(__[a-f0-9]{6,12})?(__collection-standard|__short-episodic|__bumper|__music-video|__world-premiere)?\.(mp4|mov|m4v)$/iu,
+											''
+										)
+										.normalize('NFC');
 									if (syncedStems.has(rawStem)) continue;
 									try {
 										if (statSync(fullPath).size <= 0) continue;
@@ -2948,6 +2967,18 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 											.replace(/^did_[a-z0-9._-]+__/iu, '')
 											.replaceAll('_', ' ')
 											.trim() || fileEntry.name;
+									if (
+										isPreviewOnly(
+											{
+												sourceSha256: fileSha,
+												filePath: fullPath,
+												title: cleanStandaloneTitle
+											},
+											protectedFiles
+										)
+									) {
+										continue;
+									}
 									byKey.set(id, {
 										...(byKey.get(id) ?? {}),
 										id,
@@ -3192,16 +3223,38 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 			}
 
 			if (normalized === '/contextual-catalog' && method === 'GET') {
+				const cachedOnly =
+					url.searchParams.get('cachedOnly') === '1' || url.searchParams.get('cachedOnly') === 'true';
 				const forceRefresh =
-					url.searchParams.get('refresh') === '1' || url.searchParams.get('refresh') === 'true';
-				const localCatalogItems = existsSync(CATALOG_FILE)
-					? (((await loadEnrichedCatalog(await programmingInputs())).enrichedItems ?? []) as Array<Record<string, any>>)
-					: [];
-				const store = await getOrSyncContextualCatalog({
-					outDir: OUT,
-					localCatalogItems,
-					forceRefresh
-				});
+					!cachedOnly &&
+					(url.searchParams.get('refresh') === '1' || url.searchParams.get('refresh') === 'true');
+				let store;
+				if (cachedOnly) {
+					const cached = readCachedContextualCatalog(OUT);
+					if (!cached) {
+						return jsonResponse(200, {
+							ok: true,
+							schema: null,
+							syncedAt: null,
+							broadcastHistorySyncedAt: null,
+							sources: [],
+							totals: null,
+							matchCount: 0,
+							matches: [],
+							cached: false
+						});
+					}
+					store = cached;
+				} else {
+					const localCatalogItems = existsSync(CATALOG_FILE)
+						? (((await loadEnrichedCatalog(await programmingInputs())).enrichedItems ?? []) as Array<Record<string, any>>)
+						: [];
+					store = await getOrSyncContextualCatalog({
+						outDir: OUT,
+						localCatalogItems,
+						forceRefresh
+					});
+				}
 				const q = url.searchParams.get('q') ?? undefined;
 				const availability = (url.searchParams.get('availability') ?? 'all') as
 					| ContextualAvailability
@@ -4979,7 +5032,9 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 						// Only reuse a prior render when mastering is either unnecessary, already reusable,
 						// or programme-audio.wav is still present on disk (since post-master cleanup removes it).
 						const needsMasterStep = (audio || video) && !reuseMaster;
-						const hasProgrammeAudio = realFile(join(OUT, compId, 'programme-audio.wav'));
+						const hasProgrammeAudio = realFile(
+							join(OUT, ...(review ? ['review-renders', compId] : [compId]), 'programme-audio.wav')
+						);
 						const reuseRender = digestMatches && (!needsMasterStep || hasProgrammeAudio);
 						return {
 							compId,
@@ -5085,7 +5140,28 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 					if (compsNeedingRender.length > 0) {
 						const hydratedCount = await hydrateMissingCloudSources(compsNeedingRender, plans, activeCatalog);
 						if (hydratedCount > 0) {
-							activeCatalog = (await programmingInputs()).catalog;
+							const freshInputs = await programmingInputs();
+							activeCatalog = freshInputs.catalog;
+							const digestChanged: string[] = [];
+							const refreshedDigests: Record<string, string> = {};
+							for (const compId of compsNeedingRender) {
+								const refreshed = currentPlan(known.get(compId), freshInputs);
+								if (refreshed.plan && refreshed.plan.digest !== plans.get(compId)!.plan.digest) {
+									digestChanged.push(compId);
+									refreshedDigests[compId] = refreshed.plan.digest;
+								}
+							}
+							if (digestChanged.length > 0) {
+								release();
+								return jsonResponse(409, {
+									ok: false,
+									error: 'render_plan_changed',
+									message:
+										'Hydrated cloud media updated the cached file digest. Run preflight again to start the render with the updated digest.',
+									comps: digestChanged,
+									refreshedDigests
+								});
+							}
 						}
 					}
 					const technicalIssues = compsNeedingRender.flatMap((compId) =>

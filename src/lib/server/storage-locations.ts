@@ -9,7 +9,7 @@
 
 import { execFile, execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import {
 	lstat as lstatAsync,
 	readdir as readdirAsync,
@@ -138,6 +138,29 @@ function storageConfigPath(): string {
 	return join(dirname(resolve(intakeRoot)), 'storage-locations.json');
 }
 
+function normalizeForCompare(pathValue: string): string {
+	const normalized = pathValue.normalize('NFC');
+	return process.platform === 'darwin' || process.platform === 'win32'
+		? normalized.toLowerCase()
+		: normalized;
+}
+
+function resolveWithExistingAncestor(resolved: string): string {
+	const trailing: string[] = [];
+	let cursor = resolved;
+	for (;;) {
+		try {
+			const real = realpathSync(cursor);
+			return trailing.length ? join(real, ...trailing.reverse()) : real;
+		} catch {
+			const parent = dirname(cursor);
+			if (parent === cursor) return resolved;
+			trailing.push(basename(cursor));
+			cursor = parent;
+		}
+	}
+}
+
 export function validateStoragePath(
 	rawPath: string
 ): { ok: true; path: string } | { ok: false; error: string } {
@@ -149,19 +172,25 @@ export function validateStoragePath(
 		};
 	}
 	const resolved = resolve(trimmed);
-	const home = resolve(homedir());
-	if (FORBIDDEN_EXACT_ROOTS.has(resolved) || resolved === home) {
-		return { ok: false, error: `Refusing overly broad root path: ${resolved}` };
-	}
-	for (const prefix of FORBIDDEN_PREFIX_ROOTS) {
-		if (resolved === prefix || resolved.startsWith(`${prefix}${sep}`)) {
-			return { ok: false, error: `Refusing protected system path: ${resolved}` };
+	const canonical = resolveWithExistingAncestor(resolved);
+	const home = normalizeForCompare(resolveWithExistingAncestor(resolve(homedir())));
+	const forbiddenExact = new Set([...FORBIDDEN_EXACT_ROOTS].map(normalizeForCompare));
+	const forbiddenPrefixes = FORBIDDEN_PREFIX_ROOTS.map(normalizeForCompare);
+	for (const candidate of [resolved, canonical]) {
+		const comparable = normalizeForCompare(candidate);
+		if (forbiddenExact.has(comparable) || comparable === home) {
+			return { ok: false, error: `Refusing overly broad root path: ${resolved}` };
 		}
-	}
-	const segments = resolved.split(/[/\\]+/u).filter(Boolean);
-	for (const seg of segments) {
-		if (FORBIDDEN_SEGMENTS.has(seg.toLowerCase())) {
-			return { ok: false, error: `Refusing protected credential/repo segment: ${seg}` };
+		for (const prefix of forbiddenPrefixes) {
+			if (comparable === prefix || comparable.startsWith(`${prefix}${sep}`)) {
+				return { ok: false, error: `Refusing protected system path: ${resolved}` };
+			}
+		}
+		const segments = candidate.split(/[/\\]+/u).filter(Boolean);
+		for (const seg of segments) {
+			if (FORBIDDEN_SEGMENTS.has(seg.toLowerCase())) {
+				return { ok: false, error: `Refusing protected credential/repo segment: ${seg}` };
+			}
 		}
 	}
 	return { ok: true, path: resolved };
@@ -258,12 +287,17 @@ export function readStorageLocations(): StorageLocation[] {
 const PINNED_MESSAGE =
 	'Choose another working location and restart Studio before changing or removing this volume.';
 function pinned(id: string): boolean {
-	const active = process.env.MEDIA_STUDIO_WORKING_STORAGE;
-	if (active && parseWorkingStorage(active).locationId === id) return true;
-	if (process.env.MEDIA_STUDIO_DESKTOP_RUNTIME !== '1' || !process.env.MEDIA_STUDIO_DB_PATH)
-		return false;
-	const path = join(dirname(process.env.MEDIA_STUDIO_DB_PATH), WORKING_STORAGE_FILE);
-	return existsSync(path) && parseWorkingStorage(readFileSync(path, 'utf8')).locationId === id;
+	try {
+		const active = process.env.MEDIA_STUDIO_WORKING_STORAGE;
+		if (active && parseWorkingStorage(active).locationId === id) return true;
+		if (process.env.MEDIA_STUDIO_DESKTOP_RUNTIME !== '1' || !process.env.MEDIA_STUDIO_DB_PATH)
+			return false;
+		const path = join(dirname(process.env.MEDIA_STUDIO_DB_PATH), WORKING_STORAGE_FILE);
+		return existsSync(path) && parseWorkingStorage(readFileSync(path, 'utf8')).locationId === id;
+	} catch {
+		// Fail closed on malformed working-storage metadata so a pinned volume cannot be detached.
+		return true;
+	}
 }
 
 function writeStorageLocations(locations: StorageLocation[]): StorageLocation[] {
