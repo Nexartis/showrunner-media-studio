@@ -27,9 +27,8 @@
 	<div class="panel-header-row">
 		<h2 class="panel-heading">Compilation Split Sheets</h2>
 		<span class="panel-subheading">
-			Split allocations for this work. No payout or playout routing is performed by Media Studio.
-			Percentages are computed from segment duration ratios; a creator without a bound DID is shown
-			as unbound, never minted here.
+			Review each creator’s share by screen time. Unlinked creator IDs stay unbound. Studio does not
+			issue payments or route playout.
 		</span>
 	</div>
 

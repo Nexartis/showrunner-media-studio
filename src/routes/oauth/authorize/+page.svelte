@@ -126,7 +126,7 @@
 			</div>
 			<h1>Authorize Agent Co-Drive Access</h1>
 			<p class="subtitle">
-				Grant scoped, revocable MCP access to your local Showrunner Media Studio instance.
+				Review the permissions below before you connect this agent. You can revoke access later.
 			</p>
 		</header>
 
@@ -136,7 +136,7 @@
 			<div class="error-box" role="alert" data-testid="oauth-consent-error">
 				<strong>Authorization Refused</strong>
 				<p>{errorText}</p>
-				<a class="btn secondary" href="/?station=settings">Return to Studio</a>
+				<a class="btn secondary" href="/?station=settings">Back to Settings</a>
 			</div>
 		{:else if consent}
 			<div class="client-banner" data-testid="oauth-client-banner">
@@ -189,8 +189,9 @@
 			<div class="safety-note">
 				<StudioIcon name="check" size={15} />
 				<p>
-					<strong>Human-Priority Law active:</strong> clicking <em>Take Wheel</em> immediately yields
-					agent UI control, and high-impact actions always require your approval card. Revoke anytime in
+					<strong>Human-Priority Law active:</strong> clicking <em>Take Wheel</em> immediately
+					yields agent UI control, and high-impact actions always require your approval card. Revoke
+					anytime in
 					<strong>Connect Agent</strong>.
 				</p>
 			</div>

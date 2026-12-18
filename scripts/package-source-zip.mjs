@@ -89,7 +89,7 @@ function copyCleanTree(srcDir, destDir) {
 			copyCleanTree(fullSrc, fullDest);
 			continue;
 		}
-		if (EXCLUDED_FILE_RE.test(entry.name)) continue;
+		if (EXCLUDED_FILE_RE.test(entry.name) || /^site\/assets\/media\/.*\.mp4$/iu.test(rel)) continue;
 
 		const stat = lstatSync(fullSrc);
 		if (stat.isSymbolicLink()) {
@@ -188,6 +188,7 @@ async function main() {
 	}
 
 	const forbiddenChecks = [
+		{ name: 'website_video', re: /(?:^|\/)site\/assets\/media\/.*\.mp4$/iu },
 		{ name: 'node_modules', re: /(?:^|\/)node_modules(?:\/|$)/u },
 		{ name: '.git', re: /(?:^|\/)\.git(?:\/|$)/u },
 		{ name: '.env', re: /(?:^|\/)\.env(?:\.(?!example$)[^/]+)?$/u },

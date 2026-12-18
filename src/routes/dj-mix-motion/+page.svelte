@@ -192,7 +192,7 @@
 				<p>
 					{result.frames} frames at {result.fps} fps · {result.durationSeconds.toFixed(2)} seconds
 				</p>
-				<p>Saved to the media bin with editorial motion provenance.</p>
+				<p>Saved to the media bin with its source and motion settings.</p>
 			{:else if selected}<img src={mediaStreamUrl(selected.filePath)} alt={selected.label} />
 			{:else}<p>
 					{loading ? 'Loading media bin…' : 'Import an image in the DJ mix workspace to begin.'}

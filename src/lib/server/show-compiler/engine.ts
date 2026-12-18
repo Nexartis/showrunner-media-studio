@@ -50,7 +50,7 @@ import {
 	type AnalyticsCompInput
 } from '../../show-compiler/analytics.ts';
 import { writeJsonAtomic } from '../atomic-file.ts';
-import { resolveDisplayDimensions, scanIncomingVideos, type VideoStreamProbeLike } from '../branding-inventory.ts';
+import { inventoryFileSha256, resolveDisplayDimensions, scanIncomingVideos, type VideoStreamProbeLike } from '../branding-inventory.ts';
 import { brandingStore, resolveIncomingRoot } from '../branding-service.ts';
 import { resolveArtifactRoot, resolveMediaRoots } from '../media-boundary.ts';
 import { listExternalDriveEntries, probeExternalDriveVideo } from './external-drive.ts';
@@ -2806,7 +2806,7 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 											effectiveAudioCodec =
 												(existingEntry.audioCodec as string | undefined) ?? effectiveAudioCodec;
 										} else {
-											effectiveSha256 = sha256LocalFile(preferredPath);
+											effectiveSha256 = await inventoryFileSha256(preferredPath);
 											const probed = probeLocalVideo(preferredPath);
 											if (probed) {
 												effectiveDuration = probed.durationSeconds;
@@ -2939,7 +2939,7 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 									}
 									const probed = probeLocalVideo(fullPath);
 									if (!probed || probed.durationSeconds <= 0) continue;
-									const fileSha = sha256LocalFile(fullPath);
+									const fileSha = await inventoryFileSha256(fullPath);
 									const id = `branded-${fileSha.slice(0, 16)}`;
 									const isStandaloneBumper =
 										/__bumper\.(mp4|mov|m4v)$/iu.test(fileEntry.name) || probed.durationSeconds < 45;

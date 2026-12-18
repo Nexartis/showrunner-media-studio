@@ -19,7 +19,7 @@
 	<title>Showrunner Media Studio</title>
 	<meta
 		name="description"
-		content="Next-generation broadcast workstation for The Showrunner: compilation NLE, 1-click flows, downloads, team, and W3C did:webvh split sheets."
+		content="Preview music videos, verify creator credits and build a show for your team to review."
 	/>
 </svelte:head>
 

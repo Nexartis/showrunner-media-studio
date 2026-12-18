@@ -35,17 +35,16 @@
 
 <section class="panel-section">
 	<div class="panel-header-row">
-		<h2 class="panel-heading">Intake & Video Analysis Workstation</h2>
+		<h2 class="panel-heading">Import a local video</h2>
 		<span class="panel-subheading">
-			Select the source media file and declare metadata. The local intake custody route streams the
-			file, measures it with ffprobe, and returns real custody evidence; declared metadata stays
-			unverified.
+			Choose an MP4 or MOV. Studio checks the file and keeps your title and creator details separate
+			from measured metadata.
 		</span>
 	</div>
 
 	<div class="ingest-grid">
 		<div class="ingest-form-card">
-			<h3 class="card-subtitle">Source Metadata</h3>
+			<h3 class="card-subtitle">Video details</h3>
 			<div class="form-group">
 				<label for="work-title">Work Title</label>
 				<input
@@ -133,7 +132,8 @@
 						? 'Select a video file first'
 						: !ingestTitle.trim() || !ingestArtist.trim()
 							? 'Enter both title and artist'
-							: !ingestCreatorEmail.trim().includes('@') || !ingestCreatorDid.trim().startsWith('did:')
+							: !ingestCreatorEmail.trim().includes('@') ||
+								  !ingestCreatorDid.trim().startsWith('did:')
 								? 'Enter creator email and valid did: identifier'
 								: 'Admit file to local custody and run ffprobe QC'}
 					onclick={onFinalize}
@@ -141,12 +141,7 @@
 					<StudioIcon name="check" size={14} />
 					<span>{intakeBusy ? 'Admitting source…' : 'Admit source to local custody'}</span>
 				</button>
-				<button
-					type="button"
-					class="btn-flow-secondary"
-					disabled={intakeBusy}
-					onclick={onAnalyze}
-				>
+				<button type="button" class="btn-flow-secondary" disabled={intakeBusy} onclick={onAnalyze}>
 					<StudioIcon name="search" size={14} />
 					<span>How technical QC works</span>
 				</button>
@@ -159,10 +154,7 @@
 						: intakeNotice.code === 'intake_uploading'
 							? 'info'
 							: 'warn'}
-				<div
-					class="ingest-notice {noticeTone}"
-					role={noticeTone === 'warn' ? 'alert' : 'status'}
-				>
+				<div class="ingest-notice {noticeTone}" role={noticeTone === 'warn' ? 'alert' : 'status'}>
 					<span class="ingest-notice-code mono">{intakeNotice.code}</span>
 					<p>{intakeNotice.message}</p>
 				</div>
@@ -170,7 +162,7 @@
 		</div>
 
 		<div class="ingest-analysis-card">
-			<h3 class="card-subtitle">Quality & Broadcast Compliance</h3>
+			<h3 class="card-subtitle">Technical checks</h3>
 			{#if ingestAnalysisNotice}
 				<div class="analysis-unavailable" role="alert">
 					<span class="analysis-unavailable-code mono">{ingestAnalysisNotice.code}</span>
@@ -182,9 +174,8 @@
 						<StudioIcon name="video" size={28} />
 					</span>
 					<p>
-						No technical measurements have been taken. Select a source and admit it; the custody
-						route returns measured ffprobe evidence or a classified refusal — never invented
-						results.
+						Choose a file and import it to see the measured format, duration and playback details
+						here.
 					</p>
 				</div>
 			{/if}

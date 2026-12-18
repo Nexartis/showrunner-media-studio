@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: MIT
+import { directorManaged } from './director-guard';
+import { workstationStateDir } from './working-storage-plan.ts';
 import {
 	closeSync,
 	existsSync,
@@ -12,7 +14,7 @@ import {
 	statfsSync,
 	writeFileSync
 } from 'node:fs';
-import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { basename, isAbsolute, join, relative, resolve } from 'node:path';
 import { spawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import Database from 'better-sqlite3';
@@ -41,6 +43,7 @@ import {
 } from './branding-reviews';
 import {
 	findBrandedPath,
+	indexBrandedPaths,
 	scanIncomingVideos,
 	sha256FileSync,
 	type BrandingInventoryItem
@@ -69,6 +72,7 @@ export interface BrandingReviewItem extends BrandingInventoryItem {
 }
 
 export interface BrandingReviewList {
+	excluded?: { audioOnly: number; previewOnly: number };
 	root: string;
 	manifestPath: string | null;
 	items: BrandingReviewItem[];
@@ -340,7 +344,11 @@ function compareAndSetBrandingReview(input: {
 				title: input.title.trim(),
 				artist: input.artist.trim(),
 				handle: input.handle?.trim() ?? '',
-				platform: input.platform?.trim() || 'X',
+				platform:
+					input.handle
+						?.trim()
+						.match(/^(X|IG|YT|Suno|Udio|TikTok|Instagram|YouTube|Spotify|FB):/u)?.[1] ??
+					(input.platform?.trim() || 'X'),
 				template: input.template?.trim() || 'collection-standard',
 				decision: input.decision ?? 'pending',
 				note: input.note?.slice(0, 2000) ?? '',
@@ -424,11 +432,14 @@ function incomingRoot(roots: MediaRoots): string {
 function itemFrom(
 	inventory: BrandingInventoryItem,
 	saved: BrandingReviewRecord | null,
-	root?: string
+	root: string,
+	brandedPaths: ReadonlyMap<string, string>
 ): BrandingReviewItem {
 	const brandedPath =
 		inventory.brandedPath ??
-		(root && saved?.sourcePath ? findBrandedPath(root, basename(saved.sourcePath)) : null);
+		(root && saved?.sourcePath
+			? findBrandedPath(root, basename(saved.sourcePath), brandedPaths)
+			: null);
 	const dismissedFlags = saved?.dismissedFlags ?? [];
 	const dismissedSet = new Set<string>(dismissedFlags);
 	const contextFlags = (inventory.contextFlags ?? []).filter((flag) => !dismissedSet.has(flag));
@@ -461,9 +472,15 @@ function itemFrom(
 export function listBrandingReviews(runtime: Record<string, unknown> = {}): BrandingReviewList {
 	const mediaRoots = resolveMediaRoots(runtime);
 	const root = incomingRoot(mediaRoots);
-	const inventory = scanIncomingVideos(root, { artifactRoot: mediaRoots.artifactRoot });
+	const brandedPaths = indexBrandedPaths(root);
+	const inventory = scanIncomingVideos(root, {
+		artifactRoot: mediaRoots.artifactRoot,
+		brandedPaths
+	});
 	const store = brandingStore();
-	const items = inventory.items.map((item) => itemFrom(item, store.get(item.sourceSha256), root));
+	const items = inventory.items.map((item) =>
+		itemFrom(item, store.get(item.sourceSha256), root, brandedPaths)
+	);
 	const summary = {
 		total: items.length,
 		approved: items.filter((item) => item.decision === 'approved').length,
@@ -471,16 +488,42 @@ export function listBrandingReviews(runtime: Record<string, unknown> = {}): Bran
 		needsCorrection: items.filter((item) => item.decision === 'needs_correction').length,
 		held: items.filter((item) => item.decision === 'held').length,
 		premiere: items.filter((item) => !item.isTest && item.isPremiere).length,
-		shortFilm: items.filter((item) => !item.isTest && item.contentTags.includes('short_film')).length,
-		episodicShort: items.filter((item) => !item.isTest && item.contentTags.includes('episodic_short'))
+		shortFilm: items.filter((item) => !item.isTest && item.contentTags.includes('short_film'))
 			.length,
+		episodicShort: items.filter(
+			(item) => !item.isTest && item.contentTags.includes('episodic_short')
+		).length,
 		verified: items.filter((item) => item.researchStatus === 'verified').length,
 		needsReview: items.filter((item) => item.researchStatus === 'needs_review').length,
 		unverified: items.filter((item) => item.researchStatus === 'unverified').length,
 		unavailable: items.filter((item) => item.researchStatus === 'unavailable').length,
 		test: items.filter((item) => item.isTest).length
 	};
-	return { root, manifestPath: inventory.manifestPath, items, summary };
+	return {
+		root,
+		manifestPath: inventory.manifestPath,
+		items,
+		summary,
+		excluded: inventory.excluded
+	};
+}
+
+// A restored database may refer to old files, audio-only masters, or to an OCME
+// twin. Only the current, eligible original may receive a label or a render.
+function eligibleOriginals(root: string) {
+	if (!directorManaged()) return null;
+	const inventory = scanIncomingVideos(root);
+	return new Map(inventory.items.map((row) => [row.sourceSha256, row.filePath]));
+}
+
+function requireEligible(originals: Map<string, string> | null, sha: string, canonical: string) {
+	if (originals !== null && originals.get(sha)?.normalize('NFC') !== canonical.normalize('NFC')) {
+		throw new BrandingReviewError(
+			'branding_ineligible_source',
+			'This file is outside the current video queue. OCME remains preview only. Refresh Brand & Label to see eligible originals.',
+			422
+		);
+	}
 }
 
 export function saveBrandingReview(
@@ -517,6 +560,11 @@ export function saveBrandingReview(
 			422
 		);
 	}
+	requireEligible(
+		eligibleOriginals(incomingRoot(mediaRoots)),
+		input.sourceSha256,
+		containment.canonical
+	);
 	const actualSha256 = sha256FileSync(containment.canonical);
 	if (actualSha256 !== input.sourceSha256) {
 		throw new BrandingReviewError(
@@ -859,9 +907,14 @@ function findReplayableRebrandJob(requestKey: string): RebrandJob | null {
 		if (!existsSync(jobPath)) continue;
 		try {
 			const job = JSON.parse(readFileSync(jobPath, 'utf8')) as RebrandJob;
-			if (job.requestKey !== requestKey || job.status === 'failed') continue;
+			if (
+				job.requestKey !== requestKey ||
+				job.status === 'failed' ||
+				job.status === 'completed_with_errors'
+			)
+				continue;
 			const live = readRebrandJob(job.id);
-			if (live.status === 'failed') continue;
+			if (live.status === 'failed' || live.status === 'completed_with_errors') continue;
 			// The projected record only exposes a basename.
 			if (live.status === 'completed' && !existsSync(job.outDir)) continue;
 			candidates.push(live);
@@ -1095,11 +1148,28 @@ export function startRebrandJob(
 	const mediaRoots = resolveMediaRoots(runtime);
 	const root = incomingRoot(mediaRoots);
 	const store = brandingStore();
+	if (
+		sourceShas !== undefined &&
+		(sourceShas.length === 0 || sourceShas.some((sha) => !/^[a-f0-9]{64}$/u.test(sha)))
+	) {
+		throw new BrandingReviewError(
+			'branding_selection_invalid',
+			'Select one or more valid video files.',
+			400
+		);
+	}
 	const selected = sourceShas?.length
-		? sourceShas
+		? [...new Set(sourceShas)]
 				.map((sha) => store.get(sha))
 				.filter((row): row is BrandingReviewRecord => Boolean(row))
 		: store.list();
+	if (sourceShas && selected.length !== new Set(sourceShas).size) {
+		throw new BrandingReviewError(
+			'branding_selection_changed',
+			'A selected label is missing. Refresh the queue before rendering.',
+			409
+		);
+	}
 	const eligibleByDecision = selected.filter(
 		(row) =>
 			row.decision === 'approved' ||
@@ -1141,6 +1211,7 @@ export function startRebrandJob(
 	// absolute path skips symlink canonicalisation).
 	// Batch isolation: when multiple approved clips are queued, skip any single
 	// missing/outside-root clip with a warning instead of aborting healthy siblings.
+	const originals = eligibleOriginals(root);
 	const canonicalSources = new Map<string, string>();
 	const validApproved: BrandingReviewRecord[] = [];
 	const skippedOutsideRoots: BrandingReviewRecord[] = [];
@@ -1151,6 +1222,7 @@ export function startRebrandJob(
 			skippedOutsideRoots.push(row);
 			continue;
 		}
+		requireEligible(originals, row.sourceSha256, containment.canonical);
 		canonicalSources.set(row.sourceSha256, containment.canonical);
 		validApproved.push(row);
 	}
@@ -1280,7 +1352,7 @@ export function startRebrandJob(
 			];
 	childArgs.push('--studio-run', workerRun(job));
 	const explicitWatermark = process.env.SHOWRUNNER_WATERMARK_LOGO_PATH?.trim();
-	const dataDirWatermark = join(dirname(resolve(resolveDesktopIntakeRoot())), 'brand-watermark.png');
+	const dataDirWatermark = join(workstationStateDir(resolveDesktopIntakeRoot()), 'brand-watermark.png');
 	const resolvedWatermarkPath =
 		explicitWatermark && existsSync(explicitWatermark)
 			? explicitWatermark

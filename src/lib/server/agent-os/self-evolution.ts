@@ -12,6 +12,7 @@
 //   7. Build, sign, install, relaunch & health-verify desktop updates via detached handoff
 //      with automatic backup rollback on failure (operator_confirm, requires verified HEAD)
 
+import { workstationStateDir } from '../working-storage-plan.ts';
 import { execFile, spawn } from 'node:child_process';
 import {
 	existsSync,
@@ -160,7 +161,7 @@ export function resolveSigningWorkspaceRoot(
 }
 
 function selfDevDataDir(runtimeEnv: Record<string, unknown> = { ...process.env }): string {
-	return join(dirname(resolveArtifactRoot(runtimeEnv)), 'self-dev');
+	return join(workstationStateDir(resolveArtifactRoot(runtimeEnv)), 'self-dev');
 }
 
 function selfDevWorktreesRoot(runtimeEnv: Record<string, unknown> = { ...process.env }): string {

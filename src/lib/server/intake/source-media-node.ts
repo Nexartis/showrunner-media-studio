@@ -286,7 +286,8 @@ export function admitSourceMediaToIncoming(input: {
 		} catch (error) {
 			const code = (error as { code?: string } | null)?.code;
 			if (code === 'EEXIST') continue;
-			if (code !== 'EXDEV') return incomingAdmissionFailure(error);
+			if (code !== 'EXDEV' && code !== 'ENOTSUP' && code !== 'EOPNOTSUPP')
+				return incomingAdmissionFailure(error);
 			try {
 				copyFileSync(input.sourceMedia.privateLocator, candidate, constants.COPYFILE_EXCL);
 			} catch (copyError) {
@@ -337,7 +338,8 @@ export function admitSourceMediaToIncoming(input: {
 		incomingPath: null,
 		brandingReady: false,
 		brandingErrorClass: 'branding_incoming_namespace_exhausted',
-		brandingErrorMessage: 'No unique safe file name was available in the Branding Review incoming root'
+		brandingErrorMessage:
+			'No unique safe file name was available in the Branding Review incoming root'
 	};
 }
 

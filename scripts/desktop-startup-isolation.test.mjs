@@ -52,10 +52,12 @@ beforeEach(() => {
 		}
 	}));
 	class ConnectionRefused extends Error {}
+	class NotFound extends Error {}
 	vi.stubGlobal('Deno', {
 		env: { get: (key) => fake.env[key] },
 		build: { os: 'darwin' },
-		errors: { ConnectionRefused },
+		errors: { ConnectionRefused, NotFound },
+		readTextFileSync: vi.fn(() => { throw new NotFound(); }),
 		mkdirSync: vi.fn(),
 		mkdir: vi.fn(),
 		writeTextFile: vi.fn(),

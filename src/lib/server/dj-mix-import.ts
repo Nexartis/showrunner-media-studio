@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+import { linkOrCopyExclusive } from './atomic-file.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import { createDjMixProvenanceService } from './dj-mix-provenance';
 import type {
@@ -9,7 +10,7 @@ import type {
 } from '../dj-mix/provenance';
 import { spawn } from 'node:child_process';
 import { createReadStream, createWriteStream } from 'node:fs';
-import { chmod, mkdir, readFile, stat, link, unlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readFile, stat, unlink, writeFile } from 'node:fs/promises';
 import { basename, extname, isAbsolute, join, resolve } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { Transform } from 'node:stream';
@@ -394,7 +395,7 @@ export function createDjMixImportService(options: DjMixImportOptions) {
 							409
 						);
 					try {
-						await link(temp, filePath);
+						await linkOrCopyExclusive(temp, filePath);
 					} catch (error) {
 						if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
 					}

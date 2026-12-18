@@ -95,6 +95,7 @@ import {
 } from '../showrunner-downloads';
 import { getEmbeddedSignalRuntime, resolveSignalProviderEnv } from '../signal-runtime';
 import { createDesktopSignalEmbedder } from '../catalog-intelligence/knowledge-graph-bridge';
+import { workingStorageStatus } from '../working-storage';
 import {
 	addOrUpdateStorageLocation,
 	discoverMountedVolumesAsync,
@@ -1096,6 +1097,9 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 							title: z.string().max(240).optional(),
 							creatorName: z.string().max(200).optional(),
 							creatorEmail: z.string().max(200).optional(),
+							creatorDid: z.string().max(240).optional(),
+							description: z.string().max(4000).optional(),
+							keywords: z.array(z.string().max(256)).max(256).optional(),
 							genre: z.string().max(120).optional(),
 							sourceType: z.enum(['showrunner', 'ocmeco']).optional().default('showrunner'),
 							sourceBaseUrl: z.string().max(400).optional(),
@@ -1121,6 +1125,9 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 						title: entry.title ?? '',
 						creatorName: entry.creatorName,
 						creatorEmail: entry.creatorEmail,
+						creatorDid: entry.creatorDid,
+						description: entry.description,
+						keywords: entry.keywords,
 						genre: entry.genre,
 						sourceType: entry.sourceType,
 						sourceBaseUrl: entry.sourceBaseUrl,
@@ -5046,6 +5053,7 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 						locations,
 						discoveredVolumes,
 						rolesCatalog: STORAGE_ROLE_CATALOG,
+						workingStorage: await workingStorageStatus(),
 						diskUsage,
 						...(dryRunSweep ? { dryRunSweep } : {}),
 						providers
@@ -5107,6 +5115,7 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 				} else if (args.action === 'remove') {
 					if (!args.id?.trim()) throw new Error('id is required to remove a storage location.');
 					const res = removeStorageLocationById(args.id.trim());
+					if (res.error) throw new Error(res.error);
 					layer1 = res.removed
 						? `Removed storage location ${args.id}.`
 						: `Storage location ${args.id} was not found.`;

@@ -10,11 +10,16 @@
 import { execFile, execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
-import { lstat as lstatAsync, readdir as readdirAsync, statfs as statfsAsync } from 'node:fs/promises';
+import {
+	lstat as lstatAsync,
+	readdir as readdirAsync,
+	statfs as statfsAsync
+} from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
 import { withTimeout, writeJsonAtomicSync } from './atomic-file.ts';
+import { parseWorkingStorage, WORKING_STORAGE_FILE } from './working-storage-plan.ts';
 import { resolveDesktopIntakeRoot } from './local-showrunner-session.ts';
 
 const execFileAsync = promisify(execFile);
@@ -250,6 +255,17 @@ export function readStorageLocations(): StorageLocation[] {
 	}
 }
 
+const PINNED_MESSAGE =
+	'Choose another working location and restart Studio before changing or removing this volume.';
+function pinned(id: string): boolean {
+	const active = process.env.MEDIA_STUDIO_WORKING_STORAGE;
+	if (active && parseWorkingStorage(active).locationId === id) return true;
+	if (process.env.MEDIA_STUDIO_DESKTOP_RUNTIME !== '1' || !process.env.MEDIA_STUDIO_DB_PATH)
+		return false;
+	const path = join(dirname(process.env.MEDIA_STUDIO_DB_PATH), WORKING_STORAGE_FILE);
+	return existsSync(path) && parseWorkingStorage(readFileSync(path, 'utf8')).locationId === id;
+}
+
 function writeStorageLocations(locations: StorageLocation[]): StorageLocation[] {
 	const cfgPath = storageConfigPath();
 	const sanitized = locations
@@ -476,7 +492,9 @@ export function addOrUpdateStorageLocation(input: {
 	roles?: StorageRole[];
 	enabled?: boolean;
 	maxScanDepth?: number;
-}): { ok: true; location: StorageLocation; locations: StorageLocation[] } | { ok: false; error: string } {
+}):
+	| { ok: true; location: StorageLocation; locations: StorageLocation[] }
+	| { ok: false; error: string } {
 	const check = validateStoragePath(input.path);
 	if (!check.ok) return check;
 	const existing = readStorageLocations();
@@ -500,6 +518,14 @@ export function addOrUpdateStorageLocation(input: {
 			updatedAt: now
 		});
 		if (!next) return { ok: false, error: 'Invalid storage location configuration.' };
+		if (
+			pinned(prev.id) &&
+			(!next.enabled ||
+				next.path !== prev.path ||
+				next.kind !== prev.kind ||
+				next.smbUrl !== prev.smbUrl)
+		)
+			return { ok: false, error: PINNED_MESSAGE };
 		existing[matchIdx] = next;
 		saved = next;
 	} else {
@@ -529,7 +555,9 @@ export function updateStorageLocationById(
 	patch: Partial<
 		Pick<StorageLocation, 'label' | 'kind' | 'smbUrl' | 'roles' | 'enabled' | 'maxScanDepth'>
 	>
-): { ok: true; location: StorageLocation; locations: StorageLocation[] } | { ok: false; error: string } {
+):
+	| { ok: true; location: StorageLocation; locations: StorageLocation[] }
+	| { ok: false; error: string } {
 	const existing = readStorageLocations();
 	const idx = existing.findIndex((loc) => loc.id === id);
 	if (idx < 0) return { ok: false, error: `Storage location not found: ${id}` };
@@ -543,6 +571,11 @@ export function updateStorageLocationById(
 		updatedAt: new Date().toISOString()
 	});
 	if (!updated) return { ok: false, error: 'Invalid storage update.' };
+	if (
+		pinned(prev.id) &&
+		(!updated.enabled || updated.kind !== prev.kind || updated.smbUrl !== prev.smbUrl)
+	)
+		return { ok: false, error: PINNED_MESSAGE };
 	existing[idx] = updated;
 	const written = writeStorageLocations(existing);
 	return { ok: true, location: updated, locations: written };
@@ -552,8 +585,10 @@ export function removeStorageLocationById(id: string): {
 	ok: boolean;
 	removed: boolean;
 	locations: StorageLocation[];
+	error?: string;
 } {
 	const existing = readStorageLocations();
+	if (pinned(id)) return { ok: false, removed: false, locations: existing, error: PINNED_MESSAGE };
 	const filtered = existing.filter((loc) => loc.id !== id);
 	const removed = filtered.length !== existing.length;
 	const written = removed ? writeStorageLocations(filtered) : existing;

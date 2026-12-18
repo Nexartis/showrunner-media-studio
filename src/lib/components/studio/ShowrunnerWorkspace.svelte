@@ -51,7 +51,7 @@
 
 	interface Props {
 		initialTab?: ShowrunnerTab;
-		onNavigateStation?: (station: string) => void;
+		onNavigateStation?: (station: string, options?: { tab: string }) => void;
 		embedded?: boolean;
 		hideTabs?: boolean;
 		desktopConnection?: DesktopShowrunnerConnection | null;
@@ -332,7 +332,7 @@
 				void loadLiveCommand();
 				void loadDownloads();
 			} else {
-				showToast(action === 'pause' ? 'Auto-Pilot paused.' : 'Auto-Pilot resumed.');
+				showToast(action === 'pause' ? 'Source sync paused.' : 'Auto-Pilot resumed.');
 			}
 		} catch {
 			showToast('Could not reach Auto-Pilot service.');
@@ -488,6 +488,9 @@
 				title: item.title,
 				creatorName: item.creatorName,
 				creatorEmail: item.creatorEmail,
+				creatorDid: item.creatorDid,
+				description: item.description,
+				keywords: item.tags,
 				genre: item.genre,
 				sourceType: item.sourceType,
 				sourceBaseUrl: item.sourceBaseUrl,
@@ -616,13 +619,14 @@
 			if (genreFilter !== 'all' && item.genre !== genreFilter) return false;
 			if (sourceFilter !== 'all' && item.sourceId !== sourceFilter) return false;
 			if (searchQuery.trim()) {
-				const q = searchQuery.toLowerCase();
+				const q = searchQuery.trim().toLowerCase();
 				return (
 					item.title.toLowerCase().includes(q) ||
 					item.creatorName.toLowerCase().includes(q) ||
 					item.genre.toLowerCase().includes(q) ||
 					(item.sourceName ?? '').toLowerCase().includes(q) ||
 					(item.tags ?? []).some((t) => t.toLowerCase().includes(q)) ||
+					item.creatorDid?.toLowerCase().includes(q) ||
 					item.contentDid.toLowerCase().includes(q)
 				);
 			}
@@ -632,9 +636,7 @@
 
 	const approvedCount = $derived(contentItems.filter((c) => c.status === 'approved').length);
 	const pendingCount = $derived(contentItems.filter((c) => c.status === 'pending_review').length);
-	const activeDownloadsCount = $derived(
-		downloadSummary.activeCount + downloadSummary.queuedCount
-	);
+	const activeDownloadsCount = $derived(downloadSummary.activeCount + downloadSummary.queuedCount);
 
 	function openLabelReview() {
 		if (onNavigateStation) {
@@ -846,10 +848,10 @@
 			activeTab === 'ingest' &&
 			Boolean(
 				ingestTitle.trim() ||
-					ingestArtist.trim() ||
-					ingestCreatorEmail.trim() ||
-					ingestCreatorDid.trim() ||
-					ingestFile
+				ingestArtist.trim() ||
+				ingestCreatorEmail.trim() ||
+				ingestCreatorDid.trim() ||
+				ingestFile
 			);
 		publishOperatorContext({
 			station: 'inbox',
@@ -959,29 +961,41 @@
 					<span
 						class="autopilot-dot"
 						class:active={autopilot.config.enabled && autopilot.state !== 'error'}
-						class:warn={autopilot.running || autopilot.state === 'polling' || autopilot.state === 'processing'}
+						class:warn={autopilot.running ||
+							autopilot.state === 'polling' ||
+							autopilot.state === 'processing'}
 					></span>
 					<strong>
 						{#if autopilot.running && autopilot.currentStage && autopilot.currentStage !== 'idle'}
-							Auto-Pilot · {autopilot.currentStage.replace(/_/g, ' ')}…
+							Source sync · {autopilot.currentStage.replace(/_/g, ' ')}…
 						{:else if autopilot.config.enabled}
-							Auto-Pilot active · every {autopilot.config.intervalMinutes}m
+							Source sync · every {autopilot.config.intervalMinutes}m
 						{:else}
-							Auto-Pilot paused
+							Source sync paused
 						{/if}
 					</strong>
 					<span class="autopilot-detail">
 						{#if autopilot.recentEvents[0]}
 							{autopilot.recentEvents[0].message}
 						{:else}
-							Automatically downloads, runs QC, deep analysis, SIGNAL research, and pre-brands new uploads.
+							{autopilot.config.autoDownload
+								? 'Downloads new submissions from enabled sources.'
+								: 'Checks enabled sources for submissions.'}
 						{/if}
 						{#if autopilot.health}
-							· Deep {autopilot.health.deepCatalog.showrunnerDossiers}/{autopilot.health.deepCatalog.showrunnerTotal} · Graph {autopilot.health.knowledgeGraph.visualClipCount} CLIP · Intake {autopilot.health.intake.unbranded} unbranded
+							· {autopilot.health.intake.unbranded} unbranded
 						{/if}
 					</span>
 				</div>
 				<div class="autopilot-strip-actions">
+					{#if onNavigateStation && autopilot.directorManaged}
+						<button
+							type="button"
+							class="btn-flow-secondary"
+							onclick={() => onNavigateStation?.('settings', { tab: 'automation' })}
+							>Hourly review</button
+						>
+					{/if}
 					{#if authExpired && onOpenConnect && activeTab !== 'submissions'}
 						<button type="button" class="btn-flow-primary" onclick={onOpenConnect}>
 							Reconnect
@@ -1013,7 +1027,7 @@
 						disabled={autopilotBusy}
 						onclick={() => void runAutopilotAction(autopilot?.config.enabled ? 'pause' : 'resume')}
 					>
-						{autopilot.config.enabled ? 'Pause' : 'Resume'}
+						{autopilot.config.enabled ? 'Pause sync' : 'Resume sync'}
 					</button>
 				</div>
 			</div>
@@ -1028,7 +1042,7 @@
 				>
 					<div class="sources-drawer-head">
 						<div>
-							<strong>Multi-Source Content Catalog &amp; OCME Registry (ocmeco.org)</strong>
+							<strong>Connected sources</strong>
 							<span class="autopilot-detail">
 								Your Sentinel session connects across every Showrunner you produce for plus
 								ocmeco.org tag feeds.

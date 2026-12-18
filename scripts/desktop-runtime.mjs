@@ -121,6 +121,7 @@ for (const staticDir of ['static/fonts', 'static/assets']) {
 const WORKERS = join(OUT, 'workers');
 mkdirSync(WORKERS, { recursive: true });
 const WORKER_ENTRIES = [
+	['packaging/windows/start-studio.mts', 'windows-start.mjs'],
 	['scripts/dj-sets-render-state.mts', 'show-compiler-render.mjs'],
 	['scripts/dj-sets-master.mts', 'show-compiler-master.mjs'],
 	['scripts/brand-showrunner-batch.mjs', 'brand-showrunner-batch.mjs']

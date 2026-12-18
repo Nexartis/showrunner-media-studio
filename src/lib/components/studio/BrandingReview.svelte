@@ -17,15 +17,11 @@
 
 	interface Props {
 		embedded?: boolean;
-		onNavigateStation?: (station: string) => void;
+		onNavigateStation?: (station: string, options?: { tab: string }) => void;
 		onDraftStateChange?: (state: { dirty: boolean; busy: boolean }) => void;
 		onOpenCodrive?: (prefillPrompt?: string) => void;
 	}
-	let {
-		embedded = false,
-		onNavigateStation,
-		onDraftStateChange
-	}: Props = $props();
+	let { embedded = false, onNavigateStation, onDraftStateChange }: Props = $props();
 
 	let headerMenuOpen = $state(false);
 	let videoStageHovered = $state(false);
@@ -54,6 +50,8 @@
 
 	type Filter =
 		| 'review'
+		| 'corrections'
+		| 'unbranded'
 		| 'no_handle'
 		| 'flagged'
 		| 'premiere'
@@ -70,6 +68,8 @@
 
 	const FILTERS: Array<{ id: Filter; label: string }> = [
 		{ id: 'review', label: 'Needs review' },
+		{ id: 'corrections', label: 'Corrections' },
+		{ id: 'unbranded', label: 'Awaiting render' },
 		{ id: 'no_handle', label: 'No handle' },
 		{ id: 'flagged', label: 'Flagged' },
 		{ id: 'premiere', label: 'Premieres' },
@@ -108,12 +108,14 @@
 		{
 			id: 'explicit_language',
 			label: 'Explicit Language',
-			title: 'Content warning: strong or explicit language — visible in Show Compiler for programming'
+			title:
+				'Content warning: strong or explicit language — visible in Show Compiler for programming'
 		},
 		{
 			id: 'suggestive_nudity',
 			label: 'Partial Nudity',
-			title: 'Content warning: suggestive themes or partial nudity — visible in Show Compiler for programming'
+			title:
+				'Content warning: suggestive themes or partial nudity — visible in Show Compiler for programming'
 		},
 		{
 			id: 'sexually_explicit',
@@ -123,7 +125,8 @@
 		{
 			id: 'violence',
 			label: 'Violence',
-			title: 'Content warning: violence or graphic imagery — visible in Show Compiler for programming'
+			title:
+				'Content warning: violence or graphic imagery — visible in Show Compiler for programming'
 		}
 	];
 	const ADVISORY_TAG_SET = new Set<BrandingContentTag>([
@@ -234,6 +237,12 @@
 	}
 
 	let items = $state<BrandingReviewItem[]>([]);
+	let excluded = $state<{ audioOnly: number; previewOnly: number } | null>(null);
+	function awaitsRender(item: BrandingReviewItem) {
+		return (
+			!item.isTest && !item.brandedPath && ['pending', 'needs_correction'].includes(item.decision)
+		);
+	}
 	let loading = $state(true);
 	let error = $state('');
 	let filter = $state<Filter>('review');
@@ -313,7 +322,9 @@
 	let creatorsBusy = $state(false);
 	let creatorSavingKey = $state('');
 	let handleResearchBusy = $state(false);
-	let handleCandidates = $state<Array<{ handle: string; platform: string; sourceUrl?: string }>>([]);
+	let handleCandidates = $state<Array<{ handle: string; platform: string; sourceUrl?: string }>>(
+		[]
+	);
 	let handleCandidatesForArtist = $state('');
 
 	const filteredCreatorsDirectory = $derived.by(() => {
@@ -350,6 +361,8 @@
 	const visible = $derived.by(() => {
 		const needle = search.trim().toLowerCase();
 		return items.filter((item) => {
+			if (filter === 'corrections' && item.decision !== 'needs_correction') return false;
+			if (filter === 'unbranded' && !awaitsRender(item)) return false;
 			if (filter === 'branded' && !item.brandedPath) return false;
 			if (
 				filter === 'no_handle' &&
@@ -371,10 +384,7 @@
 			if (filter === 'short_film' && !(item.contentTags ?? []).includes('short_film')) return false;
 			if (filter === 'episodic_short' && !(item.contentTags ?? []).includes('episodic_short'))
 				return false;
-			if (
-				filter === 'advisory' &&
-				!(item.contentTags ?? []).some((t) => ADVISORY_TAG_SET.has(t))
-			)
+			if (filter === 'advisory' && !(item.contentTags ?? []).some((t) => ADVISORY_TAG_SET.has(t)))
 				return false;
 			if (filter === 'approved' && item.decision !== 'approved') return false;
 			if (filter === 'flagged' && (!isFlagged(item) || item.decision === 'approved')) return false;
@@ -396,15 +406,17 @@
 			selectedFilePath ? item.filePath === selectedFilePath : item.sourceSha256 === selectedSha
 		)
 	);
-	const selectedItem = $derived(
-		visible[selectedIndex] ?? visible[0] ?? null
-	);
+	const selectedItem = $derived(visible[selectedIndex] ?? visible[0] ?? null);
 
 	const realItems = $derived(items.filter((item) => !item.isTest));
 	const filterCounts = $derived.by(() => {
 		const count = (matcher: (item: BrandingReviewItem) => boolean) => items.filter(matcher).length;
 		return {
-			review: count((item) => !item.isTest && ['pending', 'needs_correction'].includes(item.decision)),
+			review: count(
+				(item) => !item.isTest && ['pending', 'needs_correction'].includes(item.decision)
+			),
+			corrections: count((item) => !item.isTest && item.decision === 'needs_correction'),
+			unbranded: count(awaitsRender),
 			no_handle: count(
 				(item) =>
 					!item.isTest &&
@@ -444,19 +456,17 @@
 		items.filter((item) => baseline[item.sourceSha256] !== editableSignature(item))
 	);
 	const selectedDirty = $derived(
-		selectedItem
-			? baseline[selectedItem.sourceSha256] !== editableSignature(selectedItem)
-			: false
+		selectedItem ? baseline[selectedItem.sourceSha256] !== editableSignature(selectedItem) : false
 	);
 	const busy = $derived(
 		Boolean(
 			savingSha ||
-				validating ||
-				validatingSha ||
-				researchSha ||
-				analyzing ||
-				rerenderingSha ||
-				syncingCatalog
+			validating ||
+			validatingSha ||
+			researchSha ||
+			analyzing ||
+			rerenderingSha ||
+			syncingCatalog
 		)
 	);
 	const ready = $derived(
@@ -558,10 +568,7 @@
 			signalDrawerOpen = false;
 		} else if (cmd.type === 'set_filter') {
 			const nextFilter = cmd.payload.filter;
-			if (
-				typeof nextFilter === 'string' &&
-				FILTERS.some((entry) => entry.id === nextFilter)
-			) {
+			if (typeof nextFilter === 'string' && FILTERS.some((entry) => entry.id === nextFilter)) {
 				filter = nextFilter as Filter;
 			}
 			if (typeof cmd.payload.search === 'string') {
@@ -659,7 +666,12 @@
 		pendingAutosaveSha = null;
 		if (!sha) return;
 		const row = items.find((item) => item.sourceSha256 === sha);
-		if (row && dirtyRows.some((d) => d.sourceSha256 === sha) && savingSha !== sha && rerenderingSha !== sha) {
+		if (
+			row &&
+			dirtyRows.some((d) => d.sourceSha256 === sha) &&
+			savingSha !== sha &&
+			rerenderingSha !== sha
+		) {
 			void saveItem(row, row.decision, { silent: true });
 		}
 	}
@@ -744,7 +756,9 @@
 		const dur =
 			el && Number.isFinite(el.duration) && el.duration > 0 ? el.duration : effectiveDuration;
 		const clamped =
-			targetSeconds < 0 ? Math.max(0, dur + targetSeconds) : Math.min(Math.max(0, targetSeconds), dur || 0);
+			targetSeconds < 0
+				? Math.max(0, dur + targetSeconds)
+				: Math.min(Math.max(0, targetSeconds), dur || 0);
 		if (el) {
 			el.currentTime = clamped;
 			currentTime = clamped;
@@ -944,7 +958,12 @@
 			return;
 		}
 		// Rapid single-key triage: A = Approve & Next, H = Hold & Next
-		if ((event.key === 'a' || event.key === 'A') && !event.metaKey && !event.ctrlKey && !event.altKey) {
+		if (
+			(event.key === 'a' || event.key === 'A') &&
+			!event.metaKey &&
+			!event.ctrlKey &&
+			!event.altKey
+		) {
 			if (
 				selectedItem &&
 				selectedResearchReady &&
@@ -957,14 +976,24 @@
 			}
 			return;
 		}
-		if ((event.key === 'h' || event.key === 'H') && !event.metaKey && !event.ctrlKey && !event.altKey) {
+		if (
+			(event.key === 'h' || event.key === 'H') &&
+			!event.metaKey &&
+			!event.ctrlKey &&
+			!event.altKey
+		) {
 			if (selectedItem && !onInteractiveControl) {
 				event.preventDefault();
 				void quickTriage(selectedItem, 'held', true);
 			}
 			return;
 		}
-		if ((event.key === 'p' || event.key === 'P') && !event.metaKey && !event.ctrlKey && !event.altKey) {
+		if (
+			(event.key === 'p' || event.key === 'P') &&
+			!event.metaKey &&
+			!event.ctrlKey &&
+			!event.altKey
+		) {
 			if (selectedItem && !onInteractiveControl) {
 				event.preventDefault();
 				void togglePremiere(selectedItem);
@@ -984,7 +1013,9 @@
 		window.addEventListener('beforeunload', warnUnsaved);
 		window.addEventListener('keydown', handleGlobalKeydown);
 		window.addEventListener('agent-os:ui-command', handleAgentUiCommand);
-		window.dispatchEvent(new CustomEvent('agent-os:station-ready', { detail: { station: 'branding' } }));
+		window.dispatchEvent(
+			new CustomEvent('agent-os:station-ready', { detail: { station: 'branding' } })
+		);
 		void load();
 		void loadAutopilot();
 		void loadSignalHealth();
@@ -1116,7 +1147,8 @@
 				ok?: boolean;
 				message?: string;
 			};
-			if (!response.ok || !data.ok) throw new Error(data.message ?? 'Could not save SIGNAL settings');
+			if (!response.ok || !data.ok)
+				throw new Error(data.message ?? 'Could not save SIGNAL settings');
 			signalHealth = data;
 			signalUrlDraft = data.url;
 			exaKeyDraft = '';
@@ -1308,6 +1340,7 @@
 			const response = await fetch('/api/branding/review');
 			const data = await response.json();
 			if (!response.ok || !data.ok) throw new Error(data.message ?? 'Branding review unavailable');
+			excluded = data.excluded ?? null;
 			items = data.items;
 			rememberBaseline(items);
 			if (pendingSelectSha || pendingSelectFilePath) {
@@ -1352,7 +1385,15 @@
 			if (field === 'note' || field === 'reviewerName') {
 				return { ...item, saved: false, [field]: value };
 			}
-			return { ...item, saved: false, label: { ...item.label, [field]: value } };
+			const platform =
+				field === 'handle'
+					? value.trim().match(/^(X|IG|YT|TikTok|Suno|Udio|Instagram|YouTube|Spotify|FB):/u)?.[1]
+					: undefined;
+			return {
+				...item,
+				saved: false,
+				label: { ...item.label, [field]: value, ...(platform ? { platform } : {}) }
+			};
 		});
 		scheduleAutosave(sha, 850);
 	}
@@ -1383,7 +1424,10 @@
 		}
 	}
 
-	async function toggleContentTag(item: BrandingReviewItem, tag: BrandingContentTag): Promise<void> {
+	async function toggleContentTag(
+		item: BrandingReviewItem,
+		tag: BrandingContentTag
+	): Promise<void> {
 		const prevTags = item.contentTags ?? [];
 		const prevTemplate = item.label.template;
 		const hasTag = prevTags.includes(tag);
@@ -1391,8 +1435,7 @@
 			? prevTags.filter((t) => t !== tag)
 			: [...prevTags, tag];
 		const hasBumperTag = nextTags.includes('bumper');
-		const hasNarrativeTag =
-			nextTags.includes('short_film') || nextTags.includes('episodic_short');
+		const hasNarrativeTag = nextTags.includes('short_film') || nextTags.includes('episodic_short');
 		const nextTemplate =
 			tag === 'bumper'
 				? hasBumperTag
@@ -1573,9 +1616,7 @@
 			error = cause instanceof Error ? cause.message : String(cause);
 			const durable = savedDecision(item);
 			items = items.map((row) =>
-				row.sourceSha256 === item.sourceSha256
-					? { ...row, decision: durable, saved: false }
-					: row
+				row.sourceSha256 === item.sourceSha256 ? { ...row, decision: durable, saved: false } : row
 			);
 			return false;
 		} finally {
@@ -1608,7 +1649,12 @@
 			}
 			// Preserve operator approval gate: re-rendering an unapproved video keeps it in
 			// `pending` review so the operator inspects the rendered output before approving.
-			const targetDecision = current.decision === 'approved' ? 'approved' : 'pending';
+			const targetDecision =
+				current.decision === 'needs_correction'
+					? 'needs_correction'
+					: current.decision === 'approved'
+						? 'approved'
+						: 'pending';
 			const savedOk = await saveItem(current, targetDecision);
 			if (!savedOk) return;
 			const response = await fetch('/api/branding/rebrand', {
@@ -1616,7 +1662,8 @@
 				headers: { 'content-type': 'application/json' },
 				body: JSON.stringify({
 					sourceShas: [current.sourceSha256],
-					includePending: targetDecision === 'pending'
+					includePending: targetDecision === 'pending',
+					includeNeedsCorrection: targetDecision === 'needs_correction'
 				})
 			});
 			const data = await response.json();
@@ -1750,7 +1797,9 @@
 			});
 			const data = await response.json();
 			if (!response.ok || !data.ok) throw new Error(data.message ?? 'Catalog sync failed');
-			showToast(`Synced ${data.synced ?? 0} video(s) into Show Compiler (${data.total ?? 0} total).`);
+			showToast(
+				`Synced ${data.synced ?? 0} video(s) into Show Compiler (${data.total ?? 0} total).`
+			);
 		} catch (cause) {
 			error = cause instanceof Error ? cause.message : String(cause);
 		} finally {
@@ -1865,7 +1914,8 @@
 				}}
 				title="Manage creator social handles across all videos"
 			>
-				<span>{filterCounts.no_handle > 0 ? `Handles (${filterCounts.no_handle})` : 'Handles'}</span>
+				<span>{filterCounts.no_handle > 0 ? `Handles (${filterCounts.no_handle})` : 'Handles'}</span
+				>
 			</button>
 			<button
 				type="button"
@@ -1989,150 +2039,160 @@
 					</button>
 				</div>
 			{:else}
-			<div class="inline-drawer-controls">
-				<button
-					type="button"
-					class="btn-mini"
-					disabled={autopilotBusy || autopilot.running}
-					onclick={() => void autopilotAction('poll_now')}
-				>
-					{autopilotBusy || autopilot.running ? 'Polling…' : 'Poll now'}
-				</button>
-				<button
-					type="button"
-					class="btn-mini"
-					disabled={autopilotBusy}
-					onclick={() => void autopilotAction(autopilot?.config.enabled ? 'pause' : 'resume')}
-				>
-					{autopilot.config.enabled ? 'Pause' : 'Resume'}
-				</button>
-				<label class="inline-field">
-					<span>Every</span>
-					<select
-						aria-label="Auto-Pilot poll interval"
-						value={String(autopilot.config.intervalMinutes)}
-						disabled={autopilotBusy}
-						onchange={(event) =>
-							void autopilotAction('update', {
-								intervalMinutes: Number(event.currentTarget.value)
-							})}
+				<div class="inline-drawer-controls">
+					<button
+						type="button"
+						class="btn-mini"
+						disabled={autopilotBusy || autopilot.running}
+						onclick={() => void autopilotAction('poll_now')}
 					>
-						<option value="1">1m</option>
-						<option value="5">5m</option>
-						<option value="15">15m</option>
-						<option value="30">30m</option>
-					</select>
-				</label>
-				<label class="inline-field">
-					<span>Window</span>
-					<select
-						aria-label="Auto-Pilot lookback window"
-						value={String(autopilot.config.lookbackDays)}
+						{autopilotBusy || autopilot.running ? 'Polling…' : 'Poll now'}
+					</button>
+					<button
+						type="button"
+						class="btn-mini"
 						disabled={autopilotBusy}
-						onchange={(event) =>
-							void autopilotAction('update', {
-								lookbackDays: Number(event.currentTarget.value)
-							})}
+						onclick={() => void autopilotAction(autopilot?.config.enabled ? 'pause' : 'resume')}
 					>
-						<option value="7">7d</option>
-						<option value="14">14d</option>
-						<option value="30">30d</option>
-					</select>
-				</label>
-				<label class="inline-check">
-					<input
-						type="checkbox"
-						checked={autopilot.config.autoDownload}
+						{autopilot.config.enabled ? 'Pause' : 'Resume'}
+					</button>
+					<label class="inline-field">
+						<span>Every</span>
+						<select
+							aria-label="Auto-Pilot poll interval"
+							value={String(autopilot.config.intervalMinutes)}
+							disabled={autopilotBusy}
+							onchange={(event) =>
+								void autopilotAction('update', {
+									intervalMinutes: Number(event.currentTarget.value)
+								})}
+						>
+							<option value="1">1m</option>
+							<option value="5">5m</option>
+							<option value="15">15m</option>
+							<option value="30">30m</option>
+						</select>
+					</label>
+					<label class="inline-field">
+						<span>Window</span>
+						<select
+							aria-label="Auto-Pilot lookback window"
+							value={String(autopilot.config.lookbackDays)}
+							disabled={autopilotBusy}
+							onchange={(event) =>
+								void autopilotAction('update', {
+									lookbackDays: Number(event.currentTarget.value)
+								})}
+						>
+							<option value="7">7d</option>
+							<option value="14">14d</option>
+							<option value="30">30d</option>
+						</select>
+					</label>
+					<label class="inline-check">
+						<input
+							type="checkbox"
+							checked={autopilot.config.autoDownload}
+							disabled={autopilotBusy}
+							onchange={(event) =>
+								void autopilotAction('update', { autoDownload: event.currentTarget.checked })}
+						/>
+						<span>Auto-download</span>
+					</label>
+					<label class="inline-check">
+						<input
+							type="checkbox"
+							checked={autopilot.config.autoAnalyzeQc}
+							disabled={autopilotBusy}
+							onchange={(event) =>
+								void autopilotAction('update', { autoAnalyzeQc: event.currentTarget.checked })}
+						/>
+						<span>Auto-QC</span>
+					</label>
+					<label class="inline-check">
+						<input
+							type="checkbox"
+							checked={autopilot.config.autoResearch}
+							disabled={autopilotBusy}
+							onchange={(event) =>
+								void autopilotAction('update', { autoResearch: event.currentTarget.checked })}
+						/>
+						<span>Auto-research</span>
+					</label>
+					{#if autopilot.directorManaged}
+						<button
+							class="btn-mini"
+							type="button"
+							onclick={() => onNavigateStation?.('settings', { tab: 'automation' })}
+							>Hourly AIMV branding →</button
+						>
+					{:else}
+						<label class="inline-check"
+							><input
+								type="checkbox"
+								checked={autopilot.config.autoBrand}
+								disabled={autopilotBusy}
+								onchange={(event) =>
+									void autopilotAction('update', { autoBrand: event.currentTarget.checked })}
+							/><span>Auto-brand</span></label
+						>
+					{/if}
+					<label class="inline-check">
+						<input
+							type="checkbox"
+							checked={autopilot.config.autoDeletePublishedWheels ?? true}
+							disabled={autopilotBusy}
+							onchange={(event) =>
+								void autopilotAction('update', {
+									autoDeletePublishedWheels: event.currentTarget.checked
+								})}
+						/>
+						<span>Prune published wheels</span>
+					</label>
+					<label class="inline-field">
+						<span>Local cap</span>
+						<select
+							aria-label="Local branded media cache size limit"
+							value={String(autopilot.config.localBrandedCacheLimitGb ?? 25)}
+							disabled={autopilotBusy}
+							onchange={(event) =>
+								void autopilotAction('update', {
+									localBrandedCacheLimitGb: Number(event.currentTarget.value)
+								})}
+						>
+							<option value="10">10 GB</option>
+							<option value="25">25 GB</option>
+							<option value="50">50 GB</option>
+							<option value="100">100 GB</option>
+							<option value="0">Off</option>
+						</select>
+					</label>
+					<button
+						type="button"
+						class="btn-mini"
 						disabled={autopilotBusy}
-						onchange={(event) =>
-							void autopilotAction('update', { autoDownload: event.currentTarget.checked })}
-					/>
-					<span>Auto-download</span>
-				</label>
-				<label class="inline-check">
-					<input
-						type="checkbox"
-						checked={autopilot.config.autoAnalyzeQc}
-						disabled={autopilotBusy}
-						onchange={(event) =>
-							void autopilotAction('update', { autoAnalyzeQc: event.currentTarget.checked })}
-					/>
-					<span>Auto-QC</span>
-				</label>
-				<label class="inline-check">
-					<input
-						type="checkbox"
-						checked={autopilot.config.autoResearch}
-						disabled={autopilotBusy}
-						onchange={(event) =>
-							void autopilotAction('update', { autoResearch: event.currentTarget.checked })}
-					/>
-					<span>Auto-research</span>
-				</label>
-				<label class="inline-check">
-					<input
-						type="checkbox"
-						checked={autopilot.config.autoBrand}
-						disabled={autopilotBusy}
-						onchange={(event) =>
-							void autopilotAction('update', { autoBrand: event.currentTarget.checked })}
-					/>
-					<span>Auto-brand</span>
-				</label>
-				<label class="inline-check">
-					<input
-						type="checkbox"
-						checked={autopilot.config.autoDeletePublishedWheels ?? true}
-						disabled={autopilotBusy}
-						onchange={(event) =>
-							void autopilotAction('update', {
-								autoDeletePublishedWheels: event.currentTarget.checked
-							})}
-					/>
-					<span>Prune published wheels</span>
-				</label>
-				<label class="inline-field">
-					<span>Local cap</span>
-					<select
-						aria-label="Local branded media cache size limit"
-						value={String(autopilot.config.localBrandedCacheLimitGb ?? 25)}
-						disabled={autopilotBusy}
-						onchange={(event) =>
-							void autopilotAction('update', {
-								localBrandedCacheLimitGb: Number(event.currentTarget.value)
-							})}
+						onclick={() => void autopilotAction('sweep_disk')}
 					>
-						<option value="10">10 GB</option>
-						<option value="25">25 GB</option>
-						<option value="50">50 GB</option>
-						<option value="100">100 GB</option>
-						<option value="0">Off</option>
-					</select>
-				</label>
-				<button
-					type="button"
-					class="btn-mini"
-					disabled={autopilotBusy}
-					onclick={() => void autopilotAction('sweep_disk')}
-				>
-					Sweep disk now
-				</button>
-			</div>
-			<div class="inline-drawer-meta">
-				{#if autopilot.lastError}
-					<span class="warn-text" role="alert">Last error: {autopilot.lastError}</span>
-				{:else if autopilot.recentEvents[0]}
-					<span>{autopilot.recentEvents[0].message}</span>
-				{:else}
-					<span>Polls connected Showrunner for new uploads and pre-brands for review.</span>
-				{/if}
-				{#if autopilotDiskUsage}
-					<span>
-						· Local cache: {formatBytes(autopilotDiskUsage.totalManagedCacheBytes)}
-						(intake {formatBytes(autopilotDiskUsage.intakeBytes)}, wheels {formatBytes(autopilotDiskUsage.publishedWheelMp4Bytes)})
-					</span>
-				{/if}
-			</div>
+						Sweep disk now
+					</button>
+				</div>
+				<div class="inline-drawer-meta">
+					{#if autopilot.lastError}
+						<span class="warn-text" role="alert">Last error: {autopilot.lastError}</span>
+					{:else if autopilot.recentEvents[0]}
+						<span>{autopilot.recentEvents[0].message}</span>
+					{:else}
+						<span>Polls connected Showrunner for new uploads and pre-brands for review.</span>
+					{/if}
+					{#if autopilotDiskUsage}
+						<span>
+							· Local cache: {formatBytes(autopilotDiskUsage.totalManagedCacheBytes)}
+							(intake {formatBytes(autopilotDiskUsage.intakeBytes)}, wheels {formatBytes(
+								autopilotDiskUsage.publishedWheelMp4Bytes
+							)})
+						</span>
+					{/if}
+				</div>
 			{/if}
 		</div>
 	{/if}
@@ -2154,7 +2214,9 @@
 				<div>
 					<strong>Creator Attribution Directory</strong>
 					<span class="creators-slideover-sub">
-						{creatorsDirectory.length} creators · {creatorsDirectory.filter((c) => c.missingHandleCount > 0).length} missing handle
+						{creatorsDirectory.length} creators · {creatorsDirectory.filter(
+							(c) => c.missingHandleCount > 0
+						).length} missing handle
 					</span>
 				</div>
 				<button
@@ -2275,7 +2337,9 @@
 						class="inline-url-input"
 						aria-label="Exa API Key for SIGNAL handle search"
 						bind:value={exaKeyDraft}
-						placeholder={signalHealth?.exaConfigured ? '•••••••• (saved)' : 'Paste Exa key for high-yield handle search'}
+						placeholder={signalHealth?.exaConfigured
+							? '•••••••• (saved)'
+							: 'Paste Exa key for high-yield handle search'}
 					/>
 				</label>
 				<button
@@ -2313,11 +2377,18 @@
 			<div class="inline-drawer-meta">
 				{#if signalHealth?.connected}
 					<span>
-						{signalHealth.mode === 'embedded' ? 'Native embedded SQLite runtime' : 'Remote SIGNAL server'} · Search {signalHealth.corpusReachable ? 'ready' : 'unavailable'} · Research Monster {signalHealth.monsterReady ? 'ready' : 'unavailable'}
+						{signalHealth.mode === 'embedded'
+							? 'Native embedded SQLite runtime'
+							: 'Remote SIGNAL server'} · Search {signalHealth.corpusReachable
+							? 'ready'
+							: 'unavailable'} · Research Monster {signalHealth.monsterReady
+							? 'ready'
+							: 'unavailable'}
 					</span>
 				{:else}
 					<span>
-						Offline ({signalHealth?.error ?? 'not running at configured URL'}). Curator metadata fallback stays active.
+						Offline ({signalHealth?.error ?? 'not running at configured URL'}). Curator metadata
+						fallback stays active.
 					</span>
 				{/if}
 			</div>
@@ -2327,7 +2398,12 @@
 	{#if toast}
 		<div class="status-banner" role="status" aria-live="polite">
 			<span>{toast}</span>
-			<button type="button" class="banner-dismiss" aria-label="Dismiss message" onclick={() => (toast = '')}>
+			<button
+				type="button"
+				class="banner-dismiss"
+				aria-label="Dismiss message"
+				onclick={() => (toast = '')}
+			>
 				×
 			</button>
 		</div>
@@ -2335,7 +2411,12 @@
 	{#if error}
 		<div class="error-banner" role="alert">
 			<span>{error}</span>
-			<button type="button" class="banner-dismiss" aria-label="Dismiss error" onclick={() => (error = '')}>
+			<button
+				type="button"
+				class="banner-dismiss"
+				aria-label="Dismiss error"
+				onclick={() => (error = '')}
+			>
 				×
 			</button>
 		</div>
@@ -2351,11 +2432,7 @@
 				</span>
 				<span class="mono">{job.outDir}</span>
 				{#if job.status !== 'running'}
-					<button
-						type="button"
-						class="btn-mini job-dismiss"
-						onclick={() => (job = null)}
-					>
+					<button type="button" class="btn-mini job-dismiss" onclick={() => (job = null)}>
 						Dismiss
 					</button>
 				{/if}
@@ -2368,16 +2445,16 @@
 		<div class="empty-state" role="status">Scanning incoming videos…</div>
 	{:else if items.length === 0}
 		<div class="empty-state">
-			<h2>No incoming videos yet</h2>
+			<h2>Start with the inbox</h2>
 			<p>
-				No incoming videos were found. Download submissions from your connected Showrunner, then
-				reload to review and brand them.
+				No incoming videos were found. Download a submission, then reload to check its title and
+				creator credit.
 			</p>
 			<div class="empty-actions">
 				<Button variant="primary" size="sm" onclick={() => void load()}>Reload intake</Button>
 				{#if onNavigateStation}
 					<Button variant="secondary" size="sm" onclick={() => onNavigateStation('downloads')}>
-						Open Download Manager
+						Open downloads
 					</Button>
 				{/if}
 			</div>
@@ -2403,7 +2480,9 @@
 									aria-selected={effectivePreviewVariant === 'branded'}
 									class:active={effectivePreviewVariant === 'branded'}
 									disabled={!selectedItem.brandedPath}
-									title={!selectedItem.brandedPath ? 'Render a branded preview first' : 'Preview branded video (B)'}
+									title={!selectedItem.brandedPath
+										? 'Render a branded preview first'
+										: 'Preview branded video (B)'}
 									onclick={() => (previewVariant = 'branded')}
 								>
 									Branded
@@ -2609,7 +2688,8 @@
 							</span>
 							<span class="caption-meta">
 								{selectedItem.width ?? '?'}×{selectedItem.height ?? '?'} · {selectedItem.codec ??
-									'video'}{#if selectedItem.audioCodec} / {selectedItem.audioCodec}{/if}
+									'video'}{#if selectedItem.audioCodec}
+									/ {selectedItem.audioCodec}{/if}
 							</span>
 						</div>
 					</div>
@@ -2707,7 +2787,9 @@
 							<span
 								class="save-state"
 								class:saving={savingSha === selectedItem.sourceSha256 || selectedDirty}
-								class:saved={savingSha !== selectedItem.sourceSha256 && !selectedDirty && (autoSavedSha === selectedItem.sourceSha256 || selectedItem.saved)}
+								class:saved={savingSha !== selectedItem.sourceSha256 &&
+									!selectedDirty &&
+									(autoSavedSha === selectedItem.sourceSha256 || selectedItem.saved)}
 								role="status"
 								aria-live="polite"
 							>
@@ -2805,16 +2887,12 @@
 									type="button"
 									class="btn-primary"
 									onclick={() => void saveAndRerender(selectedItem)}
-									disabled={
-										rerenderingSha === selectedItem.sourceSha256 ||
+									disabled={rerenderingSha === selectedItem.sourceSha256 ||
 										savingSha === selectedItem.sourceSha256 ||
-										job?.status === 'running'
-									}
-									title={
-										job?.status === 'running'
-											? 'Wait for the active re-brand job to finish'
-											: 'Save edits and re-render this video (⌘↵)'
-									}
+										job?.status === 'running'}
+									title={job?.status === 'running'
+										? 'Wait for the active re-brand job to finish'
+										: 'Save edits and re-render this video (⌘↵)'}
 								>
 									{rerenderingSha === selectedItem.sourceSha256
 										? 'Starting render…'
@@ -2856,21 +2934,17 @@
 									type="button"
 									class="btn-approve"
 									onclick={() => void quickTriage(selectedItem, 'approved', true)}
-									disabled={
-										savingSha === selectedItem.sourceSha256 ||
+									disabled={savingSha === selectedItem.sourceSha256 ||
 										!selectedResearchReady ||
 										!selectedItem.brandedPath ||
-										!selectedItem.label.handle.trim()
-									}
-									title={
-										!selectedItem.brandedPath
-											? 'Render a branded preview before approving for broadcast'
-											: !selectedItem.label.handle.trim()
-												? 'Add a creator social handle before approving for broadcast'
-												: !selectedResearchReady
-													? 'Run SIGNAL validation before approving for broadcast'
-													: 'Approve for broadcast & advance (A)'
-									}
+										!selectedItem.label.handle.trim()}
+									title={!selectedItem.brandedPath
+										? 'Render a branded preview before approving for broadcast'
+										: !selectedItem.label.handle.trim()
+											? 'Add a creator social handle before approving for broadcast'
+											: !selectedResearchReady
+												? 'Run SIGNAL validation before approving for broadcast'
+												: 'Approve for broadcast & advance (A)'}
 								>
 									Approve &amp; Next
 								</button>
@@ -2912,8 +2986,12 @@
 													event.currentTarget.value
 												)}
 										>
-											<option value="collection-standard">Collection Standard (Title, Artist, Handle)</option>
-											<option value="short-episodic">Short Film / Episodic Short (Bottom-Center Slide · 7s)</option>
+											<option value="collection-standard"
+												>Collection Standard (Title, Artist, Handle)</option
+											>
+											<option value="short-episodic"
+												>Short Film / Episodic Short (Bottom-Center Slide · 7s)</option
+											>
 											<option value="bumper">Bumper (Handle Only · &le;30s)</option>
 											<option value="music-video">Music Video (Legacy Panel)</option>
 										</select>
@@ -3009,9 +3087,7 @@
 											onclick={() => void createResearch(selectedItem)}
 											disabled={researchSha === selectedItem.sourceSha256}
 										>
-											{researchSha === selectedItem.sourceSha256
-												? 'Creating…'
-												: 'Research creator'}
+											{researchSha === selectedItem.sourceSha256 ? 'Creating…' : 'Research creator'}
 										</button>
 									{/if}
 								</div>
@@ -3020,7 +3096,10 @@
 
 						<div class="hotkey-hint">
 							<span><kbd>↑</kbd><kbd>↓</kbd> Next/Prev</span>
-							<span><kbd>←</kbd><kbd>→</kbd> {focusZone === 'queue' ? 'Intro / Outro' : '±10s scrub'}</span>
+							<span
+								><kbd>←</kbd><kbd>→</kbd>
+								{focusZone === 'queue' ? 'Intro / Outro' : '±10s scrub'}</span
+							>
 							<span><kbd>Space</kbd> Play</span>
 							<span><kbd>P</kbd> Premiere</span>
 							<span><kbd>A</kbd> Approve &amp; Next</span>
@@ -3036,7 +3115,7 @@
 						<p>
 							{search.trim()
 								? `No videos match "${search.trim()}" in the current queue filter.`
-								: 'No videos remain in this filter bucket.'}
+								: 'There are no videos left in this view.'}
 						</p>
 						<div class="empty-actions">
 							{#if search.trim()}
@@ -3083,13 +3162,12 @@
 							Reload
 						</button>
 					</div>
-					<div class="filter-tabs" role="tablist" aria-label="Filter queue">
+					<div class="filter-tabs" role="group" aria-label="Filter queue">
 						{#each FILTERS as option (option.id)}
 							{#if option.id !== 'test' || filterCounts.test > 0}
 								<button
 									type="button"
-									role="tab"
-									aria-selected={filter === option.id}
+									aria-pressed={filter === option.id}
 									class:active={filter === option.id}
 									onclick={() => (filter = option.id)}
 								>
@@ -3101,8 +3179,17 @@
 					</div>
 				</div>
 
+				{#if excluded && (excluded.audioOnly || excluded.previewOnly)}
+					<div class="queue-exclusions">
+						Outside video review · {excluded.audioOnly} audio only · {excluded.previewOnly} preview only
+					</div>
+				{/if}
 				<div class="queue-meta">
-					<span>Showing {visible.length} of {filter === 'test' ? filterCounts.test : realItems.length}</span>
+					<span
+						>Showing {visible.length} of {filter === 'test'
+							? filterCounts.test
+							: realItems.length}</span
+					>
 					<div class="queue-meta-right">
 						<span class="zone-chip" class:active={focusZone === 'queue'}>
 							{focusZone === 'queue' ? '← Intro · → Outro' : 'Click for Intro/Outro'}
@@ -3137,18 +3224,20 @@
 								onclick={(event) => event.stopPropagation()}
 								onchange={() => toggleSelected(item.sourceSha256)}
 							/>
-							<button
-								type="button"
-								class="row-main"
-								onclick={() => selectItem(item, 'queue')}
-							>
+							<button type="button" class="row-main" onclick={() => selectItem(item, 'queue')}>
 								<div class="row-top">
 									<strong class="row-title" title={item.label.title}>{item.label.title}</strong>
 									<span class="row-dur">{formatDuration(item.durationSeconds)}</span>
 								</div>
-								<div class="row-sub" title={item.label.handle ? `${item.label.artist} · ${item.label.handle}` : item.label.artist}>
+								<div
+									class="row-sub"
+									title={item.label.handle
+										? `${item.label.artist} · ${item.label.handle}`
+										: item.label.artist}
+								>
 									<span>
-										{item.label.artist}{#if item.label.handle} · {item.label.handle}{/if}
+										{item.label.artist}{#if item.label.handle}
+											· {item.label.handle}{/if}
 									</span>
 								</div>
 								<div class="row-pills">
@@ -3936,6 +4025,16 @@
 		gap: 0.4rem;
 		align-items: center;
 	}
+	.queue-exclusions {
+		font-size: var(--text-xs);
+		color: var(--color-text-secondary);
+		padding: 0.4rem 0.8rem;
+		border-bottom: 1px solid var(--color-border-subtle);
+	}
+	.filter-tabs button:focus-visible {
+		outline: 2px solid var(--color-accent-interactive);
+		outline-offset: 1px;
+	}
 	.filter-tabs {
 		display: flex;
 		flex-wrap: wrap;
@@ -4010,7 +4109,9 @@
 		border-radius: var(--radius-md);
 		border: 1px solid transparent;
 		background: var(--color-surface-raised);
-		transition: border-color 120ms ease, background 120ms ease;
+		transition:
+			border-color 120ms ease,
+			background 120ms ease;
 	}
 	.queue-row:hover {
 		border-color: var(--color-border-subtle);

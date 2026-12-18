@@ -124,7 +124,7 @@ export const GET: RequestHandler = async (event) => {
 		{
 			ok: true,
 			name: 'showrunner-media-studio',
-			version: '1.0.0',
+			version: '1.1.0',
 			protocolVersion: MCP_PROTOCOL_VERSION,
 			transport: 'streamable-http',
 			toolCount: tools.length,
@@ -209,7 +209,7 @@ export const POST: RequestHandler = async (event) => {
 				},
 				serverInfo: {
 					name: 'showrunner-media-studio-agent-os',
-					version: '1.0.0'
+					version: '1.1.0'
 				},
 				instructions:
 					'Showrunner Media Studio Live Agent OS. Call studio_codrive_get_state to read real-time operator telemetry (station, selected clip, player timecode, cursor location, hovered target, and live chat), studio_codrive_wait_signal to react to live operator signals, and studio_codrive_* / showrunner_* / branding_* / signal_* / compiler_* / master_* / settings_* / workflow_* tools to co-drive.'

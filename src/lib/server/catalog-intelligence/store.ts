@@ -396,7 +396,9 @@ function uniqueStrings(values: readonly (string | null | undefined)[]): string[]
 }
 
 export function catalogIntelligenceDbPath(artifactRoot: string): string {
-	return join(artifactRoot, 'catalog-intelligence.db');
+	// Keep SQLite and its journal on the workstation even when keyframes move.
+	const state = process.env.MEDIA_STUDIO_LOCAL_STATE_ROOT;
+	return join(state ? join(state, 'artifacts') : artifactRoot, 'catalog-intelligence.db');
 }
 
 export function catalogKeyframesDir(artifactRoot: string): string {

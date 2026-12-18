@@ -7,14 +7,7 @@
 	const MAX_POLLS = 150; // 5 minutes at 2s
 
 	type Phase =
-		| 'idle'
-		| 'sending'
-		| 'sent'
-		| 'polling'
-		| 'completed'
-		| 'expired'
-		| 'error'
-		| 'cancelled';
+		'idle' | 'sending' | 'sent' | 'polling' | 'completed' | 'expired' | 'error' | 'cancelled';
 
 	let phase = $state<Phase>('idle');
 	let email = $state('');
@@ -23,7 +16,9 @@
 	let timer: ReturnType<typeof setTimeout> | null = null;
 
 	let busy = $derived(phase === 'sending' || phase === 'polling');
-	let remaining = $derived(Math.max(0, Math.ceil(((MAX_POLLS - pollCount) * POLL_INTERVAL_MS) / 1000)));
+	let remaining = $derived(
+		Math.max(0, Math.ceil(((MAX_POLLS - pollCount) * POLL_INTERVAL_MS) / 1000))
+	);
 
 	function stopTimer() {
 		if (timer !== null) {
@@ -34,7 +29,9 @@
 
 	function redirectTarget(): string | undefined {
 		const requested = page.url.searchParams.get('redirect');
-		return requested && requested.startsWith('/') && !requested.startsWith('//') ? requested : undefined;
+		return requested && requested.startsWith('/') && !requested.startsWith('//')
+			? requested
+			: undefined;
 	}
 
 	async function startLogin(event: SubmitEvent) {
@@ -124,8 +121,7 @@
 			<p class="auth-eyebrow">Showrunner Media Studio</p>
 			<h1 id="auth-title">Sign in without a password</h1>
 			<p class="auth-lede">
-				Enter your email and we will send a one-time sign-in link. Open it in this browser to
-				finish.
+				Enter your email to get a one-time sign-in link. Open the link in this browser to continue.
 			</p>
 		</header>
 

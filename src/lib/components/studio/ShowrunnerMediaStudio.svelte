@@ -38,37 +38,37 @@
 		{
 			id: 'inbox',
 			label: 'Inbox & Sync',
-			title: 'Showrunner Submissions, Downloads, Local Media Ingest & Weekly Overview',
+			title: 'Preview submissions, track downloads and import local media',
 			hotkey: 'Alt+1'
 		},
 		{
 			id: 'branding',
 			label: 'Brand & Label',
-			title: 'Curator Branding Review, SIGNAL Validation & Creator Attribution Registry',
+			title: 'Check creator credits and review branding',
 			hotkey: 'Alt+2'
 		},
 		{
 			id: 'compiler',
 			label: 'Show Compiler',
-			title: 'Unified Media Library, Broadcast Running Order & AI Bumper Studio',
+			title: 'Review clips, add bumpers and build the running order',
 			hotkey: 'Alt+3'
 		},
 		{
 			id: 'master',
 			label: 'Master & Deliver',
-			title: 'Broadcast Masters, Final Review, Branded Library Sync & Split Sheets',
+			title: 'Check the master, sign off and prepare delivery',
 			hotkey: 'Alt+4'
 		},
 		{
 			id: 'signal',
 			label: 'Research & SIGNAL',
-			title: 'Show-Bound Research Monster, Entity Ontology & SIGNAL Magazine Flipper',
+			title: 'Research creators and edit the SIGNAL magazine',
 			hotkey: 'Alt+5'
 		},
 		{
 			id: 'settings',
 			label: 'Settings',
-			title: 'Operator Preferences, Storage Locations, Providers & Desktop Runtime',
+			title: 'Manage hourly checks, storage, connections and desktop preferences',
 			hotkey: 'Alt+6'
 		}
 	];
@@ -194,7 +194,7 @@
 		selection?: StudioSelection | null;
 	}
 
-	const DEFAULT_STATION: ShowrunnerStation = 'compiler';
+	const DEFAULT_STATION: ShowrunnerStation = 'home';
 	let {
 		initialStation = DEFAULT_STATION,
 		studioEnv = 'local',
@@ -315,11 +315,13 @@
 	}
 
 	let currentStation = $state<ShowrunnerStation>(DEFAULT_STATION);
-	let inboxSubTab = $state<'downloads' | 'submissions' | 'ingest' | 'overview'>('downloads');
+	let inboxSubTab = $state<'downloads' | 'submissions' | 'ingest'>('submissions');
 	let compilerSubView = $state<'order' | 'bumper' | 'review'>('order');
 	let masterSubTab = $state<'final-review' | 'splitsheets' | 'wheels'>('final-review');
 	let signalSubTab = $state<'research' | 'composer' | 'flipper'>('research');
-	let settingsSubTab = $state<'general' | 'storage' | 'providers' | 'agent' | 'runtime'>('general');
+	let settingsSubTab = $state<
+		'general' | 'automation' | 'storage' | 'providers' | 'agent' | 'runtime'
+	>('general');
 	// Sidebar rail collapse state lives in studioLayout.sidebarExpanded (default slim 52px).
 	let activeShowCompId = $state<string | null>(null);
 	let paletteOpen = $state(false);
@@ -351,6 +353,7 @@
 	let agentOsReconnectTimer: ReturnType<typeof setTimeout> | null = null;
 	let pendingStationUiCommands: Array<{ station: string; cmd: AgentUiCommand }> = [];
 	const MOUNT_BUFFERED_STATIONS = new Set<string>([
+		'home',
 		'inbox',
 		'branding',
 		'compiler',
@@ -361,8 +364,7 @@
 	const mountedStations: Record<string, number> = {};
 	let inboxPendingSubSwap = false;
 
-	function inboxBranchKey(tab: typeof inboxSubTab): 'overview' | 'ingest' | 'workspace' {
-		if (tab === 'overview') return 'overview';
+	function inboxBranchKey(tab: typeof inboxSubTab): 'ingest' | 'workspace' {
 		if (tab === 'ingest') return 'ingest';
 		return 'workspace';
 	}
@@ -379,7 +381,7 @@
 		}
 		if (prevStation === 'inbox' && inboxBranchKey(prevTab) !== inboxBranchKey(nextTab)) {
 			// Only mark pending when the incoming branch emits `agent-os:station-ready`
-			inboxPendingSubSwap = nextTab === 'overview' || nextTab === 'ingest' || authenticated;
+			inboxPendingSubSwap = nextTab === 'ingest' || authenticated;
 		}
 	}
 
@@ -434,24 +436,33 @@
 			const incoming = event.data as Partial<AgentBackendPublicView>;
 			agentBackend = {
 				...event.data,
-				anthropicModel: incoming.anthropicModel ?? agentBackend?.anthropicModel ?? 'claude-sonnet-4-20250514',
+				anthropicModel:
+					incoming.anthropicModel ?? agentBackend?.anthropicModel ?? 'claude-sonnet-4-20250514',
 				openaiModel: incoming.openaiModel ?? agentBackend?.openaiModel ?? 'gpt-4.1-mini',
-				fireworksModel: incoming.fireworksModel ?? agentBackend?.fireworksModel ?? 'accounts/fireworks/models/kimi-k2-instruct-0905',
+				fireworksModel:
+					incoming.fireworksModel ??
+					agentBackend?.fireworksModel ??
+					'accounts/fireworks/models/kimi-k2-instruct-0905',
 				xaiModel: incoming.xaiModel ?? agentBackend?.xaiModel ?? 'grok-3',
 				groqModel: incoming.groqModel ?? agentBackend?.groqModel ?? 'llama-3.3-70b-versatile',
 				mistralModel: incoming.mistralModel ?? agentBackend?.mistralModel ?? 'mistral-large-latest',
 				deepseekModel: incoming.deepseekModel ?? agentBackend?.deepseekModel ?? 'deepseek-chat',
 				ollamaModel: incoming.ollamaModel ?? agentBackend?.ollamaModel ?? 'llama3.2',
-				ollamaBaseUrl: incoming.ollamaBaseUrl ?? agentBackend?.ollamaBaseUrl ?? 'http://127.0.0.1:11434',
+				ollamaBaseUrl:
+					incoming.ollamaBaseUrl ?? agentBackend?.ollamaBaseUrl ?? 'http://127.0.0.1:11434',
 				hasAnthropicKey: incoming.hasAnthropicKey ?? agentBackend?.hasAnthropicKey ?? false,
-				anthropicKeySource: incoming.anthropicKeySource ?? agentBackend?.anthropicKeySource ?? 'none',
-				anthropicKeyPreview: incoming.anthropicKeyPreview ?? agentBackend?.anthropicKeyPreview ?? null,
+				anthropicKeySource:
+					incoming.anthropicKeySource ?? agentBackend?.anthropicKeySource ?? 'none',
+				anthropicKeyPreview:
+					incoming.anthropicKeyPreview ?? agentBackend?.anthropicKeyPreview ?? null,
 				hasOpenaiKey: incoming.hasOpenaiKey ?? agentBackend?.hasOpenaiKey ?? false,
 				openaiKeySource: incoming.openaiKeySource ?? agentBackend?.openaiKeySource ?? 'none',
 				openaiKeyPreview: incoming.openaiKeyPreview ?? agentBackend?.openaiKeyPreview ?? null,
 				hasFireworksKey: incoming.hasFireworksKey ?? agentBackend?.hasFireworksKey ?? false,
-				fireworksKeySource: incoming.fireworksKeySource ?? agentBackend?.fireworksKeySource ?? 'none',
-				fireworksKeyPreview: incoming.fireworksKeyPreview ?? agentBackend?.fireworksKeyPreview ?? null,
+				fireworksKeySource:
+					incoming.fireworksKeySource ?? agentBackend?.fireworksKeySource ?? 'none',
+				fireworksKeyPreview:
+					incoming.fireworksKeyPreview ?? agentBackend?.fireworksKeyPreview ?? null,
 				hasXaiKey: incoming.hasXaiKey ?? agentBackend?.hasXaiKey ?? false,
 				xaiKeySource: incoming.xaiKeySource ?? agentBackend?.xaiKeySource ?? 'none',
 				xaiKeyPreview: incoming.xaiKeyPreview ?? agentBackend?.xaiKeyPreview ?? null,
@@ -542,7 +553,10 @@
 			const prompt = event.data;
 			const nextPending =
 				prompt.status === 'pending'
-					? [...agentOsSnapshot.pendingPrompts.filter((p) => p.promptId !== prompt.promptId), prompt]
+					? [
+							...agentOsSnapshot.pendingPrompts.filter((p) => p.promptId !== prompt.promptId),
+							prompt
+						]
 					: agentOsSnapshot.pendingPrompts.filter((p) => p.promptId !== prompt.promptId);
 			const nextChat = agentOsSnapshot.recentChat.map((entry) =>
 				entry.prompt?.promptId === prompt.promptId ? { ...entry, prompt } : entry
@@ -815,7 +829,9 @@
 			const updated = body.prompt;
 			agentOsSnapshot = {
 				...agentOsSnapshot,
-				pendingPrompts: agentOsSnapshot.pendingPrompts.filter((p) => p.promptId !== updated.promptId),
+				pendingPrompts: agentOsSnapshot.pendingPrompts.filter(
+					(p) => p.promptId !== updated.promptId
+				),
 				recentChat: agentOsSnapshot.recentChat.map((entry) =>
 					entry.prompt?.promptId === updated.promptId ? { ...entry, prompt: updated } : entry
 				)
@@ -866,10 +882,11 @@
 		tab?: string,
 		finalReview?: boolean
 	): NormalizedStation {
-		if (raw === 'home') return { station: 'inbox', inboxSubTab: 'overview' };
+		if (raw === 'home' || ((raw === 'inbox' || raw === 'command') && tab === 'overview'))
+			return { station: 'home' };
 		if (raw === 'command') {
 			if (tab === 'splitsheets') return { station: 'master', masterSubTab: 'splitsheets' };
-			if (tab === 'downloads' || tab === 'ingest' || tab === 'overview') {
+			if (tab === 'downloads' || tab === 'ingest') {
 				return { station: 'inbox', inboxSubTab: tab };
 			}
 			return { station: 'inbox', inboxSubTab: 'submissions' };
@@ -892,10 +909,7 @@
 			if (tab === 'review') return { station: 'compiler', compilerSubView: 'review' };
 			return {
 				station: 'inbox',
-				...(tab === 'downloads' ||
-				tab === 'ingest' ||
-				tab === 'overview' ||
-				tab === 'submissions'
+				...(tab === 'downloads' || tab === 'ingest' || tab === 'submissions'
 					? { inboxSubTab: tab }
 					: {})
 			};
@@ -936,6 +950,7 @@
 			return {
 				station: 'settings',
 				...(tab === 'general' ||
+				tab === 'automation' ||
 				tab === 'storage' ||
 				tab === 'providers' ||
 				tab === 'agent' ||
@@ -956,7 +971,7 @@
 	}
 
 	function activeTabForUrl(station: ShowrunnerStation): string | undefined {
-		if (station === 'inbox') return inboxSubTab === 'downloads' ? undefined : inboxSubTab;
+		if (station === 'inbox') return inboxSubTab === 'submissions' ? undefined : inboxSubTab;
 		if (station === 'compiler') return compilerSubView === 'order' ? undefined : compilerSubView;
 		if (station === 'master') return masterSubTab === 'final-review' ? undefined : masterSubTab;
 		if (station === 'signal') return signalSubTab === 'research' ? undefined : signalSubTab;
@@ -1130,20 +1145,17 @@
 		return null;
 	}
 
-	/**
-	 * URL cleanup must not abort mount. A native replace is the safe primitive
-	 * here: the target is a dynamic path with query params, which typed SvelteKit
-	 * route resolution cannot express, and the invalid station is not a router
-	 * destination we ever want to reload.
-	 */
+	// Wait for hydration, then discard cleanup work if the operator has moved on.
 	function replaceUrlSafely(path: string): void {
+		const original = window.location.href;
 		window.setTimeout(() => {
-			window.history.replaceState(null, '', path);
+			if (original === window.location.href)
+				void goto(resolve(path as '/'), { replace: true, shallow: true });
 		}, 0);
 	}
 
 	function stationLabel(station: ShowrunnerStation): string {
-		return STATIONS.find((entry) => entry.id === station)?.label ?? 'Show Compiler';
+		return STATIONS.find((entry) => entry.id === station)?.label ?? 'Home';
 	}
 
 	function syncFromUrl(): void {
@@ -1188,8 +1200,10 @@
 		}
 
 		const fromUrl = readStationFromUrl();
-		const aliasFromUrl = rawStation && !isShowrunnerStation(rawStation) ? STATION_ALIASES[rawStation] : null;
-		const unknownStation = rawStation && !isShowrunnerStation(rawStation) && !aliasFromUrl ? rawStation : null;
+		const aliasFromUrl =
+			rawStation && !isShowrunnerStation(rawStation) ? STATION_ALIASES[rawStation] : null;
+		const unknownStation =
+			rawStation && !isShowrunnerStation(rawStation) && !aliasFromUrl ? rawStation : null;
 		if (unknownStation) replaceUrlSafely(cleanStationUrl());
 		const rawRequested =
 			fromUrl ??
@@ -1198,9 +1212,14 @@
 				? 'studio'
 				: unknownStation
 					? DEFAULT_STATION
-					: isShowrunnerStation(initialStation)
-						? initialStation
-						: DEFAULT_STATION);
+					: compIdParam ||
+						  params.has('projectId') ||
+						  finalReviewParam ||
+						  ['order', 'bumper', 'nle', 'review'].includes(tabParam ?? '')
+						? 'compiler'
+						: isShowrunnerStation(initialStation)
+							? initialStation
+							: DEFAULT_STATION);
 		const normalized = normalizeStation(
 			rawRequested,
 			tabParam ?? aliasFromUrl?.tab,
@@ -1213,6 +1232,14 @@
 		}
 		const prevStation = currentStation;
 		const prevInboxTab = inboxSubTab;
+		// An unqualified URL represents the first tab even after visiting another tab.
+		if (!tabParam && !aliasFromUrl?.tab) {
+			if (requested === 'inbox' && !normalized.inboxSubTab) inboxSubTab = 'submissions';
+			if (requested === 'settings' && !normalized.settingsSubTab) settingsSubTab = 'general';
+			if (requested === 'compiler' && !normalized.compilerSubView) compilerSubView = 'order';
+			if (requested === 'master' && !normalized.masterSubTab) masterSubTab = 'final-review';
+			if (requested === 'signal' && !normalized.signalSubTab) signalSubTab = 'research';
+		}
 		applyNormalizedSubTabs(normalized);
 		updateInboxPendingSubSwap(prevStation, prevInboxTab, requested, inboxSubTab);
 		currentStation = requested;
@@ -1293,6 +1320,11 @@
 		// modifier is engaged (⌘/Ctrl+digit belongs to the host OS/browser).
 		if (!event.altKey || event.ctrlKey || event.metaKey) return;
 		// Alt+- / Alt+= steps global UI font scale smoothly (92%..116%)
+		if (event.code === 'Digit0' || event.code === 'Numpad0') {
+			event.preventDefault();
+			setStation('home');
+			return;
+		}
 		if (event.code === 'Minus') {
 			event.preventDefault();
 			studioLayout.stepScale(-1);
@@ -1450,6 +1482,7 @@
 		station: ShowrunnerStation,
 		options: {
 			projectId?: string;
+			compId?: string;
 			finalReview?: boolean;
 			tab?: string;
 			agentInitiated?: boolean;
@@ -1480,6 +1513,7 @@
 		const prevInboxTab = inboxSubTab;
 		applyNormalizedSubTabs(normalized);
 		updateInboxPendingSubSwap(prevStation, prevInboxTab, station, inboxSubTab);
+		if (station === 'compiler' && options.compId) activeShowCompId = options.compId;
 		stationNotice = fallbackNotice;
 		currentStation = station;
 		maybeAutoOpenPicker(station);
@@ -1487,13 +1521,19 @@
 		const url = new URL(window.location.href);
 		if (station === DEFAULT_STATION) {
 			url.searchParams.delete('station');
+			for (const key of ['compId', 'projectId', 'url', 'protocol', 'uri'])
+				url.searchParams.delete(key);
 		} else {
 			url.searchParams.set('station', station);
 		}
-		const effectiveTab = options.tab ?? activeTabForUrl(station);
+		if (station === 'compiler' && activeShowCompId)
+			url.searchParams.set('compId', activeShowCompId);
+		else if (station !== 'signal') url.searchParams.delete('compId');
+		const effectiveTab = station === 'home' ? undefined : (options.tab ?? activeTabForUrl(station));
 		if (effectiveTab) url.searchParams.set('tab', effectiveTab);
 		else url.searchParams.delete('tab');
-		if (options.projectId) url.searchParams.set('projectId', options.projectId);
+		if (station !== 'home' && options.projectId)
+			url.searchParams.set('projectId', options.projectId);
 		if (options.finalReview) url.searchParams.set('finalReview', '1');
 		else url.searchParams.delete('finalReview');
 		void goto(resolve(`/${url.search}` as '/'), { state: { station }, shallow: true });
@@ -1523,6 +1563,11 @@
 	});
 </script>
 
+<svelte:head
+	><title
+		>{currentStation === 'dj-mix' ? 'DJ Mix' : stationLabel(currentStation)} · Showrunner Media Studio</title
+	></svelte:head
+>
 <div
 	class="showrunner-media-studio-app"
 	data-ui-density={studioLayout.preset}
@@ -1530,6 +1575,14 @@
 	class:sidebar-expanded={studioLayout.sidebarExpanded}
 	class:codrive-open={!remote && codriveOpen}
 >
+	<button
+		type="button"
+		class="skip"
+		onclick={() => document.getElementById('active-station')?.focus()}>Skip to workspace</button
+	>
+	<span class="sr-only" aria-live="polite" aria-atomic="true"
+		>{currentStation === 'dj-mix' ? 'DJ Mix' : stationLabel(currentStation)}</span
+	>
 	<!-- Collapsible Left Studio Sidebar Rail (52px icons ↔ 208px expanded, ⌘\) -->
 	<StudioSidebarRail
 		stations={STATIONS}
@@ -1601,145 +1654,160 @@
 
 		<!-- Deterministic Push-Layout Workspace Frame (Master Viewport + Docked Co-Drive Rail) -->
 		<div class="workspace-frame" class:codrive-open={!remote && codriveOpen}>
-			<main class="master-viewport" aria-label="Active station">
-			{#if currentStation === 'inbox'}
-				<WorkspaceHeader
-					label="Inbox and Sync views"
-					tabs={[
-						{
-							id: 'downloads',
-							label: 'Downloads',
-							...(downloadSummary && downloadSummary.activeCount > 0
-								? { badge: downloadSummary.activeCount }
-								: {})
-						},
-						{ id: 'submissions', label: 'Submissions' },
-						{ id: 'ingest', label: 'Ingest' },
-						{ id: 'overview', label: 'Overview' }
-					]}
-					activeId={inboxSubTab}
-					onSelect={(id) => setStation('inbox', { tab: id })}
-				/>
-			<div class="station-subbody">
-				{#if inboxSubTab === 'overview'}
-					<HomeDashboard
+			<main class="master-viewport" id="active-station" tabindex="-1" aria-label="Active station">
+				{#if currentStation === 'home'}
+					<WorkspaceHeader label="Studio home" title="Production home">
+						{#snippet actions()}
+							{#if !remote}<button
+									class="home-settings"
+									title="Manage the hourly review check"
+									type="button"
+									onclick={() => setStation('settings', { tab: 'automation' })}>Automation</button
+								>{/if}
+						{/snippet}
+					</WorkspaceHeader>
+					<div class="station-subbody">
+						<HomeDashboard
+							showDirector={!remote}
+							onNavigateStation={(st, options) => setStation(st as ShowrunnerStation, options)}
+							onOpenCodrive={remote ? undefined : openCodrive}
+						/>
+					</div>
+				{:else if currentStation === 'inbox'}
+					<WorkspaceHeader
+						label="Inbox and Sync views"
+						tabs={[
+							{ id: 'submissions', label: 'Submissions' },
+							{
+								id: 'downloads',
+								label: 'Downloads',
+								...(downloadSummary && downloadSummary.activeCount > 0
+									? { badge: downloadSummary.activeCount }
+									: {})
+							},
+							{ id: 'ingest', label: 'Ingest' }
+						]}
+						activeId={inboxSubTab}
+						onSelect={(id) => setStation('inbox', { tab: id })}
+					/>
+					<div class="station-subbody">
+						{#if inboxSubTab === 'ingest'}
+							<ShowrunnerWorkspace
+								initialTab="ingest"
+								onNavigateStation={(st, options) => setStation(st as ShowrunnerStation, options)}
+								onOpenCodrive={remote ? undefined : openCodrive}
+								embedded={true}
+								hideTabs={true}
+							/>
+						{:else if !authenticated}
+							<SignInPanel {studioEnv} redirectTo="/?station=inbox" />
+						{:else}
+							{#if remote}
+								<p class="read-only-banner" role="status" data-testid="read-only-banner">
+									Release 1 is read-only — Showrunner writes are closed (<code
+										>write_path_not_open</code
+									>). Reads use your signed-in session.
+								</p>
+							{/if}
+							<ShowrunnerWorkspace
+								initialTab={inboxSubTab === 'downloads' ? 'downloads' : 'submissions'}
+								onNavigateStation={(st, options) => setStation(st as ShowrunnerStation, options)}
+								onOpenCodrive={remote ? undefined : openCodrive}
+								embedded={true}
+								hideTabs={true}
+								{desktopConnection}
+								onOpenConnect={() => (desktopConnectOpen = true)}
+								onRefreshConnection={() => void probeDesktopConnection(true)}
+								onDownloadSummaryChange={(next) => (downloadSummary = next)}
+							/>
+						{/if}
+					</div>
+				{:else if currentStation === 'branding'}
+					<BrandingReview
+						onDraftStateChange={(state) => (brandingDraftState = state)}
 						onNavigateStation={(st, options) => setStation(st as ShowrunnerStation, options)}
 						onOpenCodrive={remote ? undefined : openCodrive}
+						embedded={true}
 					/>
-				{:else if inboxSubTab === 'ingest'}
-					<ShowrunnerWorkspace
-						initialTab="ingest"
-						onNavigateStation={(st) => setStation(st as ShowrunnerStation)}
+				{:else if currentStation === 'compiler'}
+					<ShowCompilerWorkspace
+						initialSubView={compilerSubView}
+						initialCompId={activeShowCompId}
+						showrunnerBaseUrl={desktopConnection?.showrunnerBaseUrl ?? null}
+						desktopNeedsReconnect={Boolean(desktopConnection?.needsReconnect)}
+						onOpenConnect={remote ? undefined : () => (desktopConnectOpen = true)}
+						onRefreshConnection={remote ? undefined : () => void probeDesktopConnection(true)}
+						onActiveCompChange={(compId) => (activeShowCompId = compId)}
+						onDraftStateChange={(state) =>
+							(compilationDraftState = { dirty: state.dirty, busy: false })}
+						onNavigateStation={(st, options) => setStation(st as ShowrunnerStation, options)}
 						onOpenCodrive={remote ? undefined : openCodrive}
 						embedded={true}
-						hideTabs={true}
 					/>
-				{:else if !authenticated}
-					<SignInPanel {studioEnv} redirectTo="/?station=inbox" />
-				{:else}
-					{#if remote}
-						<p class="read-only-banner" role="status" data-testid="read-only-banner">
-							Release 1 is read-only — Showrunner writes are closed (<code>write_path_not_open</code
-							>). Reads use your signed-in session.
-						</p>
-					{/if}
-					<ShowrunnerWorkspace
-						initialTab={inboxSubTab === 'downloads' ? 'downloads' : 'submissions'}
-						onNavigateStation={(st) => setStation(st as ShowrunnerStation)}
+				{:else if currentStation === 'master'}
+					<MasterDeliverWorkspace
+						initialTab={masterSubTab}
+						showrunnerBaseUrl={desktopConnection?.showrunnerBaseUrl ?? null}
+						showrunnerName={desktopConnection?.showrunnerName ?? null}
+						onNavigateStation={(st, options) => setStation(st as ShowrunnerStation, options)}
 						onOpenCodrive={remote ? undefined : openCodrive}
 						embedded={true}
-						hideTabs={true}
+					/>
+				{:else if currentStation === 'signal'}
+					<SignalMagazineWorkspace
+						boundCompId={activeShowCompId}
+						initialTab={signalSubTab}
+						onDraftStateChange={(state) => (signalDraftState = state)}
+						onNavigateStation={(st, options) => setStation(st as ShowrunnerStation, options)}
+						onOpenCodrive={remote ? undefined : openCodrive}
+						embedded={true}
+					/>
+				{:else if currentStation === 'dj-mix'}
+					<WorkspaceHeader label="DJ Mix workstation" title="DJ Mix Workstation" />
+					<div class="station-subbody">
+						<DjMixWorkspace
+							onDraftStateChange={(state) => (djMixDraftState = state)}
+							onNavigateStation={(st) => setStation(st as ShowrunnerStation)}
+							embedded={true}
+						/>
+					</div>
+				{:else if currentStation === 'settings'}
+					<ShowrunnerSettings
+						initialTab={settingsSubTab}
 						{desktopConnection}
 						onOpenConnect={() => (desktopConnectOpen = true)}
-						onRefreshConnection={() => void probeDesktopConnection(true)}
-						onDownloadSummaryChange={(next) => (downloadSummary = next)}
+						onNavigateStation={(st, options) => setStation(st as ShowrunnerStation, options)}
+						onOpenCodrive={remote ? undefined : openCodrive}
+						onOpenConnectAgent={remote ? undefined : openConnectAgentModal}
+						embedded={true}
 					/>
 				{/if}
-			</div>
-		{:else if currentStation === 'branding'}
-			<BrandingReview
-				onDraftStateChange={(state) => (brandingDraftState = state)}
-				onNavigateStation={(st) => setStation(st as ShowrunnerStation)}
-				onOpenCodrive={remote ? undefined : openCodrive}
-				embedded={true}
-			/>
-		{:else if currentStation === 'compiler'}
-			<ShowCompilerWorkspace
-				initialSubView={compilerSubView}
-				showrunnerBaseUrl={desktopConnection?.showrunnerBaseUrl ?? null}
-				desktopNeedsReconnect={Boolean(desktopConnection?.needsReconnect)}
-				onOpenConnect={remote ? undefined : () => (desktopConnectOpen = true)}
-				onRefreshConnection={remote ? undefined : () => void probeDesktopConnection(true)}
-				onActiveCompChange={(compId) => (activeShowCompId = compId)}
-				onDraftStateChange={(state) => (compilationDraftState = { dirty: state.dirty, busy: false })}
-				onNavigateStation={(st, options) => setStation(st as ShowrunnerStation, options)}
-				onOpenCodrive={remote ? undefined : openCodrive}
-				embedded={true}
-			/>
-		{:else if currentStation === 'master'}
-			<MasterDeliverWorkspace
-				initialTab={masterSubTab}
-				showrunnerBaseUrl={desktopConnection?.showrunnerBaseUrl ?? null}
-				showrunnerName={desktopConnection?.showrunnerName ?? null}
-				onNavigateStation={(st, options) => setStation(st as ShowrunnerStation, options)}
-				onOpenCodrive={remote ? undefined : openCodrive}
-				embedded={true}
-			/>
-		{:else if currentStation === 'signal'}
-			<SignalMagazineWorkspace
-				boundCompId={activeShowCompId}
-				initialTab={signalSubTab}
-				onDraftStateChange={(state) => (signalDraftState = state)}
-				onNavigateStation={(st, options) => setStation(st as ShowrunnerStation, options)}
-				onOpenCodrive={remote ? undefined : openCodrive}
-				embedded={true}
-			/>
-		{:else if currentStation === 'dj-mix'}
-			<WorkspaceHeader label="DJ Mix workstation" title="DJ Mix Workstation" />
-			<div class="station-subbody">
-				<DjMixWorkspace
-					onDraftStateChange={(state) => (djMixDraftState = state)}
-					onNavigateStation={(st) => setStation(st as ShowrunnerStation)}
-					embedded={true}
-				/>
-			</div>
-		{:else if currentStation === 'settings'}
-			<ShowrunnerSettings
-				initialTab={settingsSubTab}
-				{desktopConnection}
-				onOpenConnect={() => (desktopConnectOpen = true)}
-				onNavigateStation={(st, options) => setStation(st as ShowrunnerStation, options)}
-				onOpenCodrive={remote ? undefined : openCodrive}
-				onOpenConnectAgent={remote ? undefined : openConnectAgentModal}
-				embedded={true}
-			/>
-		{/if}
-		</main>
+			</main>
 
-		{#if !remote}
-			<AgentCoDriveRail
-				open={codriveOpen}
-				snapshot={agentOsSnapshot}
-				backend={agentBackend}
-				prefillPrompt={codrivePrefill}
-				turnState={activeTurnState}
-				onClose={() => (codriveOpen = false)}
-				onSendMessage={sendCodriveMessage}
-				onAbortTurn={abortCodriveTurn}
-				onClearThread={clearCodriveThread}
-				onRespondPrompt={respondCodrivePrompt}
-				onSetMode={setCodriveMode}
-				onTakeWheel={takeCodriveWheel}
-				onResumeAgent={resumeCodriveAgent}
-				onToggleSignals={toggleCodriveSignals}
-				onSaveBackend={saveAgentBackend}
-				onTestBackend={testAgentBackend}
-				onOpenConnectAgent={openConnectAgentModal}
-				onBackendChanged={(nextBackend) => {
-					agentBackend = nextBackend;
-				}}
-			/>
-		{/if}
+			{#if !remote}
+				<AgentCoDriveRail
+					open={codriveOpen}
+					snapshot={agentOsSnapshot}
+					backend={agentBackend}
+					prefillPrompt={codrivePrefill}
+					turnState={activeTurnState}
+					onClose={() => (codriveOpen = false)}
+					onSendMessage={sendCodriveMessage}
+					onAbortTurn={abortCodriveTurn}
+					onClearThread={clearCodriveThread}
+					onRespondPrompt={respondCodrivePrompt}
+					onSetMode={setCodriveMode}
+					onTakeWheel={takeCodriveWheel}
+					onResumeAgent={resumeCodriveAgent}
+					onToggleSignals={toggleCodriveSignals}
+					onSaveBackend={saveAgentBackend}
+					onTestBackend={testAgentBackend}
+					onOpenConnectAgent={openConnectAgentModal}
+					onBackendChanged={(nextBackend) => {
+						agentBackend = nextBackend;
+					}}
+				/>
+			{/if}
 		</div>
 	</div>
 
@@ -1845,6 +1913,38 @@
 	}
 	.station-notice-dismiss:hover {
 		background: var(--color-surface-overlay);
+	}
+	.skip {
+		position: fixed;
+		inset: 0.6rem auto auto 0.6rem;
+		transform: translateY(-180%);
+		z-index: var(--z-toast);
+		background: var(--color-text-primary);
+		color: var(--color-text-inverse);
+		font: inherit;
+		padding: 0.6rem 1rem;
+		border-radius: var(--radius-lg);
+	}
+	.skip:focus {
+		transform: none;
+	}
+	#active-station:focus-visible {
+		outline-offset: -3px;
+	}
+	.home-settings {
+		color: var(--color-text-secondary);
+		background: var(--color-surface-raised);
+		border: 1px solid var(--color-border-subtle);
+		border-radius: var(--radius-lg);
+		font: inherit;
+		font-weight: var(--weight-semibold);
+		font-size: var(--text-sm);
+		padding: 0.42rem 0.8rem;
+		cursor: pointer;
+	}
+	.home-settings:hover {
+		color: var(--color-text-primary);
+		border-color: var(--color-accent-interactive-border);
 	}
 	.station-subbody {
 		display: flex;

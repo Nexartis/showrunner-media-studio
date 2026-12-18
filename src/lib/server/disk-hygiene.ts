@@ -21,6 +21,7 @@ import {
 	statSync,
 	unlinkSync
 } from 'node:fs';
+import { workstationStateDir } from './working-storage-plan.ts';
 import {
 	copyFile as copyFileAsync,
 	mkdir as mkdirAsync,
@@ -100,11 +101,11 @@ const CLOUD_VERIFIED_FILENAME = 'cloud-verified-branded.json';
 const COMP_ID_RE = /^comp-\d{2,}$/u;
 
 function ledgerPath(intakeRoot: string): string {
-	return join(dirname(resolve(intakeRoot)), EVICTED_LEDGER_FILENAME);
+	return join(workstationStateDir(intakeRoot), EVICTED_LEDGER_FILENAME);
 }
 
 function cloudVerifiedPath(intakeRoot: string): string {
-	return join(dirname(resolve(intakeRoot)), CLOUD_VERIFIED_FILENAME);
+	return join(workstationStateDir(intakeRoot), CLOUD_VERIFIED_FILENAME);
 }
 
 export function normalizeTitleCreatorKey(title?: string | null, creator?: string | null): string {
@@ -778,7 +779,7 @@ export function readDiskHygienePolicy(intakeRoot: string): {
 	const explicit = process.env.MEDIA_STUDIO_AUTOPILOT_CONFIG_PATH?.trim();
 	const path = explicit
 		? resolve(explicit)
-		: join(dirname(resolve(intakeRoot)), 'showrunner-autopilot.json');
+		: join(workstationStateDir(intakeRoot), 'showrunner-autopilot.json');
 	const defaults = {
 		autoDeletePublishedWheels: DEFAULT_AUTO_DELETE_PUBLISHED_WHEELS,
 		localBrandedCacheLimitGb: DEFAULT_LOCAL_BRANDED_CACHE_LIMIT_GB

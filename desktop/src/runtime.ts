@@ -10,6 +10,7 @@
 // Nothing here invents a studio: it either finds the shipped runtime or reports
 // `bundled_runtime_absent` and the launchpad keeps its honest "waiting" face.
 import { dirname, join } from "node:path";
+import { parseWorkingStorage, workingStorageEnv, WORKING_STORAGE_FILE } from "../../src/lib/server/working-storage-plan.ts";
 import { probeHttpOrigin, requireFreshStudio } from "./attach.ts";
 
 export const BUNDLED_STUDIO_PORT = 5191;
@@ -203,10 +204,20 @@ export async function startBundledStudio(
 	const intakeDir = join(plan.dataDir, "intake");
 	const artifactsDir = join(plan.dataDir, "artifacts");
 	const modelsDir = join(plan.dataDir, "models");
+	let workingEnv: Record<string, string> | null = null;
+	try {
+		const raw = Deno.readTextFileSync(join(plan.dataDir, WORKING_STORAGE_FILE));
+		workingEnv = workingStorageEnv(plan.dataDir, parseWorkingStorage(raw));
+	} catch (error) {
+		// Only a workstation without a preference may default to its internal disk.
+		if (!(error instanceof Deno.errors.NotFound)) throw error;
+	}
 	try {
 		Deno.mkdirSync(plan.dataDir, { recursive: true });
-		Deno.mkdirSync(intakeDir, { recursive: true });
-		Deno.mkdirSync(artifactsDir, { recursive: true });
+		if (!workingEnv) {
+			Deno.mkdirSync(intakeDir, { recursive: true });
+			Deno.mkdirSync(artifactsDir, { recursive: true });
+		}
 		Deno.mkdirSync(modelsDir, { recursive: true });
 	} catch {
 		return null;
@@ -290,7 +301,8 @@ export async function startBundledStudio(
 				MEDIA_STUDIO_FONT_DIR: join(plan.runtimeRoot, "static", "fonts"),
 				MEDIA_STUDIO_FFMPEG_PATH: ffmpeg.ffmpeg,
 				MEDIA_STUDIO_FFPROBE_PATH: ffmpeg.ffprobe,
-				...optionalEnv
+				...optionalEnv,
+				...workingEnv
 			},
 			stdout: "inherit",
 			stderr: "inherit"

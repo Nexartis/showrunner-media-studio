@@ -43,7 +43,7 @@
 			group: 'Stations',
 			icon: 'inbox',
 			label: 'Inbox & Sync',
-			description: 'Showrunner submissions, downloads, local custody ingest & weekly overview',
+			description: 'Preview submissions, track downloads and import local media',
 			hotkey: 'Alt+1'
 		},
 		{
@@ -51,7 +51,8 @@
 			group: 'Stations',
 			icon: 'tag',
 			label: 'Brand & Label',
-			description: 'Curator label review, SIGNAL research validation & creator attribution registry',
+			description:
+				'Curator label review, SIGNAL research validation & creator attribution registry',
 			hotkey: 'Alt+2'
 		},
 		{
@@ -75,7 +76,7 @@
 			group: 'Stations',
 			icon: 'radio',
 			label: 'Research & SIGNAL',
-			description: 'Show-bound Research Monster, entity ontology & SIGNAL magazine flipper',
+			description: 'Research creators and edit a SIGNAL issue',
 			hotkey: 'Alt+5'
 		},
 		{
@@ -114,12 +115,13 @@
 			intent: { station: 'inbox', tab: 'ingest' }
 		},
 		{
-			id: 'action:inbox-overview',
-			group: 'Sub-Views',
+			id: 'action:home',
+			hotkey: 'Alt+0',
+			group: 'Stations',
 			icon: 'activity',
-			label: 'Inbox → Weekly Overview',
-			description: 'Pipeline health, broadcast readiness & quick handoff links',
-			intent: { station: 'inbox', tab: 'overview' }
+			label: 'Studio home',
+			description: 'Weekly overview, production status and the Studio tour',
+			intent: { station: 'home' }
 		},
 		{
 			id: 'action:compiler-order',
@@ -174,7 +176,7 @@
 			group: 'Sub-Views',
 			icon: 'globe',
 			label: 'SIGNAL → Research & Ontology',
-			description: 'Run Research Monster, explore entity ontology graph & sync brand handles',
+			description: 'Check sources, linked creators and social handles',
 			intent: { station: 'signal', tab: 'research' }
 		},
 		{
@@ -200,6 +202,14 @@
 			label: 'Settings → General & Account',
 			description: 'Connected Showrunner workspace, operator profile & studio defaults',
 			intent: { station: 'settings', tab: 'general' }
+		},
+		{
+			id: 'action:settings-automation',
+			group: 'Sub-Views',
+			icon: 'activity',
+			label: 'Settings → Automation',
+			description: 'Hourly intake, verified AIMV labels and OCME previews',
+			intent: { station: 'settings', tab: 'automation' }
 		},
 		{
 			id: 'action:settings-storage',
@@ -276,7 +286,7 @@
 			group: 'Display & Actions',
 			icon: 'sliders',
 			label: 'DJ Mix Workstation (Quarantine)',
-			description: 'Audio-master-clock Solunaria DJ video mix workstation',
+			description: 'Edit a DJ mix against its recording',
 			intent: { station: 'dj-mix' }
 		}
 	];

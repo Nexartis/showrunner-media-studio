@@ -182,7 +182,7 @@ function defaultSnapshot(): StudioWorkspacePrefsSnapshot {
 		uiScale: 1,
 		focusMode: false,
 		previousPresetBeforeFocus: 'studio',
-		sidebarExpanded: false,
+		sidebarExpanded: typeof window !== 'undefined' && window.innerWidth >= 1280,
 		compiler: presetCompilerDefaults('studio')
 	};
 }
@@ -230,13 +230,9 @@ function readPersistedSnapshot(): StudioWorkspacePrefsSnapshot {
 					typeof inc.scrubberOpen === 'boolean' ? inc.scrubberOpen : baseComp.scrubberOpen,
 				nightOpen: typeof inc.nightOpen === 'boolean' ? inc.nightOpen : baseComp.nightOpen,
 				conceptExpanded:
-					typeof inc.conceptExpanded === 'boolean'
-						? inc.conceptExpanded
-						: baseComp.conceptExpanded,
+					typeof inc.conceptExpanded === 'boolean' ? inc.conceptExpanded : baseComp.conceptExpanded,
 				insightsVisible:
-					typeof inc.insightsVisible === 'boolean'
-						? inc.insightsVisible
-						: baseComp.insightsVisible,
+					typeof inc.insightsVisible === 'boolean' ? inc.insightsVisible : baseComp.insightsVisible,
 				catalogOpen: typeof inc.catalogOpen === 'boolean' ? inc.catalogOpen : baseComp.catalogOpen,
 				catalogWidth:
 					typeof inc.catalogWidth === 'number' && Number.isFinite(inc.catalogWidth)

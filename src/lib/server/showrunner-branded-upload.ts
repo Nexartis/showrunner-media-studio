@@ -36,7 +36,7 @@ import {
 	type BrandingContentTag
 } from './branding-reviews';
 import { listBrandingReviews, type BrandingReviewItem } from './branding-service';
-import { sha256FileSync } from './branding-inventory';
+import { inventoryFileSha256, sha256FileSync } from './branding-inventory';
 import {
 	absorbDesktopSetCookieRotation,
 	buildDesktopAuthHeaders,
@@ -685,7 +685,7 @@ export class ShowrunnerBrandedUploadManager {
 				if (a?.status === 'branded_approved' && a.brandedMediaDid && item.brandedPath) {
 					let upToDate = false;
 					try {
-						const localSha = sha256FileSync(item.brandedPath);
+						const localSha = await inventoryFileSha256(item.brandedPath);
 						upToDate = brandedVariantAction(a, did, localSha, item) === 'already_synced';
 					} catch {
 						upToDate = false;

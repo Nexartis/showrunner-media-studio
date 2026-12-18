@@ -12,9 +12,7 @@ test.describe('Showrunner Workspace & Workflow Automation E2E', () => {
 		await page.goto('/studio/showrunner');
 
 		// 1. Single shell navigation and the Showrunner workspace
-		await expect(
-			page.getByRole('link', { name: /Media Studio/ })
-		).toBeVisible();
+		await expect(page.getByRole('link', { name: 'Studio home' })).toBeVisible();
 		await expect(
 			page.getByRole('navigation', { name: 'Showrunner workstation stations' })
 		).toBeVisible();
@@ -82,7 +80,9 @@ test.describe('Showrunner Workspace & Workflow Automation E2E', () => {
 		await page.locator('#artist-name').fill('CyberDreamer');
 		await page.locator('#creator-email').fill('creator@example.com');
 		await page.locator('#creator-did').fill('did:webvh:prod.example.com:creator:demo');
-		await expect(page.getByRole('button', { name: /Admit source to local custody/ })).toBeDisabled();
+		await expect(
+			page.getByRole('button', { name: /Admit source to local custody/ })
+		).toBeDisabled();
 		await expect(page.getByText(/Admission is refused without a source file/)).toBeVisible();
 	});
 

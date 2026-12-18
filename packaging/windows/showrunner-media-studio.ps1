@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 # Windows 11 Self-Contained Launcher for AIMVS Showrunner Media Studio
 param(
-  [int]$Port = 5180,
+  [ValidateRange(1,65535)][int]$Port = 5180,
   [switch]$NoBrowser,
   [string]$SiteUrl = ""
 )
@@ -13,7 +13,7 @@ $NodeExe = Join-Path $RuntimeDir "node.exe"
 if (-not (Test-Path $NodeExe)) {
   $NodeExe = Join-Path $RuntimeDir "bin\node.exe"
 }
-$ServerEntry = Join-Path $RuntimeDir "build\index.js"
+$ServerEntry = Join-Path $RuntimeDir "workers\windows-start.mjs"
 
 if (-not (Test-Path $NodeExe)) {
   $NodeExe = (Get-Command node.exe -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source)
@@ -74,3 +74,4 @@ if (-not $NoBrowser) {
 }
 
 & $NodeExe $ServerEntry
+exit $LASTEXITCODE
