@@ -91,7 +91,7 @@ describe('catalog-self-repair', () => {
 		expect(preferScidDid(legacy, other, true)).toBe(legacy);
 	});
 
-	it('upgrades legacy DIDs from assignments, content/list, and public gallery, backfills unique creators, and deduplicates index', async () => {
+	it('upgrades legacy DIDs from assignments, content/list, and public gallery, backfills content-bound creators, and deduplicates index', async () => {
 		const root = mkdtempSync(join(tmpdir(), 'aimvs-did-repair-'));
 		tempDirs.push(root);
 		const outDir = join(root, 'out');
@@ -227,6 +227,7 @@ describe('catalog-self-repair', () => {
 				return Response.json({
 					data: [
 						{ did: canonA, creatorDid: canonACreator, creatorName: 'Cody' },
+						{ did: canonB, creatorDid: canonAlgoCreator, creatorName: 'AlgoReels' },
 						{
 							did: `did:webvh:${makeScid('algo-1')}:did.ocmeregistry.com:content:algo-1`,
 							creatorDid: canonAlgoCreator,
@@ -265,7 +266,7 @@ describe('catalog-self-repair', () => {
 
 		const clipB = savedCatalog.items.find((i) => i.id === 'clip-b')!;
 		expect(clipB.contentDid).toBe(canonB);
-		expect(clipB.creatorDid).toBe(canonAlgoCreator); // unique artist backfilled + upgraded to SCID-first
+		expect(clipB.creatorDid).toBe(canonAlgoCreator); // matching content, upgraded to SCID-first
 
 		const clipAmbig = savedCatalog.items.find((i) => i.id === 'clip-ambiguous')!;
 		expect(clipAmbig.creatorDid).toBe(''); // ambiguous artist must NOT be guessed
@@ -287,6 +288,42 @@ describe('catalog-self-repair', () => {
 		expect(statSync(join(outDir, 'catalog-v2.json')).mtimeMs).toBe(catalogMtimeBefore);
 		expect(statSync(join(outDir, 'showrunner-cache', 'library-index.json')).mtimeMs).toBe(
 			indexMtimeBefore
+		);
+	});
+
+	it('does not infer identity from artist names, conflicting owners or another DID environment', async () => {
+		const outDir = mkdtempSync(join(tmpdir(), 'studio-identity-'));
+		tempDirs.push(outDir);
+		const cache = join(outDir, 'showrunner-cache');
+		mkdirSync(cache);
+		const catalog = join(outDir, 'catalog-v2.json');
+		const index = join(cache, 'library-index.json');
+		const content = (id: string) => `did:webvh:prod.ocmeregistry.com:content:${id}`;
+		const owner = (id: string) => `did:webvh:prod.ocmeregistry.com:creator:${id}`;
+		const unresolved = ['name-only', 'contradictory', 'wrong-plane', 'wrong-type'];
+		const items = unresolved.map((id) => ({
+			id, kind: 'clip', contentDid: content(id), creatorDid: '', creatorName: 'Same Display'
+		}));
+		writeFileSync(catalog, JSON.stringify({ items }));
+		writeFileSync(index, JSON.stringify({ items: [
+			{ key: 'known', contentDid: content('known'), creatorDid: owner('a'), creatorName: 'Same Display' },
+			{ key: 'unresolved', contentDid: content('name-only'), creatorDid: '', creatorName: 'Same Display' },
+			{ key: 'c1', contentDid: content('contradictory'), creatorDid: owner('a') },
+			{ key: 'c2', contentDid: content('contradictory'), creatorDid: owner('b') },
+			{ key: 'dev', contentDid: content('wrong-plane'), creatorDid: 'did:webvh:dev.ocmeregistry.com:creator:dev' },
+			{ key: 'type', contentDid: content('wrong-type'), creatorDid: content('invalid-owner') }
+		] }));
+		for (let run = 0; run < 2; run += 1) {
+			await repairCanonicalDids({ outDir, localOnly: true, force: true });
+		}
+		const after = JSON.parse(readFileSync(catalog, 'utf8')) as { items: typeof items };
+		expect(after.items.map((item) => item.creatorDid)).toEqual(['', '', '', '']);
+		const updatedIndex = JSON.parse(readFileSync(index, 'utf8')) as {
+			items: Array<{ key: string; creatorDid: string }>;
+		};
+		expect(updatedIndex.items.find((item) => item.key === 'unresolved')?.creatorDid).toBe('');
+		expect(updatedIndex.items.map((item) => item.key)).toEqual(
+			expect.arrayContaining(['c1', 'c2'])
 		);
 	});
 });

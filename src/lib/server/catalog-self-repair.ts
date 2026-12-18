@@ -6,7 +6,7 @@
 // `catalog-v2.json` and `showrunner-cache/library-index.json` to canonical
 // SCID-first `did:webvh:<SCID>:did.ocmeregistry.com:...` identifiers returned by
 // Showrunner, deduplicates legacy index entries, and safely backfills blank
-// `creatorDid` fields only when an artist maps unambiguously to one creator.
+// `creatorDid` fields only when the same content has an unambiguous creator binding.
 
 import { existsSync, readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
@@ -164,11 +164,6 @@ export function clearCatalogRepairCaches(outDir?: string): void {
 		lastRepairByOut.clear();
 		assignmentCacheByOrigin.clear();
 	}
-}
-
-function normalizeArtistKey(raw: unknown): string {
-	if (typeof raw !== 'string') return '';
-	return raw.trim().replace(/\s+/gu, ' ').toLowerCase();
 }
 
 function collectReferencedCompItemIds(outDir: string): Set<string> {
@@ -651,7 +646,7 @@ export async function repairCanonicalDids(opts: {
 		const canonicalByKey = new Map<string, string>();
 		const mediaByContentKey = new Map<string, CanonicalAssignmentRecord>();
 		const creatorDidByContentKey = new Map<string, string>();
-		const creatorKeysByArtist = new Map<string, Map<string, string>>();
+		const conflictingCreators = new Set<string>();
 
 		const recordCanonicalDid = (did: unknown) => {
 			if (typeof did !== 'string' || !did.trim()) return;
@@ -662,26 +657,25 @@ export async function repairCanonicalDids(opts: {
 			if (next) canonicalByKey.set(key, next);
 		};
 
-		const recordArtistCreator = (artist: unknown, creatorDid: unknown) => {
-			const artistKey = normalizeArtistKey(artist);
-			if (!artistKey || typeof creatorDid !== 'string' || !creatorDid.startsWith('did:')) return;
-			const trimmed = creatorDid.trim();
-			const eqKey = didEquivalenceKey(trimmed);
-			if (!eqKey) return;
-			recordCanonicalDid(trimmed);
-			let bucket = creatorKeysByArtist.get(artistKey);
-			if (!bucket) {
-				bucket = new Map<string, string>();
-				creatorKeysByArtist.set(artistKey, bucket);
-			}
-			const preferred = preferScidDid(bucket.get(eqKey), trimmed, true) ?? trimmed;
-			bucket.set(eqKey, preferred);
-		};
-
 		const recordContentCreator = (contentDid: unknown, creatorDid: unknown) => {
 			if (typeof contentDid !== 'string' || typeof creatorDid !== 'string') return;
+			// A display credit is not an identity binding. Conflicting claims stay
+			// unresolved even if one of the sources is fetched again later.
+			const content = parseOcmeWebvhDid(contentDid);
+			const creator = parseOcmeWebvhDid(creatorDid);
+			if (content?.entityType !== 'content' || creator?.entityType !== 'creator') return;
+			if (
+				content.domain !== creator.domain &&
+				!(isProductionDidDomain(content.domain) && isProductionDidDomain(creator.domain))
+			) return;
 			const cKey = didEquivalenceKey(contentDid);
-			if (!cKey || !creatorDid.startsWith('did:')) return;
+			if (!cKey || conflictingCreators.has(cKey)) return;
+			const previous = creatorDidByContentKey.get(cKey);
+			if (previous && !areWebvhDidsEquivalent(previous, creatorDid)) {
+				creatorDidByContentKey.delete(cKey);
+				conflictingCreators.add(cKey);
+				return;
+			}
 			recordCanonicalDid(contentDid);
 			recordCanonicalDid(creatorDid);
 			const next = preferScidDid(creatorDidByContentKey.get(cKey), creatorDid.trim(), true);
@@ -702,10 +696,6 @@ export async function repairCanonicalDids(opts: {
 			recordCanonicalDid(row.mediaDid);
 			recordCanonicalDid(row.creatorDid);
 			recordContentCreator(row.contentDid, row.creatorDid);
-			recordArtistCreator(row.creatorName ?? row.artist, row.creatorDid);
-			if (row.artist && row.creatorName && row.artist !== row.creatorName) {
-				recordArtistCreator(row.artist, row.creatorDid);
-			}
 		};
 
 		for (const item of Array.isArray(initialCatalog?.items) ? initialCatalog.items : []) {
@@ -766,7 +756,6 @@ export async function repairCanonicalDids(opts: {
 					if (rec.creatorDid) {
 						recordCanonicalDid(rec.creatorDid);
 						recordContentCreator(rec.contentDid, rec.creatorDid);
-						recordArtistCreator(rec.creatorName, rec.creatorDid);
 					}
 					mediaByContentKey.set(key, mergeAssignmentRecord(mediaByContentKey.get(key), rec));
 				}
@@ -817,7 +806,6 @@ export async function repairCanonicalDids(opts: {
 						if (typeof row.creatorDid === 'string' && row.creatorDid.startsWith('did:')) {
 							recordCanonicalDid(row.creatorDid);
 							if (did) recordContentCreator(did, row.creatorDid);
-							recordArtistCreator(row.creatorName, row.creatorDid);
 						}
 					}
 					if (rows.length < PAGE_SIZE) break;
@@ -890,14 +878,6 @@ export async function repairCanonicalDids(opts: {
 			}
 		}
 
-		const resolveUniqueArtistCreatorDid = (artist: unknown): string | undefined => {
-			const bucket = creatorKeysByArtist.get(normalizeArtistKey(artist));
-			if (!bucket || bucket.size !== 1) return undefined;
-			const [eqKey, storedDid] = [...bucket.entries()][0]!;
-			const canonical = canonicalByKey.get(eqKey);
-			return preferScidDid(storedDid, canonical, true) ?? storedDid;
-		};
-
 		const resolveBestMediaDid = (
 			contentDid: string,
 			currentMediaDid: string
@@ -947,6 +927,18 @@ export async function repairCanonicalDids(opts: {
 				items?: Array<Record<string, unknown>>;
 				[key: string]: unknown;
 			}>(catalogPath);
+			const freshIndex = await readJsonFileSafe<{
+				origin?: string;
+				items?: Array<Record<string, unknown>>;
+				[key: string]: unknown;
+			}>(indexPath);
+			// Recheck ownership after the remote lookups while holding the catalog lock.
+			for (const source of [freshCatalog, freshIndex]) {
+				if (!Array.isArray(source?.items)) continue;
+				for (const row of source.items) {
+					if (row && typeof row === 'object') harvestRow(row);
+				}
+			}
 			if (freshCatalog && Array.isArray(freshCatalog.items)) {
 				let catalogDirty = false;
 				for (const item of freshCatalog.items) {
@@ -983,11 +975,7 @@ export async function repairCanonicalDids(opts: {
 							itemChanged = true;
 						}
 					} else if (kind !== 'bumper' && effectiveContentDid.startsWith('did:')) {
-						const byContent = creatorDidByContentKey.get(didEquivalenceKey(effectiveContentDid));
-						const byArtist =
-							resolveUniqueArtistCreatorDid(item.creatorName) ??
-							resolveUniqueArtistCreatorDid(item.artist);
-						const candidate = byContent ?? byArtist;
+						const candidate = creatorDidByContentKey.get(didEquivalenceKey(effectiveContentDid));
 						if (candidate) {
 							const canonical = preferScidDid(
 								candidate,
@@ -1012,11 +1000,6 @@ export async function repairCanonicalDids(opts: {
 				}
 			}
 
-			const freshIndex = await readJsonFileSafe<{
-				origin?: string;
-				items?: Array<Record<string, unknown>>;
-				[key: string]: unknown;
-			}>(indexPath);
 			if (freshIndex && Array.isArray(freshIndex.items)) {
 				let indexDirty = false;
 				const originallyCanonical = new WeakSet<Record<string, unknown>>();
@@ -1053,9 +1036,7 @@ export async function repairCanonicalDids(opts: {
 							entryChanged = true;
 						}
 					} else if (effectiveContentDid.startsWith('did:')) {
-						const candidate =
-							creatorDidByContentKey.get(didEquivalenceKey(effectiveContentDid)) ??
-							resolveUniqueArtistCreatorDid(entry.creatorName);
+						const candidate = creatorDidByContentKey.get(didEquivalenceKey(effectiveContentDid));
 						if (candidate) {
 							entry.creatorDid = candidate;
 							entryChanged = true;
@@ -1091,6 +1072,11 @@ export async function repairCanonicalDids(opts: {
 					);
 					const hasMedia = typeof entry.mediaDid === 'string' && entry.mediaDid.trim().length > 0;
 					const isPublished = 'publishedAt' in entry && Boolean(entry.publishedAt);
+					// Preserve both contradictory records for review across future repair runs.
+					if (conflictingCreators.has(cKey)) {
+						deduped.push(entry);
+						continue;
+					}
 					const slot = `${cKey}|${hasMedia ? 'm' : 'n'}|${isPublished ? 'p' : 'd'}`;
 					if (cKey && isLegacyProdDid(entry.contentDid) && hasCanonicalKey.has(slot)) {
 						libraryIndexDeduplicated += 1;
