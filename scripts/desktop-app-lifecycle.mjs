@@ -41,7 +41,7 @@ export function assertAppStopped(app, inventory = listProcesses) {
 /** @param {string} app
  * @param {{inventory?:()=>AppProcess[], signal?:(pid:number, signal:NodeJS.Signals)=>void, timeoutMs?:number}} [options] */
 export async function stopAppBundle(app, options = {}) {
-	const { inventory = listProcesses, signal = process.kill, timeoutMs = 5000 } = options;
+	const { inventory = listProcesses, signal = process.kill, timeoutMs = 15000 } = options;
 	const owned = bundleProcesses(app, inventory());
 	for (const target of owned) {
 		// Recheck the exact PID/executable/parent immediately before signalling.

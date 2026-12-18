@@ -124,6 +124,7 @@ export const PINNED = {
 	"src/lib/components/studio/signal/SignalFlipperReader.svelte": { hex: 0, colorFunctions: 0, namedColors: 0, rawBorderRadius: 0, rawBoxShadow: 0, total: 0 },
 	"src/lib/components/studio/signal/SignalOntologyGraph.svelte": { hex: 0, colorFunctions: 0, namedColors: 0, rawBorderRadius: 0, rawBoxShadow: 0, total: 0 },
 	"src/lib/components/studio/SignalMagazineWorkspace.svelte": { hex: 0, colorFunctions: 0, namedColors: 0, rawBorderRadius: 0, rawBoxShadow: 0, total: 0 },
+	"src/lib/components/studio/StartupReadiness.svelte": { hex: 0, colorFunctions: 0, namedColors: 0, rawBorderRadius: 0, rawBoxShadow: 0, total: 0 },
 	"src/lib/components/studio/StorageLocationsPanel.svelte": { hex: 0, colorFunctions: 0, namedColors: 0, rawBorderRadius: 0, rawBoxShadow: 0, total: 0 },
 	"src/lib/components/studio/studio-workspace/studio-brief-tab.svelte": { hex: 0, colorFunctions: 1, namedColors: 0, rawBorderRadius: 1, rawBoxShadow: 0, total: 2 },
 	"src/lib/components/studio/studio-workspace/studio-brief-tabs.svelte": { hex: 0, colorFunctions: 0, namedColors: 0, rawBorderRadius: 0, rawBoxShadow: 0, total: 0 },

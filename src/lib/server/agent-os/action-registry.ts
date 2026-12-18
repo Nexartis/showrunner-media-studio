@@ -224,9 +224,13 @@ async function callCompilerEngine<T extends Record<string, any> = Record<string,
 		data = null;
 	}
 	if (!res.ok || data?.ok === false) {
-		throw new Error(
+		const err = new Error(
 			String(data?.message ?? data?.error ?? `Show Compiler HTTP ${res.status} on ${subPath}`)
-		);
+		) as Error & { status?: number; code?: string; data?: Record<string, any> | null };
+		err.status = res.status;
+		if (typeof data?.error === 'string') err.code = data.error;
+		err.data = data;
+		throw err;
 	}
 	return (data ?? {}) as T;
 }
@@ -4755,36 +4759,59 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 				})
 				.strict(),
 			async execute(args, ctx) {
-				const [state, plan] = await Promise.all([
-					callCompilerEngine<{ revision: number }>(ctx, 'state'),
-					callCompilerEngine<{ comps?: Array<Record<string, any>> }>(ctx, 'plan')
-				]);
-				const planById = new Map<string, any>(
-					(plan.comps ?? []).map((p) => [String(p.compId), p])
-				);
-				const expectedDigests: Record<string, string> = {};
-				for (const compId of args.comps) {
-					const digest = planById.get(compId)?.plan?.digest;
-					if (typeof digest !== 'string' || !/^[a-f0-9]{64}$/u.test(digest)) {
-						throw new Error(`No valid render plan digest available for ${compId}.`);
+				const collectPlanDigests = async () => {
+					const [state, plan] = await Promise.all([
+						callCompilerEngine<{ revision: number }>(ctx, 'state'),
+						callCompilerEngine<{ comps?: Array<Record<string, any>> }>(ctx, 'plan')
+					]);
+					const planById = new Map<string, any>(
+						(plan.comps ?? []).map((p) => [String(p.compId), p])
+					);
+					const expectedDigests: Record<string, string> = {};
+					for (const compId of args.comps) {
+						const digest = planById.get(compId)?.plan?.digest;
+						if (typeof digest !== 'string' || !/^[a-f0-9]{64}$/u.test(digest)) {
+							throw new Error(`No valid render plan digest available for ${compId}.`);
+						}
+						expectedDigests[compId] = digest;
 					}
-					expectedDigests[compId] = digest;
+					return { revision: state.revision, expectedDigests };
+				};
+				const initial = await collectPlanDigests();
+				const submitRender = (revision: number, expectedDigests: Record<string, string>) =>
+					callCompilerEngine(ctx, 'render', {
+						method: 'POST',
+						body: JSON.stringify({
+							comps: args.comps,
+							revision,
+							expectedDigests,
+							purpose: args.purpose,
+							audio: args.audio,
+							video: args.video,
+							target: args.target,
+							autoPublish: args.autoPublish,
+							...(args.channelId ? { channelId: args.channelId } : {}),
+							...(args.channelName ? { channelName: args.channelName } : {})
+						})
+					});
+				let data: Record<string, any>;
+				try {
+					data = await submitRender(initial.revision, initial.expectedDigests);
+				} catch (error) {
+					const typed = error as { status?: number; code?: string };
+					if (typed.status === 409 && typed.code === 'render_plan_changed') {
+						// Hydration can update a cached clip's sha256 without changing compilation order.
+						// Retry once ONLY when state.revision is unchanged so concurrent operator edits still block.
+						const refreshed = await collectPlanDigests();
+						if (refreshed.revision === initial.revision) {
+							data = await submitRender(refreshed.revision, refreshed.expectedDigests);
+						} else {
+							throw error;
+						}
+					} else {
+						throw error;
+					}
 				}
-				const data = await callCompilerEngine(ctx, 'render', {
-					method: 'POST',
-					body: JSON.stringify({
-						comps: args.comps,
-						revision: state.revision,
-						expectedDigests,
-						purpose: args.purpose,
-						audio: args.audio,
-						video: args.video,
-						target: args.target,
-						autoPublish: args.autoPublish,
-						...(args.channelId ? { channelId: args.channelId } : {}),
-						...(args.channelName ? { channelName: args.channelName } : {})
-					})
-				});
 				ctx.hub.dispatchUiCommand({
 					agentId: ctx.agentId,
 					agentLabel: ctx.agentLabel,

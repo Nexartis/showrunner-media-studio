@@ -42,6 +42,59 @@ if (!building && privateEnv.MEDIA_STUDIO_DESKTOP_RUNTIME === '1') {
 			started = true;
 			const { ensureShowrunnerAutopilotStarted } = await import('$lib/server/showrunner-autopilot');
 			ensureShowrunnerAutopilotStarted();
+			const autopilotDisabled =
+				(privateEnv as Record<string, string | undefined>).MEDIA_STUDIO_DISABLE_AUTOPILOT === '1' ||
+				process.env.MEDIA_STUDIO_DISABLE_AUTOPILOT === '1';
+			if (!autopilotDisabled) {
+				const repairTimer = setTimeout(() => {
+					void (async () => {
+						try {
+							const [sessionMod, repairMod] = await Promise.all([
+								import('$lib/server/local-showrunner-session'),
+								import('$lib/server/catalog-self-repair')
+							]);
+							const stored = sessionMod.readStoredDesktopSession();
+							if (stored?.showrunnerBaseUrl) {
+								const ensured = await sessionMod
+									.ensureFreshDesktopSession({ session: stored, minTtlSeconds: 300 })
+									.catch(() => null);
+								const active = ensured && ensured.ok ? ensured.session : stored;
+								await sessionMod.hydrateLegacyDesktopSessionDid({ session: active }).catch(() => null);
+							}
+							const outDir = repairMod.resolveShowCompilerOutDir({
+								...privateEnv,
+								...process.env
+							});
+							if (!repairMod.inspectCatalogHealth(outDir).needsRepair) return;
+							const res = await repairMod.repairCanonicalDids({
+								outDir,
+								minIntervalMs: 10 * 60_000
+							});
+							if (
+								res.catalogUpgraded > 0 ||
+								res.libraryIndexUpgraded > 0 ||
+								res.libraryIndexDeduplicated > 0 ||
+								res.needsReconnect
+							) {
+								logger.info('startup catalog self-repair completed', {
+									catalogUpgraded: res.catalogUpgraded,
+									contentDidsUpgraded: res.contentDidsUpgraded,
+									mediaDidsUpgraded: res.mediaDidsUpgraded,
+									creatorDidsBackfilled: res.creatorDidsBackfilled,
+									libraryIndexUpgraded: res.libraryIndexUpgraded,
+									libraryIndexDeduplicated: res.libraryIndexDeduplicated,
+									needsReconnect: res.needsReconnect
+								});
+							}
+						} catch (error) {
+							logger.warn('startup catalog self-repair skipped', {
+								reason: error instanceof Error ? error.message : String(error)
+							});
+						}
+					})();
+				}, 3_000);
+				repairTimer.unref?.();
+			}
 		}
 		return true;
 	};
@@ -356,7 +409,7 @@ export const handle: Handle = async ({ event, resolve }) => {
 		if (
 			mediaReady &&
 			event.url.pathname.startsWith('/api/') &&
-			!['/api/local/storage', '/api/health'].includes(event.url.pathname) &&
+			!['/api/local/storage', '/api/local/readiness', '/api/health'].includes(event.url.pathname) &&
 			!(await mediaReady())
 		) {
 			return Response.json(

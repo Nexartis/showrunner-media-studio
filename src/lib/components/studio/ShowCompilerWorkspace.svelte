@@ -287,6 +287,10 @@
 	let pendingAutoplay = $state(false);
 	let pendingSelectItemId = $state<string | null>(null);
 	let videoError = $state('');
+	let videoErrorReason = $state<'auth' | 'storage' | 'retry' | null>(null);
+	let videoRepairing = $state(false);
+	let playerRetryNonce = $state(0);
+	const retriedMediaUrls = new SvelteSet<string>();
 
 	// Catalog & Showrunner library state
 	let librarySource = $state<LibrarySource>('local');
@@ -986,6 +990,13 @@
 		filteredLocalCatalog.slice(localPage * LOCAL_PAGE_SIZE, (localPage + 1) * LOCAL_PAGE_SIZE)
 	);
 
+	const activePlayerItem = $derived.by(() => {
+		if (auditionItem) return auditionItem;
+		if (!activeComp || playerSource !== 'playlist') return null;
+		const cue = activeItems[playerIndex];
+		return cue ? (catalogById.get(cue.id) ?? null) : null;
+	});
+
 	const activePlayerUrl = $derived.by(() => {
 		if (auditionItem) {
 			const file = auditionItem.browserPreview?.path || auditionItem.path;
@@ -999,11 +1010,17 @@
 				activeSummary?.broadcastMaster ? 'broadcast' : 'draft'
 			);
 		}
-		const cue = activeItems[playerIndex];
-		if (!cue) return '';
-		const item = catalogById.get(cue.id);
-		if (!item) return '';
-		return showCompilerApi.mediaUrlForPath(item.browserPreview?.path || item.path);
+		if (!activePlayerItem) return '';
+		return showCompilerApi.mediaUrlForPath(
+			activePlayerItem.browserPreview?.path || activePlayerItem.path
+		);
+	});
+
+	const activePlayerSrc = $derived.by(() => {
+		if (!activePlayerUrl) return '';
+		if (playerRetryNonce <= 0) return activePlayerUrl;
+		const sep = activePlayerUrl.includes('?') ? '&' : '?';
+		return `${activePlayerUrl}${sep}r=${playerRetryNonce}`;
 	});
 
 	const activeChapterIndex = $derived.by(() => {
@@ -1359,6 +1376,9 @@
 	$effect(() => {
 		void activePlayerUrl;
 		videoError = '';
+		videoErrorReason = null;
+		videoRepairing = false;
+		playerRetryNonce = 0;
 		isPlaying = false;
 		if (playerSource === 'playlist') playerCurrentTime = 0;
 	});
@@ -1386,7 +1406,122 @@
 		}
 	}
 
+	async function repairAndRetryCurrentVideo(force = false) {
+		if (videoRepairing || !activePlayerUrl) return;
+		const targetItem = activePlayerItem;
+		const targetUrl = activePlayerUrl;
+		videoRepairing = true;
+		videoErrorReason = null;
+		videoError = 'Cloud link looks outdated — resolving and retrying automatically…';
+		try {
+			const res = await fetch('/api/local/show-compiler/repair-media', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				cache: 'no-store',
+				body: JSON.stringify({
+					...(targetItem?.path ? { path: targetItem.path } : {}),
+					...(targetItem?.contentDid ? { contentDid: targetItem.contentDid } : {}),
+					force
+				})
+			});
+			const data = (await res.json().catch(() => null)) as {
+				ok?: boolean;
+				needsReconnect?: boolean;
+				catalogUpgraded?: number;
+				error?: string;
+			} | null;
+			if (activePlayerUrl !== targetUrl) return;
+			if (res.status === 503 || data?.error === 'working_storage_offline') {
+				videoError = 'Working storage is offline. Reconnect your drive in Settings to continue.';
+				videoErrorReason = 'storage';
+				return;
+			}
+			if (res.status === 401 || data?.needsReconnect) {
+				videoError = 'Showrunner session needs reconnecting to stream this cloud clip.';
+				videoErrorReason = 'auth';
+				return;
+			}
+			if (res.ok) {
+				if ((data?.catalogUpgraded ?? 0) > 0) {
+					void fetch('/api/local/show-compiler/catalog', { cache: 'no-store' })
+						.then((r) => (r.ok ? r.json() : null))
+						.then((cat: { items?: CatalogItem[] } | null) => {
+							if (cat && Array.isArray(cat.items)) catalogItems = cat.items;
+						})
+						.catch(() => undefined);
+				}
+				videoError = '';
+				videoErrorReason = null;
+				playerRetryNonce += 1;
+				return;
+			}
+			videoError = 'This clip could not be streamed from disk or Showrunner.';
+			videoErrorReason = 'retry';
+		} catch {
+			if (activePlayerUrl === targetUrl) {
+				videoError = 'This clip could not be streamed from disk or Showrunner.';
+				videoErrorReason = 'retry';
+			}
+		} finally {
+			videoRepairing = false;
+		}
+	}
+
+	async function handleVideoError(failedUrl: string) {
+		if (!failedUrl || videoRepairing) return;
+		if (
+			playerSource === 'rendered' &&
+			activeComp &&
+			broadcastRecords[activeComp.id]?.phase === 'published_to_broadcaster'
+		) {
+			videoErrorReason = null;
+			videoError =
+				'Published broadcast wheel was pruned locally after publishing to the channel. Switch to Order to preview tracks via Showrunner cloud.';
+			return;
+		}
+		let status = 0;
+		let reason = '';
+		try {
+			const probe = await fetch(failedUrl, { method: 'HEAD', cache: 'no-store' });
+			status = probe.status;
+			reason = (probe.headers.get('x-show-compiler-media-reason') || '').trim();
+			if (probe.ok && activePlayerUrl === failedUrl && !retriedMediaUrls.has(failedUrl)) {
+				retriedMediaUrls.add(failedUrl);
+				playerRetryNonce += 1;
+				return;
+			}
+		} catch {
+			// Fall through to repair or generic retry message.
+		}
+		if (activePlayerUrl !== failedUrl) return;
+		if (
+			status === 401 ||
+			reason === 'cloud_session_expired' ||
+			reason === 'cloud_session_disconnected'
+		) {
+			videoError = 'Showrunner session needs reconnecting to stream this cloud clip.';
+			videoErrorReason = 'auth';
+			return;
+		}
+		if (status === 503 || reason === 'working_storage_offline') {
+			videoError = 'Working storage is offline. Reconnect your drive in Settings to continue.';
+			videoErrorReason = 'storage';
+			return;
+		}
+		if (playerSource !== 'rendered' && !retriedMediaUrls.has(failedUrl)) {
+			retriedMediaUrls.add(failedUrl);
+			await repairAndRetryCurrentVideo(false);
+			return;
+		}
+		videoError =
+			'This clip could not be streamed from disk or Showrunner. Retry repair or check your source archive drive.';
+		videoErrorReason = 'retry';
+	}
+
 	function handleVideoLoadedMetadata() {
+		videoError = '';
+		videoErrorReason = null;
+		videoRepairing = false;
 		if (videoEl && Number.isFinite(videoEl.duration) && videoEl.duration > 0) {
 			playerDuration = videoEl.duration;
 		}
@@ -3102,6 +3237,12 @@
 		const p = cmd.payload ?? {};
 		if (cmd.type === 'refresh_station') {
 			void syncExternalRevision();
+			if (videoError && !videoRepairing && activePlayerUrl && playerSource !== 'rendered') {
+				retriedMediaUrls.clear();
+				videoError = '';
+				videoErrorReason = null;
+				playerRetryNonce += 1;
+			}
 		} else if (cmd.type === 'select_item') {
 			const compTarget =
 				typeof p.compId === 'string'
@@ -4213,10 +4354,10 @@
 											else videoEl.pause();
 										}}
 									>
-										{#key activePlayerUrl}
+										{#key activePlayerSrc}
 											<video
 												bind:this={videoEl}
-												src={activePlayerUrl}
+												src={activePlayerSrc}
 												muted={playerMuted}
 												autoplay={pendingAutoplay}
 												playsinline
@@ -4268,13 +4409,7 @@
 													if (videoEl) playerMuted = videoEl.muted;
 												}}
 												onended={handleVideoEnded}
-												onerror={() =>
-													(videoError =
-														playerSource === 'rendered' &&
-														activeComp &&
-														broadcastRecords[activeComp.id]?.phase === 'published_to_broadcaster'
-															? 'Published broadcast wheel was pruned locally after publishing to the channel. Switch to Order to preview tracks via Showrunner cloud.'
-															: 'Source media file is offline on disk. Connect the source archive drive or download from Showrunner.')}
+												onerror={() => void handleVideoError(activePlayerUrl)}
 											></video>
 										{/key}
 										{#if showSafeGuides}
@@ -4298,7 +4433,37 @@
 									</div>
 								</div>
 								{#if videoError}
-									<p class="video-offline-note" role="status">{videoError}</p>
+									<div class="video-offline-note" role="status">
+										<span class="video-offline-text">{videoError}</span>
+										<div class="video-offline-actions">
+											{#if videoErrorReason === 'auth' && onOpenConnect}
+												<button
+													type="button"
+													class="video-offline-btn"
+													onclick={() => onOpenConnect()}
+												>
+													Reconnect Showrunner
+												</button>
+											{:else if videoErrorReason === 'storage' && onNavigateStation}
+												<button
+													type="button"
+													class="video-offline-btn"
+													onclick={() => onNavigateStation('settings', { tab: 'storage' })}
+												>
+													Open Storage
+												</button>
+											{/if}
+											{#if playerSource !== 'rendered' && !videoRepairing && videoErrorReason !== 'storage'}
+												<button
+													type="button"
+													class="video-offline-btn"
+													onclick={() => void repairAndRetryCurrentVideo(true)}
+												>
+													Retry &amp; repair
+												</button>
+											{/if}
+										</div>
+									</div>
 								{/if}
 							{:else}
 								<div class="video-empty">
@@ -6691,12 +6856,41 @@
 	}
 	.video-offline-note {
 		margin: 0;
-		padding: 0.45rem 0.65rem;
+		padding: var(--space-2) var(--space-3);
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: var(--space-2);
+		flex-wrap: wrap;
 		font-size: var(--text-xs);
 		color: var(--color-status-warn);
 		background: var(--color-status-warn-soft);
 		border: 1px solid var(--color-status-warn-border);
 		border-radius: var(--radius-sm);
+	}
+	.video-offline-text {
+		flex: 1 1 auto;
+		min-width: 0;
+	}
+	.video-offline-actions {
+		display: flex;
+		align-items: center;
+		gap: var(--space-2);
+		flex-shrink: 0;
+	}
+	.video-offline-btn {
+		padding: var(--space-1) var(--space-2);
+		border-radius: var(--radius-sm);
+		border: 1px solid var(--color-status-warn-border);
+		background: var(--color-surface-raised);
+		color: var(--color-text-primary);
+		font: inherit;
+		font-size: var(--text-caption);
+		font-weight: var(--weight-semibold);
+		cursor: pointer;
+	}
+	.video-offline-btn:hover {
+		background: var(--color-surface-overlay);
 	}
 	.subview-body {
 		flex: 1;

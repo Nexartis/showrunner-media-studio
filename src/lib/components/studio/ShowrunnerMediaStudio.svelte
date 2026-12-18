@@ -168,6 +168,7 @@
 	import ShowrunnerPairingModal, {
 		type PendingShowrunnerPairing
 	} from './auth/ShowrunnerPairingModal.svelte';
+	import StartupReadiness from './StartupReadiness.svelte';
 	import type { DownloadQueueSummary } from '$lib/server/showrunner-downloads';
 	import {
 		envBadgeLabel,
@@ -347,6 +348,8 @@
 	let signalDraftState = $state({ dirty: false, busy: false });
 	let djMixDraftState = $state({ dirty: false, busy: false });
 	let stationNotice = $state('');
+	let readinessVersion = $state(0);
+	let setupGuideRequest = $state(0);
 	let admittedUrl = '';
 	let telemetryController: OperatorTelemetryController | null = null;
 	let agentOsStream: EventSource | null = null;
@@ -1622,6 +1625,39 @@
 				</button>
 			</div>
 		{/if}
+		{#if !remote}
+			<StartupReadiness
+				refreshVersion={readinessVersion}
+				openGuideRequest={setupGuideRequest}
+				onOpenConnect={() => (desktopConnectOpen = true)}
+				onOpenStorage={() => setStation('settings', { tab: 'storage' })}
+				onOpenCodriveSettings={() => openConnectAgentModal('brain')}
+				onOpenAutomation={() => setStation('settings', { tab: 'automation' })}
+				onConnectionRefreshed={() => void probeDesktopConnection(true)}
+				onCatalogRepaired={() => {
+					window.dispatchEvent(
+						new CustomEvent('agent-os:ui-command', {
+							detail: { type: 'refresh_station', payload: { station: 'compiler' } }
+						})
+					);
+				}}
+			/>
+			{#if !codriveOpen && codrivePendingPrompts > 0}
+				<div class="codrive-approval-strip" role="status">
+					<span>
+						{codrivePendingPrompts} pending Co-Drive
+						{codrivePendingPrompts === 1 ? 'approval' : 'approvals'} waiting for your sign-off.
+					</span>
+					<button
+						type="button"
+						class="codrive-approval-btn"
+						onclick={() => (codriveOpen = true)}
+					>
+						Review &amp; approve
+					</button>
+				</div>
+			{/if}
+		{/if}
 		<CommandPalette
 			open={paletteOpen}
 			onClose={() => (paletteOpen = false)}
@@ -1658,12 +1694,20 @@
 				{#if currentStation === 'home'}
 					<WorkspaceHeader label="Studio home" title="Production home">
 						{#snippet actions()}
-							{#if !remote}<button
+							{#if !remote}
+								<button
+									class="home-settings"
+									title="Inspect startup readiness and setup guide"
+									type="button"
+									onclick={() => (setupGuideRequest += 1)}>Setup guide</button
+								>
+								<button
 									class="home-settings"
 									title="Manage the hourly review check"
 									type="button"
 									onclick={() => setStation('settings', { tab: 'automation' })}>Automation</button
-								>{/if}
+								>
+							{/if}
 						{/snippet}
 					</WorkspaceHeader>
 					<div class="station-subbody">
@@ -1865,6 +1909,7 @@
 			onConnected={(next) => {
 				desktopConnection = next;
 				pendingConnectSiteUrl = null;
+				readinessVersion += 1;
 				if (next.connected && !next.needsReconnect) {
 					setStation('inbox', { tab: 'downloads' });
 				}
@@ -1878,6 +1923,7 @@
 			onPaired={(next, siteOrigin) => {
 				desktopConnection = next;
 				pendingPairing = null;
+				readinessVersion += 1;
 				stationNotice = `Paired with ${siteOrigin}.`;
 				if (next.connected && !next.needsReconnect) {
 					setStation('inbox', { tab: 'downloads' });
@@ -1913,6 +1959,29 @@
 	}
 	.station-notice-dismiss:hover {
 		background: var(--color-surface-overlay);
+	}
+	.codrive-approval-strip {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: var(--space-3);
+		padding: var(--space-2) var(--space-5);
+		background: var(--color-accent-interactive-soft);
+		color: var(--color-text-primary);
+		border-bottom: 1px solid var(--color-accent-interactive-border);
+		font-size: var(--text-xs);
+		flex-wrap: wrap;
+	}
+	.codrive-approval-btn {
+		padding: var(--space-1) var(--space-3);
+		border-radius: var(--radius-md);
+		border: 1px solid transparent;
+		background: var(--color-accent-interactive);
+		color: var(--color-text-on-accent);
+		font: inherit;
+		font-size: var(--text-xs);
+		font-weight: var(--weight-semibold);
+		cursor: pointer;
 	}
 	.skip {
 		position: fixed;
