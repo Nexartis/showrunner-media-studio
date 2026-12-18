@@ -26,8 +26,8 @@ try {
   $Storage = Invoke-RestMethod "$Origin/api/local/storage" -TimeoutSec 20
   if (!$Storage.ok -or !$Storage.workingStorage.online) { throw 'Local storage unavailable' }
   if (!(Test-Path -LiteralPath (Join-Path $env:LOCALAPPDATA 'Showrunner Media Studio/data/control-plane.db'))) { throw 'Missing profile database' }
-  $Home = Invoke-WebRequest $Origin -TimeoutSec 30 -UseBasicParsing
-  if ($Home.Content -notmatch 'Turn submissions') { throw 'Missing production home' }
+  $StudioPage = Invoke-WebRequest $Origin -TimeoutSec 30 -UseBasicParsing
+  if ($StudioPage.Content -notmatch 'Turn submissions') { throw 'Missing production home' }
   Write-Output 'Windows ZIP ready with local storage and Production Home'
 } finally {
   if (!$App.HasExited) { & taskkill.exe /PID $App.Id /T /F | Out-Null }
