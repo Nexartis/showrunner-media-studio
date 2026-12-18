@@ -79,7 +79,7 @@ test('compact Studio keeps running order, library, display and Co-Drive controls
 	});
 
 	await page.setViewportSize({ width: 320, height: 568 });
-	await page.goto('/');
+	await page.goto('/?station=compiler');
 	await expect(page.locator('#studio-boot')).toHaveCount(0);
 	const order = page.locator('[data-oaei-target="compiler-running-order"] > li');
 	const catalog = page.locator('[data-oaei-target="compiler-catalog-rail"] .catalog-list > li');

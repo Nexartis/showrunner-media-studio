@@ -727,7 +727,7 @@ export function runDiskHygieneSweep(opts: DiskHygieneSweepOptions): DiskHygieneS
 					: 60 * 60_000;
 			const nowMs = Date.now();
 			const sortedCache = [...cacheFiles]
-				.filter((f) => nowMs - f.mtimeMs >= minAgeMs)
+				.filter((f) => nowMs - Math.floor(f.mtimeMs) >= minAgeMs)
 				.sort((a, b) => a.mtimeMs - b.mtimeMs);
 			for (const file of sortedCache) {
 				if (currentBytes <= limitBytes) break;
