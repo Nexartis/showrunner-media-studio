@@ -56,7 +56,7 @@ cd Showrunner-MediaStudio-*-linux-*
 
 ### Prerequisites
 
-- **Node.js** `>= 22.17` and **pnpm** `10+`
+- **Node.js** `>= 22.19.0` and **pnpm** `10+`
 - **FFmpeg / FFprobe** on `PATH` (with `drawtext` / `libfreetype` support; on macOS use `brew install ffmpeg-full`)
 - **Optional:** **Deno** `v2.x` (for native WebView desktop builds & `pnpm run test:desktop`)
 

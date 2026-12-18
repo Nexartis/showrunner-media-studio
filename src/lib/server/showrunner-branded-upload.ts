@@ -18,7 +18,7 @@
 
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { existsSync, openAsBlob, statSync } from 'node:fs';
+import { existsSync, statSync } from 'node:fs';
 import { basename } from 'node:path';
 import { promisify } from 'node:util';
 import {
@@ -30,6 +30,7 @@ import {
 	LEGACY_PROD_DID_DOMAIN,
 	parseOcmeWebvhDid
 } from '../did/ocme-did';
+import { ricDiskSource } from './ric-disk-source';
 import { UploadPipeline } from './ric-upload-pipeline';
 import {
 	BRANDING_CONTENT_TAG_LABELS,
@@ -1220,10 +1221,7 @@ export class ShowrunnerBrandedUploadManager {
 					}
 				} as ConstructorParameters<typeof UploadPipeline>[0]);
 
-				const blob = await openAsBlob(filePath, { type: 'video/mp4' });
-				const file = Object.assign(new File([blob], fileName, { type: 'video/mp4' }), {
-					expectedSha256: localBrandedSha256
-				});
+				const file = ricDiskSource(filePath, fileName, 'video/mp4', localBrandedSha256);
 				const handle = pipeline.start(file, {
 					title: ricTitle,
 					filename: fileName,

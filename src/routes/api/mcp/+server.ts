@@ -228,7 +228,8 @@ export const POST: RequestHandler = async (event) => {
 
 		case 'ping':
 			hub.touchAgent({ agentId, label: agentLabel, transport });
-			return rpcResult(body.id, { ok: true, at: new Date().toISOString() });
+			// Strict MCP clients validate ping as EmptyResult. Activity stays in the hub.
+			return rpcResult(body.id, {});
 
 		case 'tools/list':
 			hub.touchAgent({ agentId, label: agentLabel, transport });
