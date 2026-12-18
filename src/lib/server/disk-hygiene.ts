@@ -215,10 +215,19 @@ export function recordCloudVerifiedBranded(
 
 function canonicalPathKey(filePath: string): string {
 	const resolved = resolve(filePath);
-	try {
-		return realpathSync(resolved).normalize('NFC');
-	} catch {
-		return resolved.normalize('NFC');
+	const trailing: string[] = [];
+	let cursor = resolved;
+	for (;;) {
+		try {
+			const real = realpathSync(cursor);
+			const combined = trailing.length ? join(real, ...trailing.reverse()) : real;
+			return combined.normalize('NFC');
+		} catch {
+			const parent = dirname(cursor);
+			if (parent === cursor) return resolved.normalize('NFC');
+			trailing.push(basename(cursor));
+			cursor = parent;
+		}
 	}
 }
 
