@@ -113,33 +113,50 @@ async function verifyLocation(
 
 let checking: Promise<boolean> | undefined;
 let lastCheckTimedOut = false;
+let lastCheckErrorCode: string | null = null;
 export function isWorkingStorageCheckTimedOut(): boolean {
 	return lastCheckTimedOut;
+}
+export function getWorkingStorageLastErrorCode(): string | null {
+	return lastCheckErrorCode;
 }
 export async function workingStorageAvailable(): Promise<boolean> {
 	const active = activePlan();
 	if (!active) {
 		lastCheckTimedOut = false;
+		lastCheckErrorCode = null;
 		return true;
 	}
 	// Coalesce simultaneous startup requests. Never cache a positive check across polls.
 	// A synchronous startup scan or heavy FFmpeg SMB burst can delay metadata syscalls.
 	// Retry once on a stalled check. Every attempt must verify the share and marker.
 	const TIMEOUT = Symbol('working-storage-timeout');
-	const check = (): Promise<boolean> =>
+	type CheckOutcome = { ok: true } | { ok: false; code: string | null };
+	const check = (): Promise<CheckOutcome> =>
 		verifyLocation(active).then(
-			() => true,
-			() => false
+			() => ({ ok: true as const }),
+			(error: unknown) => ({
+				ok: false as const,
+				code: typeof (error as NodeJS.ErrnoException)?.code === 'string'
+					? (error as NodeJS.ErrnoException).code!
+					: null
+			})
 		);
 	checking ??= (async () => {
-		const first = await withTimeout<boolean | typeof TIMEOUT>(check(), 8000, TIMEOUT);
+		const first = await withTimeout<CheckOutcome | typeof TIMEOUT>(check(), 8000, TIMEOUT);
 		if (first !== TIMEOUT) {
 			lastCheckTimedOut = false;
-			return first;
+			lastCheckErrorCode = first.ok ? null : first.code;
+			return first.ok;
 		}
-		const second = await withTimeout<boolean | typeof TIMEOUT>(check(), 8000, TIMEOUT);
+		const second = await withTimeout<CheckOutcome | typeof TIMEOUT>(check(), 8000, TIMEOUT);
 		lastCheckTimedOut = second === TIMEOUT;
-		return second === true;
+		if (second === TIMEOUT) {
+			lastCheckErrorCode = 'ETIMEDOUT';
+			return false;
+		}
+		lastCheckErrorCode = second.ok ? null : second.code;
+		return second.ok;
 	})().finally(() => {
 		checking = undefined;
 	});

@@ -235,6 +235,25 @@ async function callCompilerEngine<T extends Record<string, any> = Record<string,
 	return (data ?? {}) as T;
 }
 
+async function formatCompDisplayLabel(
+	ctx: { runtimeEnv: Record<string, unknown> },
+	compId: string
+): Promise<string> {
+	try {
+		const state = await callCompilerEngine<{
+			comps?: Array<{ id?: string; title?: string; name?: string }>;
+		}>(ctx, 'state');
+		const match = (state.comps ?? []).find((c) => c?.id === compId);
+		const title =
+			(typeof match?.title === 'string' && match.title.trim()) ||
+			(typeof match?.name === 'string' && match.name.trim()) ||
+			'';
+		return title ? `"${title}" (${compId})` : compId;
+	} catch {
+		return compId;
+	}
+}
+
 function makeAction<Schema extends z.ZodType>(spec: {
 	name: string;
 	family: StudioActionDefinition['family'];
@@ -247,7 +266,10 @@ function makeAction<Schema extends z.ZodType>(spec: {
 	spotlightTarget?: (
 		args: z.output<Schema>
 	) => { target?: string; itemId?: string; caption: string } | null;
-	approvalPrompt?: (args: z.output<Schema>) => { title: string; question: string };
+	approvalPrompt?: (
+		args: z.output<Schema>,
+		ctx: { runtimeEnv: Record<string, unknown> }
+	) => { title: string; question: string } | Promise<{ title: string; question: string }>;
 	schema: Schema;
 	execute: (
 		args: z.output<Schema>,
@@ -411,7 +433,7 @@ function makeAction<Schema extends z.ZodType>(spec: {
 						};
 					}
 				} else {
-					const promptMeta = spec.approvalPrompt?.(parsed.data) ?? {
+					const promptMeta = (await spec.approvalPrompt?.(parsed.data, { runtimeEnv })) ?? {
 						title: `Approve ${spec.name}`,
 						question: `${ctx.agentLabel} wants to run ${spec.name}. Approve to proceed?`
 					};
@@ -3735,10 +3757,13 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 				itemId: args.compId,
 				caption: `Deleting ${args.compId}`
 			}),
-			approvalPrompt: (args) => ({
-				title: `Delete Compilation ${args.compId}`,
-				question: `Permanently delete compilation ${args.compId} from the Show Compiler lineup?`
-			}),
+			approvalPrompt: async (args, ctx) => {
+				const label = await formatCompDisplayLabel(ctx, args.compId);
+				return {
+					title: `Delete ${label}`,
+					question: `Permanently delete compilation ${label} from the Show Compiler lineup?`
+				};
+			},
 			schema: z
 				.object({
 					compId: z.string().regex(/^comp-\d{2}$/u)
@@ -4744,10 +4769,13 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 				itemId: args.comps[0],
 				caption: `Starting ${args.purpose} render for ${args.comps.join(', ')}`
 			}),
-			approvalPrompt: (args) => ({
-				title: `Start ${args.purpose === 'review' ? 'Review' : 'Broadcast'} Render`,
-				question: `Start FFmpeg render${args.audio ? ' + audio mastering' : ''}${args.video ? ' + video re-encode' : ''}${args.autoPublish ? ' + auto-publish' : ''} for ${args.comps.join(', ')}?`
-			}),
+			approvalPrompt: async (args, ctx) => {
+				const labels = await Promise.all(args.comps.map((id) => formatCompDisplayLabel(ctx, id)));
+				return {
+					title: `Start ${args.purpose === 'review' ? 'Review' : 'Broadcast'} Render`,
+					question: `Start FFmpeg render${args.audio ? ' + audio mastering' : ''}${args.video ? ' + video re-encode' : ''}${args.autoPublish ? ' + auto-publish' : ''} for ${labels.join(', ')}?`
+				};
+			},
 			schema: z
 				.object({
 					comps: z.array(z.string().regex(/^comp-\d{2}$/u)).min(1).max(20),
@@ -4842,10 +4870,13 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 				itemId: args.compId,
 				caption: `Preparing delivery package for ${args.compId}`
 			}),
-			approvalPrompt: (args) => ({
-				title: `Prepare Delivery Package (${args.compId})`,
-				question: `Prepare the broadcast delivery package for ${args.compId}${args.syncBrandedLibrary ? ' and sync approved branded clips to Showrunner' : ''}?`
-			}),
+			approvalPrompt: async (args, ctx) => {
+				const label = await formatCompDisplayLabel(ctx, args.compId);
+				return {
+					title: `Prepare Delivery Package — ${label}`,
+					question: `Prepare the broadcast delivery package for ${label}${args.syncBrandedLibrary ? ' and sync approved branded clips to Showrunner' : ''}?`
+				};
+			},
 			schema: z
 				.object({
 					compId: z.string().regex(/^comp-\d{2}$/u),
@@ -5033,16 +5064,19 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 						? `Attaching ${args.compId} to channel`
 						: `Publishing ${args.compId} to broadcast`
 			}),
-			approvalPrompt: (args) => ({
-				title:
-					args.action === 'attach_channel'
-						? `Attach ${args.compId} to Channel`
-						: `Publish ${args.compId} to Broadcast`,
-				question:
-					args.action === 'attach_channel'
-						? `Attach published wheel ${args.compId} to broadcaster channel ${args.channelName || args.channelId || '(unspecified)'}?`
-						: `Upload mastered wheel ${args.compId} to Showrunner, encode HLS${args.publishToBroadcaster ? `, and publish to broadcaster${args.channelName ? ` (${args.channelName})` : ''}` : ''}?`
-			}),
+			approvalPrompt: async (args, ctx) => {
+				const label = await formatCompDisplayLabel(ctx, args.compId);
+				return {
+					title:
+						args.action === 'attach_channel'
+							? `Attach ${label} to Channel`
+							: `Publish ${label} to Broadcast`,
+					question:
+						args.action === 'attach_channel'
+							? `Attach published wheel ${label} to broadcaster channel ${args.channelName || args.channelId || '(unspecified)'}?`
+							: `Upload mastered wheel ${label} to Showrunner, encode HLS${args.publishToBroadcaster ? `, and publish to broadcaster${args.channelName ? ` (${args.channelName})` : ''}` : ''}?`
+				};
+			},
 			schema: z
 				.object({
 					action: z.enum(['publish', 'attach_channel']).default('publish'),

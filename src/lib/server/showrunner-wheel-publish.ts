@@ -205,14 +205,51 @@ function stateFilePath(outDir: string): string {
 	return join(outDir, STATE_FILENAME);
 }
 
+async function readHttpErrorSnippet(response: Response): Promise<string> {
+	const raw = (await response.text().catch(() => '')).trim();
+	if (!raw) return '';
+	try {
+		const parsed = JSON.parse(raw) as { error?: unknown; message?: unknown };
+		const candidate =
+			typeof parsed?.error === 'string' && parsed.error.trim()
+				? parsed.error.trim()
+				: typeof parsed?.message === 'string' && parsed.message.trim()
+					? parsed.message.trim()
+					: '';
+		if (candidate) return candidate.slice(0, 300);
+	} catch {
+		// Not JSON — fall back to bounded plain text snippet.
+	}
+	return raw.replace(/\s+/gu, ' ').slice(0, 300);
+}
+
 export function readBroadcastStateFile(
 	outDir: string,
 	requireValid = false
 ): Record<string, CompilationBroadcastRecord> {
 	const file = stateFilePath(outDir);
-	if (!existsSync(file)) return {};
+	// Read directly so a transient EMFILE/EIO/ESTALE (where existsSync returns false)
+	// can never be misclassified as an absent file and wipe persisted receipts on write.
+	let raw: string;
 	try {
-		const parsed = JSON.parse(readFileSync(file, 'utf8')) as Partial<BroadcastStateFile>;
+		raw = readFileSync(file, 'utf8');
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return {};
+		if (requireValid) {
+			throw Object.assign(new Error('Restore the unreadable broadcast state before retrying this wheel.'), {
+				status: 409,
+				code: 'showrunner_playlist_registration_required',
+				cause: error
+			});
+		}
+		logger.warn('showrunner_broadcast_state_read_failed', {
+			file,
+			code: (error as NodeJS.ErrnoException)?.code ?? 'unknown'
+		});
+		return {};
+	}
+	try {
+		const parsed = JSON.parse(raw) as Partial<BroadcastStateFile>;
 		if (parsed?.records && typeof parsed.records === 'object' && !Array.isArray(parsed.records)) {
 			return parsed.records;
 		}
@@ -989,15 +1026,18 @@ class ShowrunnerWheelPublishManager {
 							session = absorbDesktopSetCookieRotation(response, session);
 						}
 					}
-					if (!response.ok) {
+					if (!response.ok && response.status !== 502 && response.status !== 504) {
 						const info = classifyHttpStatus(
 							response.status,
 							response.headers.get('retry-after'),
 							attachUrl
 						);
 						if (info.disposition === 'transient') {
-							await response.body?.cancel().catch(() => undefined);
-							throw new ClassifiedError(info);
+							const snippet = await readHttpErrorSnippet(response);
+							throw new ClassifiedError({
+								...info,
+								message: snippet ? `${info.message}: ${snippet}` : info.message
+							});
 						}
 					}
 					return response;
@@ -1424,6 +1464,7 @@ class ShowrunnerWheelPublishManager {
 					playlist?: { id?: string; playlistDid?: string; did?: string };
 					id?: string;
 					error?: string;
+					message?: string;
 					registrationWarning?: { reason?: string; message?: string };
 					requestId?: string;
 				} = {};
@@ -1480,8 +1521,16 @@ class ShowrunnerWheelPublishManager {
 						continue;
 					}
 					// A validation or authentication refusal can be corrected by the operator.
+					// SvelteKit error(403, ...) emits { message } without a success field.
+					const createReasonText =
+						(typeof created.error === 'string' && created.error.trim()) ||
+						(typeof created.message === 'string' && created.message.trim()) ||
+						'';
+					const deterministicJsonRefusal =
+						created.success === false ||
+						(!('success' in created) && createRes.status === 403 && createReasonText.length > 0);
 					if (preInsert || authRejected || (
-						[400, 403, 422].includes(createRes.status) && created.success === false &&
+						[400, 403, 422].includes(createRes.status) && deterministicJsonRefusal &&
 						created.error !== REGISTRY_CREATE_ERROR && !created.registrationWarning
 					)) {
 						record.playlistCreateUnconfirmed = false;
@@ -1508,7 +1557,7 @@ class ShowrunnerWheelPublishManager {
 						: '';
 					const reqDetail = created.requestId ? ` (requestId=${created.requestId})` : '';
 					throw new Error(
-						`${created.error || `Showrunner playlist registration failed (HTTP ${createRes?.status ?? 'network'}).`}${codeDetail}${reasonsDetail}${warnDetail}${reqDetail}`
+						`${created.error || created.message || `Showrunner playlist registration failed (HTTP ${createRes?.status ?? 'network'}).`}${codeDetail}${reasonsDetail}${warnDetail}${reqDetail}`
 					);
 				}
 				const pl = created.data ?? created.playlist ?? created;
@@ -1855,33 +1904,51 @@ class ShowrunnerWheelPublishManager {
 						});
 						session = absorbDesktopSetCookieRotation(response, session);
 					}
-					if (!response.ok) {
+					// Do not blindly retry /wheel/link on 502/504: Showrunner may have already
+					// saved the wheel in D1 and enqueued an HLS job before a trailing fan-out error.
+					if (!response.ok && response.status !== 502 && response.status !== 504) {
 						const info = classifyHttpStatus(
 							response.status,
 							response.headers.get('retry-after'),
 							linkUrl
 						);
 						if (info.disposition === 'transient') {
-							await response.body?.cancel().catch(() => undefined);
-							throw new ClassifiedError(info);
+							const snippet = await readHttpErrorSnippet(response);
+							throw new ClassifiedError({
+								...info,
+								message: snippet ? `${info.message}: ${snippet}` : info.message
+							});
 						}
 					}
 					return response;
 				},
 				{ maxAttempts: 3, baseDelayMs: 800, maxDelayMs: 8_000 }
 			);
-			const linked = (await linkRes.json().catch(() => ({}))) as {
+			const linkRaw = await linkRes.text().catch(() => '');
+			let linked: {
 				success?: boolean;
 				showWheelHlsStatus?: string;
 				hlsStatus?: string;
 				publicationReadiness?: { ready?: boolean } | null;
 				error?: string;
-			};
+				message?: string;
+			} = {};
+			try {
+				if (linkRaw.trim()) linked = JSON.parse(linkRaw) as typeof linked;
+			} catch {
+				// Non-JSON error body; keep linkRaw for diagnostic snippet below.
+			}
 			if (!linkRes.ok || linked.success !== true) {
 				if (linkRes.status === 401) {
 					markDesktopSessionNeedsReconnect(session.email, session.plane);
 				}
-				throw new Error(linked.error || `Wheel link failed (HTTP ${linkRes.status}).`);
+				const snippet = linkRaw.replace(/\s+/gu, ' ').trim().slice(0, 300);
+				const detail = linked.error || linked.message || snippet;
+				throw new Error(
+					detail
+						? `Wheel link failed (HTTP ${linkRes.status}): ${detail}`
+						: `Wheel link failed (HTTP ${linkRes.status}).`
+				);
 			}
 
 			const linkedHlsStatus = linked.showWheelHlsStatus ?? linked.hlsStatus ?? 'pending';
@@ -1990,7 +2057,12 @@ class ShowrunnerWheelPublishManager {
 						: preservedPhase === 'encoding_hls'
 							? `Wheel uploaded & encoding HLS, but channel attach failed: ${msg}`
 							: `Broadcast publish failed: ${msg}`
-			}).catch(() => {});
+			}).catch((persistErr) => {
+				logger.error('showrunner_wheel_publish_persist_failed', {
+					compId: params.compId,
+					error: persistErr instanceof Error ? persistErr.message : String(persistErr)
+				});
+			});
 		} finally {
 			this.activeJobs.delete(this.jobKey(params.outDir, params.compId));
 		}
