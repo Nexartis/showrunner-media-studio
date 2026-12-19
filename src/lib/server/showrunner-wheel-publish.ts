@@ -11,12 +11,14 @@
 //   6. Broadcaster channel attachment (`POST /api/showrunner/playlists/add-to-channel`)
 
 import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { promisify } from 'node:util';
 import {
 	areWebvhDidsEquivalent,
 	deriveFallbackSiteDid,
+	didEquivalenceKey,
 	didMatchesPlane,
 	isCanonicalContentDid,
 	LEGACY_PROD_DID_DOMAIN,
@@ -94,6 +96,8 @@ export interface CompilationBroadcastRecord {
 	hlsEtaLabel: string | null;
 	channelId: string | null;
 	channelName: string | null;
+	/** Pin automatic attachment to the same desktop account and site without storing an address. */
+	attachmentScope?: string;
 	channelAttachStatus: 'none' | 'deferred_pending_hls' | 'published' | 'failed';
 	broadcastDid?: string;
 	showrunnerBaseUrl: string | null;
@@ -161,6 +165,30 @@ function normalizeShowrunnerBaseUrl(url: string | null | undefined): string | nu
 		return `${parsed.protocol.toLowerCase()}//${parsed.host.toLowerCase()}${parsed.pathname.replace(/\/+$/u, '')}`;
 	} catch {
 		return trimmed.toLowerCase();
+	}
+}
+
+// Compare locally against the authorized Showrunner session. This is never a creator DID
+// or a gateway credential. The Registry resolves the creator from the authenticated request.
+function sessionScope(session: StoredDesktopShowrunnerSession): string {
+	const site = session.siteDid?.trim() || deriveFallbackSiteDid(
+		session.showrunnerDid, session.siteSlug || session.showrunnerSlug
+	);
+	return createHash('sha256').update(JSON.stringify([
+		session.plane, session.email.trim().toLowerCase(),
+		didEquivalenceKey(session.showrunnerDid), didEquivalenceKey(site)
+	])).digest('hex');
+}
+
+const ACCOUNT_MISMATCH = SHOWRUNNER_SESSION_MISMATCH_CODE +
+	': Switch back to the account and site used to publish this wheel.';
+
+function assertAttachmentScope(
+	record: CompilationBroadcastRecord,
+	session: StoredDesktopShowrunnerSession
+) {
+	if (record.attachmentScope !== undefined && record.attachmentScope !== sessionScope(session)) {
+		throw new Error(ACCOUNT_MISMATCH);
 	}
 }
 
@@ -697,6 +725,11 @@ class ShowrunnerWheelPublishManager {
 					const rec = stored[id];
 					if (!rec?.playlistId) continue;
 					const normalizedRecBaseUrl = normalizeShowrunnerBaseUrl(rec.showrunnerBaseUrl);
+					if (rec.attachmentScope !== undefined && rec.attachmentScope !== sessionScope(currentSession)) {
+						rec.error = ACCOUNT_MISMATCH;
+						rec.message = rec.error;
+						continue;
+					}
 					if (!normalizedRecBaseUrl || normalizedRecBaseUrl !== normalizedActiveBaseUrl) {
 						const diagnostic = buildSessionMismatchMessage(
 							normalizedRecBaseUrl,
@@ -756,7 +789,16 @@ class ShowrunnerWheelPublishManager {
 								errorMessage?: string | null;
 							} | null;
 						};
-						if (!data.success) continue;
+						if (data.success !== true) continue;
+						// A replacement may have taken this slot while the HLS read was in flight.
+						// Never persist an old selection over the new receipt or attach it.
+						const latest = this.activeJobs.get(this.jobKey(outDir, id)) ?? readBroadcastStateFile(outDir)[id];
+						if (JSON.stringify(latest) !== JSON.stringify(rec)) {
+							if (latest) stored[id] = structuredClone(latest);
+							else delete stored[id];
+							continue;
+						}
+						assertAttachmentScope(rec, currentSession);
 						if (rec.error?.startsWith(SHOWRUNNER_SESSION_MISMATCH_CODE)) {
 							rec.error = null;
 						}
@@ -771,7 +813,7 @@ class ShowrunnerWheelPublishManager {
 						const hlsTerminallyFailed =
 							rec.hlsStatus === 'failed' ||
 							rec.hlsStatus === 'needs_reupload' ||
-							(data.job?.status === 'failed' && rec.hlsStatus !== 'ready');
+							(data.job?.status === 'failed' && data.hlsStatus !== 'ready');
 						const readinessBlocked =
 							rec.hlsStatus === 'ready' && data.publicationReadiness?.ready === false;
 						if (hlsTerminallyFailed) {
@@ -793,7 +835,8 @@ class ShowrunnerWheelPublishManager {
 								? ` (${data.publicationReadiness.reasons.join(', ')})`
 								: '';
 							rec.message = `${data.publicationReadiness?.message || 'Finalizing HLS stream package…'}${reasons}`;
-						} else if (rec.hlsStatus === 'ready') {
+						} else if (data.hlsStatus === 'ready') {
+							// Do not reuse an earlier, blocked ready status when this response omits it.
 							rec.hlsPercent = 100;
 							if (rec.channelAttachStatus === 'deferred_pending_hls' && rec.channelId) {
 								rec.updatedAt = new Date().toISOString();
@@ -902,6 +945,7 @@ class ShowrunnerWheelPublishManager {
 			});
 			throw new Error(diagnostic);
 		}
+		assertAttachmentScope(rec, initialSession);
 		let session = initialSession;
 		const callAddToChannel = async () => {
 			let refreshedOn401 = false;
@@ -927,6 +971,7 @@ class ShowrunnerWheelPublishManager {
 						await response.body?.cancel().catch(() => undefined);
 						const refreshed = await refreshDesktopShowrunnerTokens({ session, fetchFn });
 						if (refreshed.ok) {
+							assertAttachmentScope(rec, refreshed.session);
 							session = refreshed.session;
 							response = await fetchFn(attachUrl, {
 								method: 'POST',
@@ -1007,7 +1052,8 @@ class ShowrunnerWheelPublishManager {
 					samePlaylistRef(airBody.data?.playlistDid, playlistDid);
 				const reportedState = airBody.data?.summary?.publicationState;
 				const pubState = exactPlaylist && typeof reportedState === 'string' ? reportedState : undefined;
-				if (pubState === 'not-channel-published') {
+				// A local deferred selection never proves ownership of an older remote intent.
+				if (pubState === 'not-channel-published' && rec.attachmentScope === undefined) {
 					const rmRes = await fetchFn(`${baseUrl}/api/showrunner/playlists/remove-from-channel`, {
 						method: 'POST',
 						headers: {
@@ -1032,7 +1078,8 @@ class ShowrunnerWheelPublishManager {
 							samePlaylistRef(row?.playlistDid, playlistDid) &&
 							row.channelId === params.channelId &&
 							typeof row.broadcastDid === 'string' &&
-							parseOcmeWebvhDid(row.broadcastDid)?.entityType === 'broadcast'
+							parseOcmeWebvhDid(row.broadcastDid)?.entityType === 'broadcast' &&
+							didMatchesPlane(row.broadcastDid, session.plane)
 					)?.broadcastDid;
 				}
 			} catch {
@@ -1077,7 +1124,8 @@ class ShowrunnerWheelPublishManager {
 			typeof returnedBroadcastDid === 'string' &&
 			broadcast?.id === returnedBroadcastDid &&
 			(broadcast.channelId == null || broadcast.channelId === params.channelId) &&
-			parseOcmeWebvhDid(returnedBroadcastDid)?.entityType === 'broadcast'
+			parseOcmeWebvhDid(returnedBroadcastDid)?.entityType === 'broadcast' &&
+			didMatchesPlane(returnedBroadcastDid, session.plane)
 		) {
 			confirmedBroadcastDid = returnedBroadcastDid;
 		}
@@ -1108,6 +1156,7 @@ class ShowrunnerWheelPublishManager {
 		rec.channelId = params.channelId;
 		rec.channelName = params.channelName ?? rec.channelName ?? params.channelId;
 		rec.error = null;
+		delete rec.attachmentScope;
 		rec.broadcastDid = confirmedBroadcastDid;
 		rec.channelAttachStatus = 'published';
 		rec.phase = 'published_to_broadcaster';
@@ -1278,12 +1327,16 @@ class ShowrunnerWheelPublishManager {
 			await this.persistRecord(params.outDir, record);
 		};
 
+		const pinnedScope = sessionScope(resolved.session);
 		const pinnedBaseUrl = normalizeShowrunnerBaseUrl(record.showrunnerBaseUrl ?? baseUrl);
 		const assertPinnedTenant = (
 			candidate: StoredDesktopShowrunnerSession | null | undefined,
 			action: string
 		) => {
-			const candidateBaseUrl = normalizeShowrunnerBaseUrl(candidate?.showrunnerBaseUrl);
+			if (!candidate || sessionScope(candidate) !== pinnedScope) {
+				throw new Error(ACCOUNT_MISMATCH);
+			}
+			const candidateBaseUrl = normalizeShowrunnerBaseUrl(candidate.showrunnerBaseUrl);
 			if (!pinnedBaseUrl || !candidateBaseUrl || candidateBaseUrl !== pinnedBaseUrl) {
 				const diagnostic = buildSessionMismatchMessage(
 					pinnedBaseUrl,
@@ -1304,9 +1357,7 @@ class ShowrunnerWheelPublishManager {
 		let lastRefreshAt = Date.now();
 		const refreshSession = async (force = false) => {
 			const storedSession = readStoredDesktopSession();
-			if (storedSession) {
-				assertPinnedTenant(storedSession, 'refresh_session_stored');
-			}
+			assertPinnedTenant(storedSession, 'refresh_session_stored');
 			if (!force && Date.now() - lastRefreshAt < 60_000) return { ok: true as const, session };
 			const baseSession = storedSession ?? session;
 			assertPinnedTenant(baseSession, 'refresh_session_pre');
@@ -1527,6 +1578,13 @@ class ShowrunnerWheelPublishManager {
 					`Showrunner playlist (${record.playlistId ?? 'unknown'}) has no Registry playlistDid. Sync or repair the playlist on Showrunner before uploading the wheel (required for X-Upload-Derived-From).`
 				);
 			}
+			if (
+				parseOcmeWebvhDid(record.playlistDid)?.entityType !== 'playlist' ||
+				!didMatchesPlane(record.playlistDid, session.plane) ||
+				(record.playlistId?.startsWith('did:') && !areWebvhDidsEquivalent(record.playlistId, record.playlistDid))
+			) {
+				throw new Error('The registered playlist does not match this upload. Check the Showrunner account and playlist.');
+			}
 			if (needsSessionDidHydration(session)) {
 				const hydrated = await hydrateLegacyDesktopSessionDid({ session, fetchFn });
 				if (hydrated) {
@@ -1549,12 +1607,11 @@ class ShowrunnerWheelPublishManager {
 						: resource instanceof URL
 							? resource.href
 							: resource.url;
-				let urlPath = urlStr;
-				try {
-					urlPath = new URL(urlStr).pathname;
-				} catch {
-					// keep raw string
+				const target = new URL(urlStr);
+				if (target.origin !== new URL(gatewayUrl).origin || target.username || target.password) {
+					throw new Error('Refusing to send Showrunner authorization outside the configured RIC Gateway.');
 				}
+				const urlPath = target.pathname;
 				const pipelineHandlesRetries =
 					urlPath === '/api/upload/chunk' ||
 					urlPath === '/api/upload/init' ||
@@ -1817,9 +1874,10 @@ class ShowrunnerWheelPublishManager {
 				success?: boolean;
 				showWheelHlsStatus?: string;
 				hlsStatus?: string;
+				publicationReadiness?: { ready?: boolean } | null;
 				error?: string;
 			};
-			if (!linkRes.ok || linked.success === false) {
+			if (!linkRes.ok || linked.success !== true) {
 				if (linkRes.status === 401) {
 					markDesktopSessionNeedsReconnect(session.email, session.plane);
 				}
@@ -1827,8 +1885,11 @@ class ShowrunnerWheelPublishManager {
 			}
 
 			const linkedHlsStatus = linked.showWheelHlsStatus ?? linked.hlsStatus ?? 'pending';
-			const linkReadyWithoutAttach =
-				linkedHlsStatus === 'ready' && params.publishToBroadcaster === false;
+			if (linkedHlsStatus === 'failed' || linkedHlsStatus === 'needs_reupload') {
+				throw new Error('Showrunner could not encode this wheel. Check the HLS source before attaching a channel.');
+			}
+			const linkReady = linkedHlsStatus === 'ready' && linked.publicationReadiness?.ready !== false;
+			const linkReadyWithoutAttach = linkReady && params.publishToBroadcaster === false;
 			await touch({
 				phase: linkReadyWithoutAttach ? 'ready_for_broadcast' : 'encoding_hls',
 				percent: linkReadyWithoutAttach ? 100 : 92,
@@ -1840,7 +1901,7 @@ class ShowrunnerWheelPublishManager {
 					: 'Wheel uploaded & linked. HLS broadcast encoding started…',
 				...(linkReadyWithoutAttach ? { completedAt: record.completedAt ?? new Date().toISOString() } : {})
 			});
-			if (linkedHlsStatus !== 'ready') {
+			if (!linkReady) {
 				this.ensureHlsWatcher(params.outDir, fetchFn);
 			}
 
@@ -1865,8 +1926,19 @@ class ShowrunnerWheelPublishManager {
 					targetChannelName =
 						ch.channels.find((c) => c.id === targetChannelId)?.name ?? targetChannelName;
 				}
-				if (targetChannelId) {
+				if (targetChannelId && !linkReady) {
+					// Save the selected channel locally. The watcher makes the first attachment
+					// only after a fresh, unblocked ready response for this playlist.
 					await touch({
+						channelId: targetChannelId,
+						channelName: targetChannelName,
+						attachmentScope: pinnedScope,
+						channelAttachStatus: 'deferred_pending_hls',
+						message: 'Waiting for the HLS package before adding the show to the selected channel.'
+					});
+				} else if (targetChannelId) {
+					await touch({
+						attachmentScope: pinnedScope,
 						phase: 'attaching_channel',
 						percent: 96,
 						channelId: targetChannelId,
@@ -1880,7 +1952,7 @@ class ShowrunnerWheelPublishManager {
 						channelName: targetChannelName,
 						fetchFn
 					});
-				} else if (linkedHlsStatus === 'ready') {
+				} else if (linkReady) {
 					await touch({
 						phase: 'ready_for_broadcast',
 						percent: 100,
