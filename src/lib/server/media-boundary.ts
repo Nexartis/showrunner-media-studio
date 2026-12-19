@@ -19,7 +19,7 @@
  */
 
 import { existsSync, realpathSync } from 'node:fs';
-import { isAbsolute, relative, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 
 import { parseSourceRoots } from './local-sqlite/source-roots.ts';
@@ -174,6 +174,20 @@ function canonicalize(target: string): string {
 	}
 }
 
+/** macOS SMB can expose decomposed filenames once the last write handle closes.
+ * Match the final component only. Callers still check the canonical path. */
+export function existingMediaFilename(path: string): string {
+	if (!process.env.MEDIA_STUDIO_WORKING_STORAGE || existsSync(path)) return path;
+	const name = basename(path);
+	for (const form of ['NFD', 'NFC'] as const) {
+		const normalized = name.normalize(form);
+		if (name === normalized) continue;
+		const sibling = join(dirname(path), normalized);
+		if (existsSync(sibling)) return sibling;
+	}
+	return path;
+}
+
 /**
  * Decide whether a request may touch `candidatePath`.
  *
@@ -182,7 +196,7 @@ function canonicalize(target: string): string {
  * and a root reached through a symlinked parent still matches.
  */
 export function checkContainment(candidatePath: string, roots: string[]): ContainmentVerdict {
-	const absolute = resolve(candidatePath);
+	const absolute = existingMediaFilename(resolve(candidatePath));
 	if (!existsSync(absolute)) return { allowed: false, reason: 'file_not_found' };
 
 	const canonical = canonicalize(absolute);

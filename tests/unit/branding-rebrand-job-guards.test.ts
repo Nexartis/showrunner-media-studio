@@ -418,3 +418,26 @@ describe('branding disk hygiene and pre-flight free-space guard', () => {
 		copies.assertUnchanged();
 	});
 });
+
+it('rejects an empty selection even if approvals exist', () => {
+	approve({ sourcePath });
+	expect(() => startRebrandJob(runtime(), [])).toThrow(/Select one or more/u);
+	expect(spawnState.spawn).not.toHaveBeenCalled();
+});
+
+it('prevents an old saved approval from rendering a protected duplicate on a linked Mac', () => {
+	approve({ sourcePath });
+	vi.stubEnv('MEDIA_STUDIO_DB_PATH', join(root, 'control-plane.db'));
+	vi.stubEnv('MEDIA_STUDIO_DESKTOP_RUNTIME', '1');
+	try {
+		writeFileSync(
+			join(root, 'director-intake.json'),
+			JSON.stringify({ enabled: true, brandAimv: true })
+		);
+		writeFileSync(join(root, 'director-preview-only.json'), JSON.stringify([sourceSha256]));
+		expect(() => startRebrandJob(runtime(), [sourceSha256])).toThrow(/preview only/u);
+		expect(spawnState.spawn).not.toHaveBeenCalled();
+	} finally {
+		vi.unstubAllEnvs();
+	}
+});

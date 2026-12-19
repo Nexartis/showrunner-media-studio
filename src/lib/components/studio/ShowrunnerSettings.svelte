@@ -1,5 +1,6 @@
 <!-- SPDX-License-Identifier: MIT -->
 <script lang="ts">
+	import DirectorAutomation from './DirectorAutomation.svelte';
 	import { onDestroy, onMount } from 'svelte';
 	import { page } from '$app/state';
 	import { WorkspaceHeader } from '$lib/components/shared';
@@ -14,7 +15,7 @@
 	import { clearOperatorContext, publishOperatorContext } from '$lib/agent/telemetry';
 	import type { AgentUiCommand } from '$lib/server/agent-os/types';
 
-	type SettingsTab = 'general' | 'storage' | 'providers' | 'agent' | 'runtime';
+	type SettingsTab = 'general' | 'automation' | 'storage' | 'providers' | 'agent' | 'runtime';
 
 	interface Props {
 		initialTab?: SettingsTab;
@@ -267,7 +268,10 @@
 				}
 			}
 			if (backendRes.ok) {
-				const bBody = (await backendRes.json()) as { ok?: boolean; backend?: AgentBackendPublicView };
+				const bBody = (await backendRes.json()) as {
+					ok?: boolean;
+					backend?: AgentBackendPublicView;
+				};
 				if (bBody.ok && bBody.backend) {
 					agentBackend = bBody.backend;
 					backendProviderDraft = bBody.backend.provider;
@@ -416,7 +420,8 @@
 		}
 		const studioPrefs = uiPrefs[PREFERENCES_KEY] as Record<string, unknown> | undefined;
 		if (studioPrefs && typeof studioPrefs === 'object') {
-			if (typeof studioPrefs.registryDomain === 'string') registryDomain = studioPrefs.registryDomain;
+			if (typeof studioPrefs.registryDomain === 'string')
+				registryDomain = studioPrefs.registryDomain;
 			if (studioPrefs.splitMode === 'pro-rata' || studioPrefs.splitMode === 'equal') {
 				splitMode = studioPrefs.splitMode;
 			}
@@ -506,10 +511,12 @@
 					bundle: parsed
 				})
 			});
-			const body = (await res.json().catch(() => null)) as (ProfileBundlePreview & {
-				ok?: boolean;
-				message?: string;
-			}) | null;
+			const body = (await res.json().catch(() => null)) as
+				| (ProfileBundlePreview & {
+						ok?: boolean;
+						message?: string;
+				  })
+				| null;
 			if (!res.ok || !body?.ok) {
 				throw new Error(body?.message || 'Invalid Studio profile bundle.');
 			}
@@ -519,7 +526,8 @@
 			profileNotice = `Verified "${file.name}" checksum — review contents below and click Apply & Restore.`;
 		} catch (cause) {
 			profileNoticeTone = 'error';
-			profileNotice = cause instanceof Error ? cause.message : 'Could not read Studio profile bundle.';
+			profileNotice =
+				cause instanceof Error ? cause.message : 'Could not read Studio profile bundle.';
 		} finally {
 			profileBusy = false;
 			if (input) input.value = '';
@@ -611,10 +619,10 @@
 	$effect(() => {
 		const backendDirty = Boolean(
 			agentBackend &&
-				(backendProviderDraft !== agentBackend.provider ||
-					backendGeminiModelDraft !== agentBackend.geminiModel ||
-					backendOpenrouterModelDraft !== agentBackend.openrouterModel ||
-					backendApiKeyDraft.trim().length > 0)
+			(backendProviderDraft !== agentBackend.provider ||
+				backendGeminiModelDraft !== agentBackend.geminiModel ||
+				backendOpenrouterModelDraft !== agentBackend.openrouterModel ||
+				backendApiKeyDraft.trim().length > 0)
 		);
 		publishOperatorContext({
 			station: 'settings',
@@ -675,6 +683,7 @@
 		label="Settings sections"
 		tabs={[
 			{ id: 'general', label: 'General & Account' },
+			{ id: 'automation', label: 'Automation' },
 			{ id: 'storage', label: 'Storage & NAS' },
 			{ id: 'providers', label: 'API Keychain' },
 			{
@@ -703,7 +712,7 @@
 				<section class="settings-card" data-oaei-target="settings-showrunner-connection">
 					<div class="card-header">
 						<div>
-							<h2 class="card-title">Showrunner Channel Connection</h2>
+							<h2 class="card-title">Showrunner connection</h2>
 							<p class="card-desc">
 								Manage the connected Showrunner workspace used for Inbox downloads, branded library
 								sync, and broadcast publishing.
@@ -758,7 +767,7 @@
 				<section class="settings-card" data-oaei-target="settings-ocme-splits">
 					<div class="card-header">
 						<div>
-							<h2 class="card-title">OCME Registry &amp; Royalty Split Engine</h2>
+							<h2 class="card-title">OCME registry and creator splits</h2>
 							<p class="card-desc">
 								OCME-bound did:webvh attribution and default split calculation parameters (autosaved
 								locally).
@@ -768,83 +777,83 @@
 							<span class="autosave-pill">
 								{saveStatus === 'saving' ? 'Saving…' : 'Autosaved'}
 							</span>
-							<button type="button" class="btn-chip" onclick={resetDefaults}>
-								Reset Splits
-							</button>
+							<button type="button" class="btn-chip" onclick={resetDefaults}> Reset Splits </button>
 						</div>
 					</div>
 
-			<div class="options-list">
-				<div class="field-row">
-					<label class="field-label" for="registry-domain">OCME Registry Domain</label>
-					<input
-						id="registry-domain"
-						type="text"
-						class="settings-input mono"
-						bind:value={registryDomain}
-						readonly
-					/>
-				</div>
+					<div class="options-list">
+						<div class="field-row">
+							<label class="field-label" for="registry-domain">OCME Registry Domain</label>
+							<input
+								id="registry-domain"
+								type="text"
+								class="settings-input mono"
+								bind:value={registryDomain}
+								readonly
+							/>
+						</div>
 
-				<div class="field-row">
-					<label class="field-label" for="showrunner-curator-did">Showrunner Curator DID</label>
-					<input
-						id="showrunner-curator-did"
-						type="text"
-						class="settings-input mono"
-						value={showrunnerIdentity?.status === 'resolved'
-							? showrunnerIdentity.identity.did
-							: 'Not resolved'}
-						title={showrunnerIdentity?.status === 'resolved'
-							? showrunnerIdentity.identity.did
-							: (showrunnerIdentity?.code ?? 'showrunner_identity_required')}
-						readonly
-					/>
-				</div>
+						<div class="field-row">
+							<label class="field-label" for="showrunner-curator-did">Showrunner Curator DID</label>
+							<input
+								id="showrunner-curator-did"
+								type="text"
+								class="settings-input mono"
+								value={showrunnerIdentity?.status === 'resolved'
+									? showrunnerIdentity.identity.did
+									: 'Not resolved'}
+								title={showrunnerIdentity?.status === 'resolved'
+									? showrunnerIdentity.identity.did
+									: (showrunnerIdentity?.code ?? 'showrunner_identity_required')}
+								readonly
+							/>
+						</div>
 
-				<div class="field-row">
-					<label class="field-label" for="ocme-verified-operator">OCME-Verified Operator</label>
-					<input
-						id="ocme-verified-operator"
-						type="text"
-						class="settings-input mono"
-						value={showrunnerIdentity?.status === 'resolved'
-							? showrunnerIdentity.identity.email
-							: 'Identity unavailable'}
-						readonly
-					/>
-				</div>
+						<div class="field-row">
+							<label class="field-label" for="ocme-verified-operator">OCME-Verified Operator</label>
+							<input
+								id="ocme-verified-operator"
+								type="text"
+								class="settings-input mono"
+								value={showrunnerIdentity?.status === 'resolved'
+									? showrunnerIdentity.identity.email
+									: 'Identity unavailable'}
+								readonly
+							/>
+						</div>
 
-				<div class="field-row">
-					<label class="field-label" for="creator-allocation-mode">Creator Allocation Mode</label>
-					<select
-						id="creator-allocation-mode"
-						class="settings-input"
-						bind:value={splitMode}
-						onchange={() => saveSettings(true)}
-					>
-						<option value="pro-rata">Pro-rata by airtime</option>
-						<option value="equal">Equal shares</option>
-					</select>
-				</div>
+						<div class="field-row">
+							<label class="field-label" for="creator-allocation-mode"
+								>Creator Allocation Mode</label
+							>
+							<select
+								id="creator-allocation-mode"
+								class="settings-input"
+								bind:value={splitMode}
+								onchange={() => saveSettings(true)}
+							>
+								<option value="pro-rata">Pro-rata by airtime</option>
+								<option value="equal">Equal shares</option>
+							</select>
+						</div>
 
-				<div class="field-row">
-					<label class="field-label" for="showrunner-reserve-share">
-						Showrunner Reserve Share (%)
-					</label>
-					<div class="range-row">
-						<input
-							id="showrunner-reserve-share"
-							type="range"
-							min="0"
-							max="30"
-							step="1"
-							bind:value={curatorReservePercent}
-							onchange={() => saveSettings(true)}
-						/>
-						<span class="range-val mono">{curatorReservePercent}%</span>
-					</div>
-				</div>
+						<div class="field-row">
+							<label class="field-label" for="showrunner-reserve-share">
+								Showrunner Reserve Share (%)
+							</label>
+							<div class="range-row">
+								<input
+									id="showrunner-reserve-share"
+									type="range"
+									min="0"
+									max="30"
+									step="1"
+									bind:value={curatorReservePercent}
+									onchange={() => saveSettings(true)}
+								/>
+								<span class="range-val mono">{curatorReservePercent}%</span>
+							</div>
+						</div>
 					</div>
 				</section>
 
@@ -856,7 +865,7 @@
 				>
 					<div class="card-header">
 						<div>
-							<h2 class="card-title">Backup &amp; Move to Another Machine</h2>
+							<h2 class="card-title">Back up or move Studio</h2>
 							<p class="card-desc">
 								Export your presets, Autopilot settings, storage topology, Show Compiler lineups
 								&amp; transitions, creator attributions, SIGNAL research, and Catalog Intelligence
@@ -875,7 +884,9 @@
 								disabled={profileBusy}
 							>
 								<option value="merge">Merge with existing workstation data (recommended)</option>
-								<option value="replace">Replace workstation data (automatic pre-import backup)</option>
+								<option value="replace"
+									>Replace workstation data (automatic pre-import backup)</option
+								>
 							</select>
 						</div>
 
@@ -983,6 +994,7 @@
 					</div>
 				</section>
 			</div>
+		{:else if activeTab === 'automation'}<DirectorAutomation />
 		{:else if activeTab === 'storage'}
 			<div data-oaei-target="settings-storage">
 				<StorageLocationsPanel />
@@ -995,13 +1007,16 @@
 			<div class="settings-content-single">
 				<!-- Agent OS & Live Streamable HTTP MCP Control Plane -->
 				{#if agentOsInfo}
-					<section class="settings-card" data-testid="agent-os-settings-card" data-oaei-target="settings-agent-os">
+					<section
+						class="settings-card"
+						data-testid="agent-os-settings-card"
+						data-oaei-target="settings-agent-os"
+					>
 						<div class="card-header">
 							<div>
-								<h2 class="card-title">Agent OS &amp; Live MCP Control Plane</h2>
+								<h2 class="card-title">Agent connections</h2>
 								<p class="card-desc">
-									Uniform Streamable HTTP MCP + OAEI co-driving plane shared by external agents
-									(Antigravity, Claude, Cursor, Kilo) and internal Studio Directors.
+									Connect a Co-Drive agent, manage its access and check which tools it can use.
 								</p>
 							</div>
 							<button type="button" class="btn-chip" onclick={() => selectTab('providers')}>
@@ -1009,337 +1024,335 @@
 							</button>
 						</div>
 
-				<dl class="runtime-facts">
-					<div class="fact-row">
-						<dt>Live MCP Endpoint</dt>
-						<dd class="mono">{agentOsInfo.mcpUrl}</dd>
-					</div>
-					<div class="fact-row">
-						<dt>Unified Studio Tools</dt>
-						<dd class="mono">{agentOsInfo.toolCount} registered (OAEI L1/L2/L3)</dd>
-					</div>
-					<div class="fact-row">
-						<dt>Co-Drive Mode</dt>
-						<dd class="mono">
-							{agentOsInfo.drivingState.drivingMode}
-							{agentOsInfo.drivingState.wheelHeldByOperator ? ' · wheel held' : ''}
-							{agentOsInfo.drivingState.signalsEnabled ? ' · signals live' : ' · signals off'}
-						</dd>
-					</div>
-					<div class="fact-row">
-						<dt>Loopback Bearer Token</dt>
-						<dd class="mono">{agentOsInfo.tokenPreview}</dd>
-					</div>
-					<div class="fact-row">
-						<dt>Active Agents</dt>
-						<dd class="mono">
-							{#if agentOsInfo.agents.length > 0}
-								{agentOsInfo.agents.map((a) => `${a.label} (${a.status})`).join(', ')}
-							{:else}
-								Internal Director ready · awaiting external MCP client
-							{/if}
-						</dd>
-					</div>
-				</dl>
-
-				<div class="card-actions-bar">
-					{#if onOpenConnectAgent}
-						<button
-							type="button"
-							class="btn-chip"
-							data-testid="settings-connect-agent-btn"
-							onclick={() => onOpenConnectAgent('agents')}
-						>
-							1-Click Connect Agent (OAuth 2.1)
-						</button>
-						<button
-							type="button"
-							class="btn-chip"
-							onclick={() => onOpenConnectAgent('brain')}
-						>
-							Choose AI provider or test Nexartis AI Gateway
-						</button>
-					{/if}
-					<button
-						type="button"
-						class="btn-chip"
-						data-testid="copy-mcp-config-btn"
-						data-oaei-target="settings-mcp-config-btn"
-						onclick={copyMcpClientConfig}
-					>
-						Copy MCP Client Config JSON
-					</button>
-					<button type="button" class="btn-chip" onclick={copyMcpUrl}>
-						Copy Endpoint URL
-					</button>
-					<button type="button" class="btn-chip" onclick={() => void probeAgentOs()}>
-						Refresh Status
-					</button>
-				</div>
-
-				{#if agentBackend}
-					<div
-						class="options-list"
-						data-testid="settings-agent-backend"
-						data-oaei-target="settings-agent-backend"
-					>
-						<div class="field-row">
-							<label class="field-label" for="settings-agent-provider">
-								In-App Co-Drive LLM Backend
-							</label>
-							<select
-								id="settings-agent-provider"
-								class="settings-input"
-								data-testid="settings-agent-provider"
-								bind:value={backendProviderDraft}
-								onchange={() => {
-									backendApiKeyDraft = '';
-									backendStatusText = '';
-								}}
-							>
-								<option value="nexartis">Nexartis AI Gateway (Default)</option>
-								<option value="gemini">Google Gemini (Direct REST + Tool Calling)</option>
-								<option value="openrouter">OpenRouter (Multi-Model Tool Calling)</option>
-								<option value="local">Local Director (Instant Rule Commands)</option>
-								<option value="external">External MCP Only (/api/mcp)</option>
-							</select>
-						</div>
-
-						{#if backendProviderDraft === 'gemini'}
-							<div class="field-row">
-								<label class="field-label" for="settings-gemini-model">Google Gemini Model</label>
-								<select
-									id="settings-gemini-model"
-									class="settings-input mono"
-									bind:value={backendGeminiModelDraft}
-								>
-									{#each agentBackend.geminiModels as m (m.id)}
-										<option value={m.id}>{m.label} — {m.note}</option>
-									{/each}
-								</select>
+						<dl class="runtime-facts">
+							<div class="fact-row">
+								<dt>Live MCP Endpoint</dt>
+								<dd class="mono">{agentOsInfo.mcpUrl}</dd>
 							</div>
-							<div class="field-row">
-								<label class="field-label" for="settings-gemini-key">
-									Gemini API Key ({agentBackend.hasGeminiKey
-										? `${agentBackend.geminiKeySource}: ${agentBackend.geminiKeyPreview}`
-										: 'not configured'})
-								</label>
-								<input
-									id="settings-gemini-key"
-									type="password"
-									class="settings-input mono"
-									placeholder={agentBackend.hasGeminiKey
-										? 'Paste a new key to replace stored key…'
-										: 'AIza…'}
-									bind:value={backendApiKeyDraft}
-									autocomplete="off"
-								/>
+							<div class="fact-row">
+								<dt>Unified Studio Tools</dt>
+								<dd class="mono">{agentOsInfo.toolCount} registered (OAEI L1/L2/L3)</dd>
 							</div>
-						{:else if backendProviderDraft === 'openrouter'}
-							<div class="field-row">
-								<label class="field-label" for="settings-openrouter-model">
-									OpenRouter Model ID
-								</label>
-								<input
-									id="settings-openrouter-model"
-									type="text"
-									list="settings-openrouter-models"
-									class="settings-input mono"
-									bind:value={backendOpenrouterModelDraft}
-									placeholder="google/gemini-2.5-flash"
-								/>
-								<datalist id="settings-openrouter-models">
-									{#each agentBackend.openrouterModels as m (m.id)}
-										<option value={m.id}>{m.label}</option>
-									{/each}
-								</datalist>
+							<div class="fact-row">
+								<dt>Co-Drive Mode</dt>
+								<dd class="mono">
+									{agentOsInfo.drivingState.drivingMode}
+									{agentOsInfo.drivingState.wheelHeldByOperator ? ' · wheel held' : ''}
+									{agentOsInfo.drivingState.signalsEnabled ? ' · signals live' : ' · signals off'}
+								</dd>
 							</div>
-							<div class="field-row">
-								<label class="field-label" for="settings-openrouter-key">
-									OpenRouter API Key ({agentBackend.hasOpenrouterKey
-										? `${agentBackend.openrouterKeySource}: ${agentBackend.openrouterKeyPreview}`
-										: 'not configured'})
-								</label>
-								<input
-									id="settings-openrouter-key"
-									type="password"
-									class="settings-input mono"
-									placeholder={agentBackend.hasOpenrouterKey
-										? 'Paste a new key to replace stored key…'
-										: 'sk-or-v1-…'}
-									bind:value={backendApiKeyDraft}
-									autocomplete="off"
-								/>
+							<div class="fact-row">
+								<dt>Loopback Bearer Token</dt>
+								<dd class="mono">{agentOsInfo.tokenPreview}</dd>
 							</div>
-						{/if}
+							<div class="fact-row">
+								<dt>Active Agents</dt>
+								<dd class="mono">
+									{#if agentOsInfo.agents.length > 0}
+										{agentOsInfo.agents.map((a) => `${a.label} (${a.status})`).join(', ')}
+									{:else}
+										Internal Director ready · awaiting external MCP client
+									{/if}
+								</dd>
+							</div>
+						</dl>
 
 						<div class="card-actions-bar">
+							{#if onOpenConnectAgent}
+								<button
+									type="button"
+									class="btn-chip"
+									data-testid="settings-connect-agent-btn"
+									onclick={() => onOpenConnectAgent('agents')}
+								>
+									1-Click Connect Agent (OAuth 2.1)
+								</button>
+								<button type="button" class="btn-chip" onclick={() => onOpenConnectAgent('brain')}>
+									Choose AI provider or test Nexartis AI Gateway
+								</button>
+							{/if}
 							<button
 								type="button"
-								class="btn-primary"
-								disabled={backendBusy}
-								onclick={() => void saveAgentBackendSettings(false)}
+								class="btn-chip"
+								data-testid="copy-mcp-config-btn"
+								data-oaei-target="settings-mcp-config-btn"
+								onclick={copyMcpClientConfig}
 							>
-								{backendBusy ? 'Working…' : 'Save Agent Backend'}
+								Copy MCP Client Config JSON
 							</button>
-							<button
-								type="button"
-								class="btn-secondary"
-								disabled={backendBusy || backendProviderDraft !== agentBackend.provider}
-								onclick={() => void testAgentBackendSettings()}
+							<button type="button" class="btn-chip" onclick={copyMcpUrl}>
+								Copy Endpoint URL
+							</button>
+							<button type="button" class="btn-chip" onclick={() => void probeAgentOs()}>
+								Refresh Status
+							</button>
+						</div>
+
+						{#if agentBackend}
+							<div
+								class="options-list"
+								data-testid="settings-agent-backend"
+								data-oaei-target="settings-agent-backend"
 							>
-								Test Connection
-							</button>
-							{#if (backendProviderDraft === 'gemini' && agentBackend.geminiKeySource === 'stored') || (backendProviderDraft === 'openrouter' && agentBackend.openrouterKeySource === 'stored')}
-								{#if confirmClearBackendKey}
+								<div class="field-row">
+									<label class="field-label" for="settings-agent-provider">
+										In-App Co-Drive LLM Backend
+									</label>
+									<select
+										id="settings-agent-provider"
+										class="settings-input"
+										data-testid="settings-agent-provider"
+										bind:value={backendProviderDraft}
+										onchange={() => {
+											backendApiKeyDraft = '';
+											backendStatusText = '';
+										}}
+									>
+										<option value="nexartis">Nexartis AI Gateway (Default)</option>
+										<option value="gemini">Google Gemini (Direct REST + Tool Calling)</option>
+										<option value="openrouter">OpenRouter (Multi-Model Tool Calling)</option>
+										<option value="local">Local Director (Instant Rule Commands)</option>
+										<option value="external">External MCP Only (/api/mcp)</option>
+									</select>
+								</div>
+
+								{#if backendProviderDraft === 'gemini'}
+									<div class="field-row">
+										<label class="field-label" for="settings-gemini-model"
+											>Google Gemini Model</label
+										>
+										<select
+											id="settings-gemini-model"
+											class="settings-input mono"
+											bind:value={backendGeminiModelDraft}
+										>
+											{#each agentBackend.geminiModels as m (m.id)}
+												<option value={m.id}>{m.label} — {m.note}</option>
+											{/each}
+										</select>
+									</div>
+									<div class="field-row">
+										<label class="field-label" for="settings-gemini-key">
+											Gemini API Key ({agentBackend.hasGeminiKey
+												? `${agentBackend.geminiKeySource}: ${agentBackend.geminiKeyPreview}`
+												: 'not configured'})
+										</label>
+										<input
+											id="settings-gemini-key"
+											type="password"
+											class="settings-input mono"
+											placeholder={agentBackend.hasGeminiKey
+												? 'Paste a new key to replace stored key…'
+												: 'AIza…'}
+											bind:value={backendApiKeyDraft}
+											autocomplete="off"
+										/>
+									</div>
+								{:else if backendProviderDraft === 'openrouter'}
+									<div class="field-row">
+										<label class="field-label" for="settings-openrouter-model">
+											OpenRouter Model ID
+										</label>
+										<input
+											id="settings-openrouter-model"
+											type="text"
+											list="settings-openrouter-models"
+											class="settings-input mono"
+											bind:value={backendOpenrouterModelDraft}
+											placeholder="google/gemini-2.5-flash"
+										/>
+										<datalist id="settings-openrouter-models">
+											{#each agentBackend.openrouterModels as m (m.id)}
+												<option value={m.id}>{m.label}</option>
+											{/each}
+										</datalist>
+									</div>
+									<div class="field-row">
+										<label class="field-label" for="settings-openrouter-key">
+											OpenRouter API Key ({agentBackend.hasOpenrouterKey
+												? `${agentBackend.openrouterKeySource}: ${agentBackend.openrouterKeyPreview}`
+												: 'not configured'})
+										</label>
+										<input
+											id="settings-openrouter-key"
+											type="password"
+											class="settings-input mono"
+											placeholder={agentBackend.hasOpenrouterKey
+												? 'Paste a new key to replace stored key…'
+												: 'sk-or-v1-…'}
+											bind:value={backendApiKeyDraft}
+											autocomplete="off"
+										/>
+									</div>
+								{/if}
+
+								<div class="card-actions-bar">
 									<button
 										type="button"
-										class="btn-danger"
+										class="btn-primary"
 										disabled={backendBusy}
-										onclick={() => void saveAgentBackendSettings(true)}
+										onclick={() => void saveAgentBackendSettings(false)}
 									>
-										Confirm Clear Key
+										{backendBusy ? 'Working…' : 'Save Agent Backend'}
 									</button>
 									<button
 										type="button"
 										class="btn-secondary"
-										disabled={backendBusy}
-										onclick={() => (confirmClearBackendKey = false)}
+										disabled={backendBusy || backendProviderDraft !== agentBackend.provider}
+										onclick={() => void testAgentBackendSettings()}
 									>
-										Cancel
+										Test Connection
 									</button>
-								{:else}
+									{#if (backendProviderDraft === 'gemini' && agentBackend.geminiKeySource === 'stored') || (backendProviderDraft === 'openrouter' && agentBackend.openrouterKeySource === 'stored')}
+										{#if confirmClearBackendKey}
+											<button
+												type="button"
+												class="btn-danger"
+												disabled={backendBusy}
+												onclick={() => void saveAgentBackendSettings(true)}
+											>
+												Confirm Clear Key
+											</button>
+											<button
+												type="button"
+												class="btn-secondary"
+												disabled={backendBusy}
+												onclick={() => (confirmClearBackendKey = false)}
+											>
+												Cancel
+											</button>
+										{:else}
+											<button
+												type="button"
+												class="btn-danger"
+												disabled={backendBusy}
+												onclick={() => (confirmClearBackendKey = true)}
+											>
+												Clear Stored Key
+											</button>
+										{/if}
+									{/if}
+								</div>
+
+								{#if backendStatusText}
+									<p
+										class="backend-alert {backendStatusTone}"
+										role={backendStatusTone === 'error' ? 'alert' : 'status'}
+									>
+										{backendStatusText}
+									</p>
+								{:else if agentBackend.statusNote}
+									<p class="checked-at" role="status">{agentBackend.statusNote}</p>
+								{/if}
+							</div>
+						{/if}
+					</section>
+					{#if selfDevInfo}
+						<section
+							class="settings-card"
+							data-testid="self-dev-settings-card"
+							data-oaei-target="settings-self-dev"
+						>
+							<div class="card-header">
+								<div>
+									<h2 class="card-title">Desktop updates with Co-Drive</h2>
+									<p class="card-desc">
+										Co-Drive can inspect the source and test updates in an isolated workspace.
+										Installation and pull requests require operator approval.
+									</p>
+								</div>
+							</div>
+
+							<dl class="runtime-facts">
+								<div class="fact-row">
+									<dt>Studio Source Branch</dt>
+									<dd class="mono">
+										{selfDevInfo.activeBranch} @ {selfDevInfo.headShort}{selfDevInfo.dirtyFileCount >
+										0
+											? ` · ${selfDevInfo.dirtyFileCount} local change${selfDevInfo.dirtyFileCount === 1 ? '' : 's'}`
+											: ' · clean'}
+									</dd>
+								</div>
+								<div class="fact-row">
+									<dt>GitHub PR Delivery</dt>
+									<dd class="mono">
+										{selfDevInfo.ghAuthenticated
+											? 'Authenticated (operator_confirm gated)'
+											: 'Sign in via gh auth login to enable PRs'}
+									</dd>
+								</div>
+								<div class="fact-row">
+									<dt>Signed Desktop Updater</dt>
+									<dd class="mono">
+										{selfDevInfo.signingReady
+											? 'Ready (detached handoff + health-probe rollback)'
+											: 'Signing workspace root not detected'}
+									</dd>
+								</div>
+								<div class="fact-row">
+									<dt>Isolated Worktrees</dt>
+									<dd class="mono">
+										{#if selfDevInfo.worktrees.length > 0}
+											{selfDevInfo.worktrees
+												.map(
+													(w) =>
+														`${w.branch} (${w.head}${w.verified ? ', verified' : ', unverified'})`
+												)
+												.join(', ')}
+										{:else}
+											None active (created on demand under codrive/&lt;slug&gt;)
+										{/if}
+									</dd>
+								</div>
+								{#if Object.keys(selfDevInfo.pullRequests).length > 0}
+									<div class="fact-row">
+										<dt>Co-Drive Pull Requests</dt>
+										<dd class="mono">
+											{#each Object.entries(selfDevInfo.pullRequests) as [slug, pr] (slug)}
+												<div>
+													<a href={pr.url} target="_blank" rel="noopener noreferrer">
+														{slug}{pr.number ? ` (#${pr.number})` : ''}
+													</a>
+												</div>
+											{/each}
+										</dd>
+									</div>
+								{/if}
+								{#if selfDevInfo.installStatus}
+									<div class="fact-row">
+										<dt>Last Self-Update Handoff</dt>
+										<dd class="mono">
+											{selfDevInfo.installStatus.mode} · {selfDevInfo.installStatus.phase}
+											{#if selfDevInfo.installStatus.branch}
+												· {selfDevInfo.installStatus.branch}
+											{/if}
+											{#if selfDevInfo.installStatus.error}
+												· {selfDevInfo.installStatus.error}
+											{/if}
+										</dd>
+									</div>
+								{/if}
+							</dl>
+
+							<div class="card-actions-bar">
+								{#if onOpenCodrive}
 									<button
 										type="button"
-										class="btn-danger"
-										disabled={backendBusy}
-										onclick={() => (confirmClearBackendKey = true)}
+										class="btn-chip"
+										onclick={() =>
+											onOpenCodrive?.(
+												'Inspect the Studio codebase with studio_dev_status and propose one high-impact improvement we can verify in an isolated codrive worktree.'
+											)}
 									>
-										Clear Stored Key
+										Ask Co-Drive to Audit &amp; Improve App
 									</button>
 								{/if}
-							{/if}
-						</div>
-
-						{#if backendStatusText}
-							<p
-								class="backend-alert {backendStatusTone}"
-								role={backendStatusTone === 'error' ? 'alert' : 'status'}
-							>
-								{backendStatusText}
-							</p>
-						{:else if agentBackend.statusNote}
-							<p class="checked-at" role="status">{agentBackend.statusNote}</p>
-						{/if}
-					</div>
-				{/if}
-			</section>
-				{#if selfDevInfo}
-					<section
-						class="settings-card"
-						data-testid="self-dev-settings-card"
-						data-oaei-target="settings-self-dev"
-					>
-						<div class="card-header">
-							<div>
-								<h2 class="card-title">Co-Drive Self-Evolution &amp; Delivery Plane</h2>
-								<p class="card-desc">
-									Allows the Co-Drive Agent to inspect source code, check out isolated git
-									worktrees, run the 5-gate verification battery, install signed desktop updates
-									with automatic rollback, and open GitHub Pull Requests on operator approval.
-								</p>
-							</div>
-						</div>
-
-						<dl class="runtime-facts">
-							<div class="fact-row">
-								<dt>Studio Source Branch</dt>
-								<dd class="mono">
-									{selfDevInfo.activeBranch} @ {selfDevInfo.headShort}{selfDevInfo.dirtyFileCount > 0
-										? ` · ${selfDevInfo.dirtyFileCount} local change${selfDevInfo.dirtyFileCount === 1 ? '' : 's'}`
-										: ' · clean'}
-								</dd>
-							</div>
-							<div class="fact-row">
-								<dt>GitHub PR Delivery</dt>
-								<dd class="mono">
-									{selfDevInfo.ghAuthenticated
-										? 'Authenticated (operator_confirm gated)'
-										: 'Sign in via gh auth login to enable PRs'}
-								</dd>
-							</div>
-							<div class="fact-row">
-								<dt>Signed Desktop Updater</dt>
-								<dd class="mono">
-									{selfDevInfo.signingReady
-										? 'Ready (detached handoff + health-probe rollback)'
-										: 'Signing workspace root not detected'}
-								</dd>
-							</div>
-							<div class="fact-row">
-								<dt>Isolated Worktrees</dt>
-								<dd class="mono">
-									{#if selfDevInfo.worktrees.length > 0}
-										{selfDevInfo.worktrees
-											.map(
-												(w) =>
-													`${w.branch} (${w.head}${w.verified ? ', verified' : ', unverified'})`
-											)
-											.join(', ')}
-									{:else}
-										None active (created on demand under codrive/&lt;slug&gt;)
-									{/if}
-								</dd>
-							</div>
-							{#if Object.keys(selfDevInfo.pullRequests).length > 0}
-								<div class="fact-row">
-									<dt>Co-Drive Pull Requests</dt>
-									<dd class="mono">
-										{#each Object.entries(selfDevInfo.pullRequests) as [slug, pr] (slug)}
-											<div>
-												<a href={pr.url} target="_blank" rel="noopener noreferrer">
-													{slug}{pr.number ? ` (#${pr.number})` : ''}
-												</a>
-											</div>
-										{/each}
-									</dd>
-								</div>
-							{/if}
-							{#if selfDevInfo.installStatus}
-								<div class="fact-row">
-									<dt>Last Self-Update Handoff</dt>
-									<dd class="mono">
-										{selfDevInfo.installStatus.mode} · {selfDevInfo.installStatus.phase}
-										{#if selfDevInfo.installStatus.branch}
-											· {selfDevInfo.installStatus.branch}
-										{/if}
-										{#if selfDevInfo.installStatus.error}
-											· {selfDevInfo.installStatus.error}
-										{/if}
-									</dd>
-								</div>
-							{/if}
-						</dl>
-
-						<div class="card-actions-bar">
-							{#if onOpenCodrive}
-								<button
-									type="button"
-									class="btn-chip"
-									onclick={() =>
-										onOpenCodrive?.(
-											'Inspect the Studio codebase with studio_dev_status and propose one high-impact improvement we can verify in an isolated codrive worktree.'
-										)}
-								>
-									Ask Co-Drive to Audit &amp; Improve App
+								<button type="button" class="btn-chip" onclick={() => void probeAgentOs()}>
+									Refresh Self-Dev Status
 								</button>
-							{/if}
-							<button type="button" class="btn-chip" onclick={() => void probeAgentOs()}>
-								Refresh Self-Dev Status
-							</button>
-						</div>
-					</section>
-				{/if}
+							</div>
+						</section>
+					{/if}
 				{:else}
 					<section class="settings-card">
 						<p class="card-desc">Agent OS MCP status is loading or unavailable on this host.</p>
@@ -1351,7 +1364,7 @@
 				<section class="settings-card" data-oaei-target="settings-runtime">
 					<div class="card-header">
 						<div>
-							<h2 class="card-title">Desktop Runtime &amp; Host Capabilities</h2>
+							<h2 class="card-title">Desktop and media capabilities</h2>
 							<p class="card-desc">
 								Live probed capabilities for this workstation (macOS &amp; Linux).
 							</p>
@@ -1363,7 +1376,9 @@
 							<dt>Platform</dt>
 							<dd class="mono">
 								{#if hostCapabilities}
-									{hostCapabilities.platform}{hostCapabilities.arch ? ` (${hostCapabilities.arch})` : ''}
+									{hostCapabilities.platform}{hostCapabilities.arch
+										? ` (${hostCapabilities.arch})`
+										: ''}
 								{:else}
 									Checking…
 								{/if}

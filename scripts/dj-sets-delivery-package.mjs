@@ -192,6 +192,18 @@ function exactMaster(info, master) {
 	);
 }
 
+/** @param {import('node:fs').Stats} before @param {import('node:fs').Stats} after */
+function unchangedDuringRecheck(before, after) {
+	return (
+		after.isFile() &&
+		after.dev === before.dev &&
+		after.ino === before.ino &&
+		after.size === before.size &&
+		after.mtimeMs === before.mtimeMs &&
+		after.ctimeMs === before.ctimeMs
+	);
+}
+
 /** @param {{ out: string; compId: string; revision: number; correctionsRevision: number; plan: any; catalog: any; corrections: Record<string, any>; master: any }} params */
 export async function prepareDeliveryPackage({
 	out,
@@ -287,22 +299,48 @@ export async function prepareDeliveryPackage({
 		}
 		const staged = await stat(stagedMaster);
 		const identityMatches = copied ? staged.isFile() && staged.size === master.bytes : exactMaster(staged, master);
-		if (!identityMatches || ((copied || !master.bound) && (await hash(stagedMaster)) !== master.sha256)) {
+		const stagedDigest = identityMatches && (copied || !master.bound) ? await hash(stagedMaster) : null;
+		if (!identityMatches || (stagedDigest !== null && stagedDigest !== master.sha256)) {
+			console.warn(
+				'delivery_master_changed_stage',
+				JSON.stringify({ copied, identityMatches, stagedSize: staged.size, masterBytes: master.bytes, digestMismatch: stagedDigest !== null && stagedDigest !== master.sha256 })
+			);
 			throw new DeliveryPackageError(
 				'delivery_master_changed',
 				'The broadcast master changed while its version was being prepared.'
 			);
 		}
 		const [sourceAfter, stagedAfter] = await Promise.all([stat(master.path), stat(stagedMaster)]);
-		if (
-			!exactMaster(sourceAfter, master) ||
-			(copied && sourceAfter.ctimeMs !== sourceBefore.ctimeMs) ||
-			stagedAfter.dev !== staged.dev ||
-			stagedAfter.ino !== staged.ino ||
-			stagedAfter.size !== staged.size ||
-			stagedAfter.mtimeMs !== staged.mtimeMs ||
-			stagedAfter.ctimeMs !== staged.ctimeMs
-		) {
+		const sourceUnchanged = exactMaster(sourceAfter, master);
+		const stagedInodeMatches =
+			stagedAfter.dev === staged.dev &&
+			stagedAfter.ino === staged.ino &&
+			stagedAfter.size === staged.size;
+		let sourceCtimeMatches = !copied || sourceAfter.ctimeMs === sourceBefore.ctimeMs;
+		let stagedTimestampMatches =
+			stagedAfter.mtimeMs === staged.mtimeMs && stagedAfter.ctimeMs === staged.ctimeMs;
+		if (copied && sourceUnchanged && stagedInodeMatches && (!sourceCtimeMatches || !stagedTimestampMatches)) {
+			// SMB attribute caches can report timestamp drift during a copy. Rehash each
+			// affected file, including ctime-only changes, and require a stable recheck.
+			console.warn(
+				'delivery_smb_stat_drift',
+				JSON.stringify({
+					sourceCtimeChanged: !sourceCtimeMatches,
+					stagedMtimeChanged: stagedAfter.mtimeMs !== staged.mtimeMs,
+					stagedCtimeChanged: stagedAfter.ctimeMs !== staged.ctimeMs
+				})
+			);
+			const sourceVerified = sourceCtimeMatches || (await hash(master.path)) === master.sha256;
+			const stagedVerified = stagedTimestampMatches || (await hash(stagedMaster)) === master.sha256;
+			const [sourceFinal, stagedFinal] = await Promise.all([stat(master.path), stat(stagedMaster)]);
+			sourceCtimeMatches = sourceVerified && unchangedDuringRecheck(sourceAfter, sourceFinal);
+			stagedTimestampMatches = stagedVerified && unchangedDuringRecheck(stagedAfter, stagedFinal);
+		}
+		if (!sourceUnchanged || !sourceCtimeMatches || !stagedInodeMatches || !stagedTimestampMatches) {
+			console.warn(
+				'delivery_master_changed_post',
+				JSON.stringify({ copied, sourceUnchanged, sourceCtimeMatches, stagedInodeMatches, stagedTimestampMatches })
+			);
 			throw new DeliveryPackageError(
 				'delivery_master_changed',
 				'The broadcast master changed while its version was being prepared.'

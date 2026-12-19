@@ -20,7 +20,7 @@ export function localApiError(errorClass: string, status: number, message: strin
 	return json(refusalBody(errorClass, message), { status });
 }
 
-export function requireLocalControlPlane(event: RequestEvent): LocalControlPlaneContext | Response {
+export function requireLocalOperator(event: RequestEvent): { tenantRef: string } | Response {
 	const runtime =
 		(event.platform?.env as { MEDIA_STUDIO_RUNTIME?: string } | undefined)?.MEDIA_STUDIO_RUNTIME ??
 		env.MEDIA_STUDIO_RUNTIME;
@@ -63,7 +63,14 @@ export function requireLocalControlPlane(event: RequestEvent): LocalControlPlane
 			'Trusted local tenant context is missing'
 		);
 	}
-	const store = locals.platformServices?.localControlPlane;
+	return { tenantRef: locals.tenantRef };
+}
+
+export function requireLocalControlPlane(event: RequestEvent): LocalControlPlaneContext | Response {
+	const operator = requireLocalOperator(event);
+	if (operator instanceof Response) return operator;
+	const store = (event.locals as unknown as LocalControlPlaneLocals).platformServices
+		?.localControlPlane;
 	if (!store) {
 		return localApiError(
 			'local_sqlite_adapter_unavailable',
@@ -71,7 +78,7 @@ export function requireLocalControlPlane(event: RequestEvent): LocalControlPlane
 			'Local SQLite adapter is not configured in the sidecar host'
 		);
 	}
-	return { store, tenantRef: locals.tenantRef };
+	return { store, tenantRef: operator.tenantRef };
 }
 
 export function isResponse(value: LocalControlPlaneContext | Response): value is Response {

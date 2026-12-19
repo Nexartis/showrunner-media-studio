@@ -60,7 +60,7 @@ describe('sidecar maintenance', () => {
 		const upgrade = run('prepare-upgrade');
 		expect(upgrade.manifest.schema).toBe('media-studio-wip-snapshot/v2');
 		expect(upgrade.manifest.application).toMatchObject({
-			packageVersion: '1.0.0',
+			packageVersion: JSON.parse(readFileSync(resolve('package.json'), 'utf8')).version,
 			buildId: 'test-build-a'
 		});
 		expect(upgrade.manifest.application.packageJsonSha256).toMatch(/^[a-f0-9]{64}$/);

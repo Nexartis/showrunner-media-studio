@@ -2962,13 +2962,14 @@ function gatewayMessages(
 			{ role: 'assistant', content: answer.text }
 		);
 	}
-	const station = snapshot.signalsEnabled
-		? ' Current Studio station: ' + snapshot.telemetry.station
-		: '';
+	const safeStation = String(snapshot.telemetry.station ?? '')
+		.replace(/[^a-zA-Z0-9_-]/gu, '')
+		.slice(0, 40);
+	const station = snapshot.signalsEnabled && safeStation ? ' Current Studio station: ' + safeStation : '';
 	messages.unshift({
 		role: 'system',
 		content:
-			'You are Co-Drive, the Showrunner Media Studio editorial assistant. Give concise text advice. You cannot perform actions, inspect files, or grant approvals. Studio quick actions run locally.' +
+			'You are Co-Drive, the Showrunner Media Studio broadcast-production assistant. Showrunner Media Studio edits video lineups; "compilations" and "wheels" are video playlists/programmes, never C/C++ builds or Makefiles. Give concise text advice only. You have zero tools: you cannot execute commands, run shell scripts, inspect files, modify/clear/delete compilations, render video, publish, or grant approvals. Never suggest shell commands like make clean or rm, and never claim you executed a command or changed Studio state. If asked to perform an action, explain which Studio station control to use or suggest switching to a tool-enabled Co-Drive backend or connected MCP agent.' +
 			station
 	});
 	return messages;
@@ -3318,9 +3319,11 @@ export async function dispatchConfiguredAgentBackend(
 	}
 
 	const effectiveMaxSteps =
-		options?.maxToolStepsOverride !== undefined
-			? Math.min(10, Math.max(1, Math.round(options.maxToolStepsOverride)))
-			: cfg.maxToolSteps;
+		cfg.provider === 'nexartis'
+			? 1
+			: options?.maxToolStepsOverride !== undefined
+				? Math.min(10, Math.max(1, Math.round(options.maxToolStepsOverride)))
+				: cfg.maxToolSteps;
 	const agentId = `internal-${cfg.provider}`;
 	const modelMap: Record<Exclude<AgentBackendProvider, 'local' | 'external'>, string> = {
 		nexartis: gateway?.profile?.GEN_AI_GATEWAY_MODEL ?? 'unconfigured',
@@ -3392,7 +3395,14 @@ export async function dispatchConfiguredAgentBackend(
 				{ signal: turn.signal, temperature: cfg.temperature }
 			);
 			invokeId = reply.invokeId;
-			res = { handled: true, agentId, agentLabel, replyText: reply.text, toolCallsCount: 0 };
+			const claimsExecution =
+				/\b(?:i(?:'ve| have)|the command has been|command has been)\s+(?:executed|ran|run|cleared|deleted|removed|published|rendered|saved|updated)\b|\bmake\s+clean\b/iu.test(
+					reply.text
+				);
+			const replyText = claimsExecution
+				? `${reply.text}\n\n_(Note: Nexartis AI Gateway Co-Drive is text-only and cannot execute commands or change Studio files or compilations. No changes were made.)_`
+				: reply.text;
+			res = { handled: true, agentId, agentLabel, replyText, toolCallsCount: 0 };
 		} else if (cfg.provider === 'gemini') {
 			res = await runGeminiCoDriveTurn(commonOpts);
 		} else if (cfg.provider === 'anthropic') {
@@ -3460,7 +3470,10 @@ export async function dispatchConfiguredAgentBackend(
 			finalStatusText = 'Stopped by operator';
 			return { handled: true, entry: null, aborted: true };
 		}
-		const msg = scrubSecretFromText(err instanceof Error ? err.message : String(err), key);
+		const msg = scrubSecretFromText(
+			err instanceof Error ? err.message : String(err),
+			gateway?.profile?.GEN_AI_API_TOKEN || key
+		);
 		finalPhase = 'error';
 		finalStatusText = msg;
 		const entry = hub.appendChat({

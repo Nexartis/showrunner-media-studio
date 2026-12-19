@@ -36,15 +36,23 @@ export const POST: RequestHandler = async (event) => {
 	if (action === 'enqueue') {
 		const rawItems = Array.isArray(body.items) ? body.items : [];
 		const items: EnqueueDownloadInput[] = rawItems
-			.filter((entry): entry is Record<string, unknown> => Boolean(entry && typeof entry === 'object'))
+			.filter((entry): entry is Record<string, unknown> =>
+				Boolean(entry && typeof entry === 'object')
+			)
 			.map((entry) => ({
 				contentDid: typeof entry.contentDid === 'string' ? entry.contentDid : '',
 				mediaDid: typeof entry.mediaDid === 'string' ? entry.mediaDid : undefined,
 				title: typeof entry.title === 'string' ? entry.title : '',
 				creatorName: typeof entry.creatorName === 'string' ? entry.creatorName : undefined,
 				creatorEmail: typeof entry.creatorEmail === 'string' ? entry.creatorEmail : undefined,
+				creatorDid: typeof entry.creatorDid === 'string' ? entry.creatorDid : undefined,
+				description: typeof entry.description === 'string' ? entry.description : undefined,
+				keywords: Array.isArray(entry.keywords)
+					? entry.keywords.filter((tag): tag is string => typeof tag === 'string')
+					: undefined,
 				genre: typeof entry.genre === 'string' ? entry.genre : undefined,
-				sourceType: (entry.sourceType === 'ocmeco' ? 'ocmeco' : 'showrunner') as 'showrunner' | 'ocmeco',
+				sourceType: (entry.sourceType === 'ocmeco' ? 'ocmeco' : 'showrunner') as
+					'showrunner' | 'ocmeco',
 				sourceBaseUrl: typeof entry.sourceBaseUrl === 'string' ? entry.sourceBaseUrl : undefined,
 				sourceName: typeof entry.sourceName === 'string' ? entry.sourceName : undefined,
 				kind: (entry.kind === 'branded' ? 'branded' : 'original') as 'original' | 'branded'

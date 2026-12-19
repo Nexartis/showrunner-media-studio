@@ -87,7 +87,7 @@ if [[ -n "$SITE_URL" ]]; then
   echo "✓ Saved Showrunner Cubi v2 URL to ${ENV_FILE} (chmod 600)"
 fi
 
-command -v node >/dev/null 2>&1 || { echo "Error: Node.js >= 22.17 is required (https://nodejs.org)." >&2; exit 1; }
+command -v node >/dev/null 2>&1 || { echo "Error: Node.js >= 22.19.0 is required (https://nodejs.org)." >&2; exit 1; }
 command -v pnpm >/dev/null 2>&1 || { echo "Error: pnpm is required (https://pnpm.io)." >&2; exit 1; }
 command -v ffmpeg >/dev/null 2>&1 || { echo "Warning: ffmpeg not found on PATH. Install ffmpeg for local branding/compilation." >&2; }
 

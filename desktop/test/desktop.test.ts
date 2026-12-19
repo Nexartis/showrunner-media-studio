@@ -846,3 +846,50 @@ Deno.test("createDesktopHandler allows top-level cross-site navigate GET for 1-c
     await upstream.shutdown();
   }
 });
+
+Deno.test("desktop proxy preserves X-Frame-Options DENY / frame-ancestors none and drops untrusted Referer", async () => {
+  const seenReferers: (string | null)[] = [];
+  const upstream = Deno.serve(
+    { hostname: "127.0.0.1", port: 0, onListen: () => {} },
+    (req) => {
+      seenReferers.push(req.headers.get("referer"));
+      return new Response("authorize", {
+        headers: {
+          "x-frame-options": "DENY",
+          "content-security-policy": "default-src 'self'; frame-ancestors 'none'",
+        },
+      });
+    },
+  );
+  try {
+    const handler = createDesktopHandler({
+      studioOrigin: `http://127.0.0.1:${upstream.addr.port}`,
+      desktopOrigin: "http://127.0.0.1:49200",
+    });
+    const res1 = await handler(
+      new Request("http://127.0.0.1:49200/oauth/authorize", {
+        headers: {
+          host: "127.0.0.1:49200",
+          referer: "https://evil.example/phish",
+        },
+      }),
+    );
+    assertEquals(res1.headers.get("x-frame-options"), "DENY");
+    assert(res1.headers.get("content-security-policy")?.includes("frame-ancestors 'none'"));
+    await res1.text();
+    assertEquals(seenReferers[0], null);
+
+    const res2 = await handler(
+      new Request("http://127.0.0.1:49200/oauth/authorize", {
+        headers: {
+          host: "127.0.0.1:49200",
+          referer: "http://127.0.0.1:49200/settings",
+        },
+      }),
+    );
+    await res2.text();
+    assertEquals(seenReferers[1], `http://127.0.0.1:${upstream.addr.port}/settings`);
+  } finally {
+    await upstream.shutdown();
+  }
+});

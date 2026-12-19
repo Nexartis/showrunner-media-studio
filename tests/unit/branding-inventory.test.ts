@@ -1,9 +1,25 @@
 // SPDX-License-Identifier: MIT
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import {
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	realpathSync,
+	rmSync,
+	symlinkSync,
+	utimesSync,
+	writeFileSync
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
+	findBrandedPath,
+	indexBrandedPaths,
+	inventoryFileSha256,
+	rememberDownloadHash,
+	sha256FileSync,
 	computeContextFlags,
 	resolveDisplayDimensions,
 	scanIncomingVideos
@@ -21,6 +37,56 @@ afterEach(() => {
 });
 
 describe('branding inventory', () => {
+	it('reuses a completed download via its canonical path and checks file changes', async () => {
+		const root = realpathSync(mkdtempSync(join(tmpdir(), 'inventory-cache-')));
+		roots.push(root);
+		const cache = join(root, 'hashes.json');
+		process.env.MEDIA_STUDIO_BRANDING_HASH_CACHE = cache;
+		const source = join(root, 'source.mp4');
+		const alias = join(root, 'legacy.mp4');
+		writeFileSync(source, 'first');
+		symlinkSync(source, alias);
+		const digest = createHash('sha256').update('first').digest('hex');
+		rememberDownloadHash(alias, 4, digest);
+		rememberDownloadHash(alias, 5, 'invalid');
+		expect(existsSync(cache)).toBe(false);
+		rememberDownloadHash(alias, 5, digest);
+		expect(JSON.parse(readFileSync(cache, 'utf8'))[source].sha256).toBe(digest);
+		expect(await inventoryFileSha256(source)).toBe(digest);
+		writeFileSync(source, 'other');
+		utimesSync(source, 123456789, 123456789);
+		expect(await inventoryFileSha256(source)).toBe(sha256FileSync(source));
+		expect(JSON.parse(readFileSync(cache, 'utf8'))[source].sha256).not.toBe(digest);
+	});
+
+	it('keeps inventory hints separate from full verification and recovers a corrupt cache', async () => {
+		const root = realpathSync(mkdtempSync(join(tmpdir(), 'inventory-cache-')));
+		roots.push(root);
+		const cache = join(root, 'hashes.json');
+		process.env.MEDIA_STUDIO_BRANDING_HASH_CACHE = cache;
+		const source = join(root, 'source.mp4');
+		writeFileSync(source, 'bytes');
+		rememberDownloadHash(source, 5, 'a'.repeat(64));
+		expect(await inventoryFileSha256(source)).toBe('a'.repeat(64));
+		expect(sha256FileSync(source)).not.toBe('a'.repeat(64));
+		writeFileSync(cache, 'malformed');
+		expect(await inventoryFileSha256(source)).toBe(sha256FileSync(source));
+		await expect(inventoryFileSha256(join(root, 'missing'))).rejects.toThrow();
+	});
+	it('indexes the newest valid output, respecting label priority and ignoring incomplete renders', () => {
+		const root = mkdtempSync(join(tmpdir(), 'brand-lookup-'));
+		roots.push(root);
+		for (const dir of ['_branded_01', '_branded_02', '_branded_03']) mkdirSync(join(root, dir));
+		writeFileSync(join(root, '_branded_03', 'Clip__bumper.mp4'), '');
+		writeFileSync(join(root, '_branded_02', 'Clip__music-video.mp4'), '2');
+		writeFileSync(join(root, '_branded_02', 'Clip__bumper.mp4'), '2');
+		writeFileSync(join(root, '_branded_01', 'Clip__short-episodic.mp4'), '1');
+		const index = indexBrandedPaths(root);
+		expect(findBrandedPath(root, 'Clip.mov', index)).toBe(
+			join(root, '_branded_02', 'Clip__bumper.mp4')
+		);
+		expect(findBrandedPath(root, 'Another.mp4', index)).toBeNull();
+	});
 	it('loads the label manifest, normalizes handles and finds the branded copy', () => {
 		const root = mkdtempSync(join(tmpdir(), 'branding-inventory-'));
 		roots.push(root);

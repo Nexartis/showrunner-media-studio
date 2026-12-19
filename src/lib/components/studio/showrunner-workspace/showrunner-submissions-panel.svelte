@@ -57,7 +57,36 @@
 		return STATUS_LABELS[status as ShowrunnerContentItem['status']] ?? status.replaceAll('_', ' ');
 	}
 
+	let searchField: HTMLInputElement;
+	const filtering = $derived(
+		Boolean(
+			searchQuery.trim() ||
+			statusFilter !== 'all' ||
+			genreFilter !== 'all' ||
+			sourceFilter !== 'all'
+		)
+	);
+	function findSubmission(event: KeyboardEvent) {
+		if (
+			event.key !== '/' ||
+			event.defaultPrevented ||
+			event.metaKey ||
+			event.ctrlKey ||
+			event.altKey ||
+			event.isComposing
+		)
+			return;
+		if (
+			document.querySelector('dialog[open],[role="dialog"],[aria-modal="true"]') ||
+			(event.target as HTMLElement)?.closest?.('input,textarea,select,[contenteditable]')
+		)
+			return;
+		event.preventDefault();
+		searchField.focus();
+		searchField.select();
+	}
 	function clearFilters(): void {
+		searchField.focus();
 		searchQuery = '';
 		statusFilter = 'all';
 		genreFilter = 'all';
@@ -65,14 +94,18 @@
 	}
 </script>
 
+<svelte:window onkeydown={findSubmission} />
 <section class="panel-section">
 	<div class="panel-toolbar">
 		<div class="filter-controls">
 			<input
-				type="text"
+				type="search"
+				bind:this={searchField}
+				aria-keyshortcuts="/"
+				title="Search submissions (/) "
 				class="search-input"
-				aria-label="Search submissions by title, artist, genre, or DID"
-				placeholder="Search by title, artist, genre, or DID…"
+				aria-label="Search submissions by title, artist, genre, source, tag or DID"
+				placeholder="Search by title, artist, source or tag…   /"
 				bind:value={searchQuery}
 			/>
 			<select class="select-input" aria-label="Filter by status" bind:value={statusFilter}>
@@ -80,6 +113,7 @@
 				<option value="draft">Submitted</option>
 				<option value="pending_review">Pending review</option>
 				<option value="approved">Approved</option>
+				<option value="rejected">Rejected</option>
 				<option value="published">Archived</option>
 			</select>
 			{#if sources.length > 1}
@@ -100,7 +134,10 @@
 			{/if}
 		</div>
 		<div class="toolbar-right">
-			<span class="toolbar-stats">
+			{#if filtering}<button type="button" class="btn-row-action" onclick={clearFilters}
+					>Clear filters</button
+				>{/if}
+			<span class="toolbar-stats" role="status" aria-live="polite">
 				Showing {filteredContent.length} of {totalCount}
 			</span>
 			{#if onRefresh}
@@ -145,7 +182,15 @@
 									</span>
 								{/if}
 								{#each (item.tags ?? []).slice(0, 4) as tag, tagIndex (`${tagIndex}:${tag}`)}
-									<span class="tag-chip">#{tag}</span>
+									<button
+										class="tag-chip"
+										type="button"
+										aria-label={'Search for tag ' + tag}
+										onclick={() => {
+											searchQuery = tag;
+											searchField.focus();
+										}}>#{tag}</button
+									>
 								{/each}
 							</div>
 							<span class="did-code-sub">{item.contentDid}</span>
@@ -247,9 +292,6 @@
 								{:else if searchQuery.trim() || statusFilter !== 'all' || genreFilter !== 'all' || sourceFilter !== 'all'}
 									<strong>No submissions match these filters.</strong>
 									<span>Showing 0 of {totalCount} submissions.</span>
-									<button type="button" class="btn-row-action" onclick={clearFilters}>
-										Clear filters
-									</button>
 								{:else if errorMessage}
 									<strong>Could not load live submissions.</strong>
 									<span>{errorMessage}</span>
@@ -301,6 +343,10 @@
 		gap: var(--space-3);
 	}
 
+	.search-input:focus {
+		border-color: var(--color-accent-interactive);
+		outline-offset: 1px;
+	}
 	.search-input {
 		background: var(--color-surface-inset);
 		border: 1px solid var(--color-border-strong);
@@ -335,6 +381,12 @@
 	}
 
 	.source-badge,
+	.tag-chip {
+		cursor: pointer;
+	}
+	.tag-chip:hover {
+		text-decoration: underline;
+	}
 	.tag-chip {
 		font-size: var(--text-2xs);
 		padding: 1px 6px;

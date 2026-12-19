@@ -18,7 +18,7 @@
 
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { existsSync, openAsBlob, statSync } from 'node:fs';
+import { existsSync, statSync } from 'node:fs';
 import { basename } from 'node:path';
 import { promisify } from 'node:util';
 import {
@@ -30,13 +30,14 @@ import {
 	LEGACY_PROD_DID_DOMAIN,
 	parseOcmeWebvhDid
 } from '../did/ocme-did';
+import { ricDiskSource } from './ric-disk-source';
 import { UploadPipeline } from './ric-upload-pipeline';
 import {
 	BRANDING_CONTENT_TAG_LABELS,
 	type BrandingContentTag
 } from './branding-reviews';
 import { listBrandingReviews, type BrandingReviewItem } from './branding-service';
-import { sha256FileSync } from './branding-inventory';
+import { inventoryFileSha256, sha256FileSync } from './branding-inventory';
 import {
 	absorbDesktopSetCookieRotation,
 	buildDesktopAuthHeaders,
@@ -685,7 +686,7 @@ export class ShowrunnerBrandedUploadManager {
 				if (a?.status === 'branded_approved' && a.brandedMediaDid && item.brandedPath) {
 					let upToDate = false;
 					try {
-						const localSha = sha256FileSync(item.brandedPath);
+						const localSha = await inventoryFileSha256(item.brandedPath);
 						upToDate = brandedVariantAction(a, did, localSha, item) === 'already_synced';
 					} catch {
 						upToDate = false;
@@ -837,8 +838,8 @@ export class ShowrunnerBrandedUploadManager {
 			}
 			const remote = await fetchAllRemoteAssignments(baseUrl, hydratedSession, fetchFn);
 			let latestSession = remote.session;
-			const showrunnerDid = preferCanonicalDid(latestSession.showrunnerDid, remote.showrunnerDid);
-			const siteDid = preferCanonicalDid(latestSession.siteDid, remote.siteDid);
+			const showrunnerDid = preferCanonicalDid(remote.showrunnerDid, latestSession.showrunnerDid);
+			const siteDid = preferCanonicalDid(remote.siteDid, latestSession.siteDid);
 			job.showrunnerDid = showrunnerDid;
 			job.siteDid = siteDid;
 
@@ -1220,10 +1221,7 @@ export class ShowrunnerBrandedUploadManager {
 					}
 				} as ConstructorParameters<typeof UploadPipeline>[0]);
 
-				const blob = await openAsBlob(filePath, { type: 'video/mp4' });
-				const file = Object.assign(new File([blob], fileName, { type: 'video/mp4' }), {
-					expectedSha256: localBrandedSha256
-				});
+				const file = ricDiskSource(filePath, fileName, 'video/mp4', localBrandedSha256);
 				const handle = pipeline.start(file, {
 					title: ricTitle,
 					filename: fileName,

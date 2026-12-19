@@ -141,9 +141,9 @@ async function installHomeRoutes(page: Page) {
 test('home summarizes the weekly show and routes into the production flow', async ({ page }) => {
 	await installHomeRoutes(page);
 	await page.goto('/?station=home');
-	await expect(
-		page.getByRole('heading', { name: 'Every video. One broadcast. Ready to air.' })
-	).toBeVisible({ timeout: 15_000 });
+	await expect(page.getByRole('heading', { name: 'Turn submissions into a show.' })).toBeVisible({
+		timeout: 15_000
+	});
 	await expect(page.getByText('3 of 25 labels approved')).toBeVisible();
 	await expect(page.getByRole('region', { name: 'Current weekly compilation' })).toContainText(
 		'Weekly broadcast draft'
@@ -152,7 +152,7 @@ test('home summarizes the weekly show and routes into the production flow', asyn
 		'1 clip with holds'
 	);
 	await expect(page.getByRole('region', { name: 'Next actions' })).toContainText(
-		'Review 25 incoming labels'
+		'Review 22 incoming labels'
 	);
 	const accessibility = await new AxeBuilder({ page }).analyze();
 	expect(accessibility.violations).toEqual([]);
@@ -187,7 +187,7 @@ test('home links a rendered master wheel to the final-wheel artifact route', asy
 	const stages = page.getByRole('list', { name: 'Weekly production stages' });
 	await expect(stages.getByRole('button', { name: 'Open master wheel' })).toBeVisible();
 	await expect(page.getByRole('region', { name: 'Next actions' })).toContainText(
-		'Open master wheel / OCME handoff'
+		'Review exported master'
 	);
 	const activity = page.getByRole('region', { name: 'Latest production activity' });
 	const artifactHref = `/api/compilation/final-wheel/artifact?compilationId=${compilationId}`;

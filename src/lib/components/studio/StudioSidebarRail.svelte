@@ -17,7 +17,14 @@
 	import type { DesktopShowrunnerConnection } from './auth/DesktopShowrunnerConnectModal.svelte';
 	import type { SelectedStudioEnv, SelectionView } from './auth/types';
 	import type { ShowrunnerStation, ShowrunnerStationDef } from './ShowrunnerMediaStudio.svelte';
-	import type { DockRuntimeHealth } from './TopNavigationDock.svelte';
+	interface DockRuntimeHealth {
+		state: 'checking' | 'ok' | 'degraded' | 'offline';
+		runtime?: string;
+		environment?: string;
+		platform?: string;
+		hardwareAcceleration?: 'videotoolbox' | 'nvenc' | 'vaapi' | 'software' | 'unknown';
+		checkedAt?: string;
+	}
 
 	interface Props {
 		stations: readonly ShowrunnerStationDef[];
@@ -205,18 +212,21 @@
 			<a
 				href={resolve('/')}
 				class="rail-brand-link"
-				aria-label="Media Studio — Show Compiler"
-				title="Media Studio — Show Compiler"
+				aria-label="Studio home"
+				aria-keyshortcuts="Alt+0"
+				data-oaei-target="station-home"
+				aria-current={currentStation === 'home' ? 'page' : undefined}
+				title="Studio home (Alt+0)"
 				onclick={(event) => {
 					event.preventDefault();
-					selectStation('compiler');
+					selectStation('home');
 				}}
 			>
 				<span class="brand-avatar" aria-hidden="true">
 					<img src="/assets/channel-logo.png" alt="" class="brand-logo-img" />
 				</span>
 				{#if expanded}
-					<span class="brand-name">Media Studio</span>
+					<span class="brand-name">Studio home</span>
 				{/if}
 			</a>
 
@@ -256,7 +266,9 @@
 
 	<!-- Primary 5-Stage Production Pipeline Navigation -->
 	<nav id="studio-stations" class="rail-nav" aria-label="Showrunner workstation stations">
+		{#if expanded}<span class="rail-section">Production</span>{/if}
 		{#each workflowStations as station (station.id)}
+			{#if expanded && station.id === 'signal'}<span class="rail-section">Editorial</span>{/if}
 			{@const isActive = currentStation === station.id}
 			{@const badgeCount =
 				station.id === 'inbox' && activeDownloadCount > 0 ? activeDownloadCount : 0}
@@ -687,6 +699,9 @@
 		justify-content: center;
 	}
 
+	.rail-brand-link[aria-current='page'] .brand-avatar {
+		outline: 2px solid var(--color-accent-interactive);
+	}
 	.rail-brand-link {
 		display: inline-flex;
 		align-items: center;
@@ -796,7 +811,7 @@
 	.rail-kbd {
 		font-family: var(--font-mono);
 		font-size: var(--text-2xs);
-		color: var(--color-text-faint);
+		color: var(--color-text-muted);
 		background: var(--color-surface-inset);
 		border: 1px solid var(--color-border-subtle);
 		border-radius: var(--radius-sm);
@@ -806,6 +821,14 @@
 	}
 
 	/* ── Primary Station Nav ──────────────────────────────────────────────── */
+	.rail-section {
+		font-size: var(--text-2xs);
+		text-transform: uppercase;
+		letter-spacing: 0.12em;
+		font-weight: var(--weight-semibold);
+		color: var(--color-text-muted);
+		padding: 0.8rem 0.65rem 0.25rem;
+	}
 	.rail-nav {
 		flex: 1 1 auto;
 		min-height: 0;

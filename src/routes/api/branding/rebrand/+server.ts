@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 import * as env from '$app/env/private';
+import { z } from 'zod';
 import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import { listRebrandJobs, startRebrandJob } from '$lib/server/branding-service';
@@ -13,16 +14,33 @@ export const GET: RequestHandler = async (event) => {
 	return json({ ok: true, jobs: listRebrandJobs() });
 };
 
+const requestSchema = z
+	.object({
+		sourceShas: z
+			.array(z.string().regex(/^[a-f0-9]{64}$/u))
+			.min(1)
+			.optional(),
+		includeNeedsCorrection: z.boolean().optional(),
+		includePending: z.boolean().optional()
+	})
+	.strict()
+	.refine((v) => !(v.includePending || v.includeNeedsCorrection) || v.sourceShas !== undefined);
+
 export const POST: RequestHandler = async (event) => {
 	const context = requireLocalControlPlane(event);
 	if (context instanceof Response) return context;
 	try {
-		const body = await event.request.json().catch(() => ({}));
-		const sourceShas = Array.isArray(body?.sourceShas)
-			? body.sourceShas.filter((value: unknown): value is string => typeof value === 'string')
-			: undefined;
-		const includeNeedsCorrection = body?.includeNeedsCorrection === true;
-		const includePending = body?.includePending === true;
+		const parsed = requestSchema.safeParse(await event.request.json().catch(() => null));
+		if (!parsed.success)
+			return json(
+				{
+					ok: false,
+					error: 'branding_selection_invalid',
+					message: 'Select the videos to render and try again.'
+				},
+				{ status: 400 }
+			);
+		const { sourceShas, includeNeedsCorrection = false, includePending = false } = parsed.data;
 		const runtime = { ...env, ...(event.platform?.env ?? {}) } as Record<string, unknown>;
 		// The service derives an idempotency key from the approved-label set, so a
 		// retried POST replays the running/completed job instead of duplicating it.

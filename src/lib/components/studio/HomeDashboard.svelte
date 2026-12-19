@@ -1,6 +1,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 <script lang="ts">
 	import { onMount } from 'svelte';
+	import StudioIntroduction from './StudioIntroduction.svelte';
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import { SvelteDate, SvelteURLSearchParams } from 'svelte/reactivity';
@@ -13,13 +14,24 @@
 	import type { ShowrunnerStationDef } from './ShowrunnerMediaStudio.svelte';
 
 	interface Props {
+		showDirector?: boolean;
 		onNavigateStation?: (
 			station: string,
-			options?: { projectId?: string; finalReview?: boolean; tab?: string }
+			options?: { projectId?: string; finalReview?: boolean; tab?: string; compId?: string }
 		) => void;
 		onOpenCodrive?: (prefillPrompt?: string) => void;
 	}
-	let { onNavigateStation }: Props = $props();
+	let { onNavigateStation, showDirector = false }: Props = $props();
+	import HomeIntake from './HomeIntake.svelte';
+	import { showCompilerApi, type CompilationRecord } from '$lib/show-compiler/client';
+	let savedShows = $state<CompilationRecord[]>([]);
+	let showListUnavailable = $state(false);
+	const showCount = $derived(
+		savedShows.length === 1 ? '1 saved show' : `${savedShows.length} saved shows`
+	);
+	function openShow(id: string) {
+		onNavigateStation?.('compiler', { compId: id, tab: 'order' });
+	}
 
 	interface BrandItem {
 		sourceSha256: string;
@@ -125,6 +137,12 @@
 	}
 
 	const realItems = $derived(brandItems.filter((item) => !item.isTest));
+	const openLabels = $derived(
+		realItems.filter((item) => ['pending', 'needs_correction'].includes(item.decision))
+	);
+	const corrections = $derived(
+		openLabels.filter((item) => item.decision === 'needs_correction').length
+	);
 	const approvedReal = $derived(realItems.filter((item) => item.decision === 'approved').length);
 	// Same predicate as Label Review: approved AND (verified or needs review).
 	const labelsDoneCount = $derived(
@@ -221,7 +239,7 @@
 		const cmd = (event as CustomEvent<AgentUiCommand>).detail;
 		if (!cmd || !cmd.type) return;
 		const p = cmd.payload ?? {};
-		if (p.station && p.station !== 'inbox') return;
+		if (p.station && p.station !== 'home' && p.station !== 'inbox') return;
 		if (cmd.type === 'refresh_station') {
 			void load();
 		} else if (cmd.type === 'select_item') {
@@ -250,8 +268,7 @@
 
 	$effect(() => {
 		publishOperatorContext({
-			station: 'inbox',
-			subTab: 'overview',
+			station: 'home',
 			activeCompId: currentRecord?.projectId ?? null,
 			selectedTitle: currentDraft?.title ?? null,
 			dirty: false
@@ -261,7 +278,7 @@
 	onMount(() => {
 		window.addEventListener('agent-os:ui-command', handleAgentUiCommand);
 		window.dispatchEvent(
-			new CustomEvent('agent-os:station-ready', { detail: { station: 'inbox' } })
+			new CustomEvent('agent-os:station-ready', { detail: { station: 'home' } })
 		);
 		void load();
 		void import('./ShowrunnerMediaStudio.svelte')
@@ -274,7 +291,7 @@
 		return () => {
 			window.removeEventListener('agent-os:ui-command', handleAgentUiCommand);
 			window.dispatchEvent(
-				new CustomEvent('agent-os:station-unmounted', { detail: { station: 'inbox' } })
+				new CustomEvent('agent-os:station-unmounted', { detail: { station: 'home' } })
 			);
 			clearOperatorContext();
 		};
@@ -300,12 +317,17 @@
 		error = '';
 		failures = {};
 		try {
-			const [brandResult, draftResult, jobResult, healthResult] = await Promise.allSettled([
-				readJson('/api/branding/review'),
-				readJson('/api/local/compilations'),
-				readJson('/api/branding/rebrand'),
-				readJson('/api/health')
-			]);
+			const [brandResult, draftResult, jobResult, healthResult, compilerResult] =
+				await Promise.allSettled([
+					readJson('/api/branding/review'),
+					readJson('/api/local/compilations'),
+					readJson('/api/branding/rebrand'),
+					readJson('/api/health'),
+					showDirector ? showCompilerApi.fetchState() : null
+				]);
+			const library = compilerResult.status === 'fulfilled' ? compilerResult.value : null;
+			showListUnavailable = showDirector && (!library?.ok || !Array.isArray(library.data.comps));
+			savedShows = library?.ok && Array.isArray(library.data.comps) ? library.data.comps : [];
 
 			if (brandResult.status === 'fulfilled') {
 				brandItems = (brandResult.value.items as BrandItem[]) ?? [];
@@ -473,10 +495,10 @@
 			detail: failures.branding
 				? 'Intake summary unavailable'
 				: realItems.length
-					? `${realItems.length} videos received`
-					: 'Waiting for this week’s intake',
+					? `${realItems.length} videos in intake`
+					: 'Waiting for downloads',
 			state: realItems.length ? 'done' : 'waiting',
-			action: 'Media Ingest',
+			action: 'Import video',
 			station: 'inbox',
 			tab: 'ingest'
 		},
@@ -486,10 +508,10 @@
 			detail: failures.branding
 				? 'Label Review unavailable'
 				: brandSummary
-					? `${approvedReal}/${realItems.length} approved · ${realNeedsReview} need review`
+					? `${approvedReal}/${realItems.length} approved · ${realNeedsReview} need research`
 					: 'Awaiting intake',
 			state: labelsDone ? 'done' : realItems.length ? 'active' : 'waiting',
-			action: 'Brand & Label',
+			action: 'Review incoming labels',
 			station: 'branding'
 		},
 		{
@@ -497,10 +519,14 @@
 			label: 'Compilation',
 			detail: currentDraft
 				? `${currentDraft.clips.length} clips · ${formatDuration(activeListItem?.durationSeconds ?? 0)}`
-				: failures.drafts
-					? 'Compilation drafts unavailable'
-					: 'No compilation draft opened',
-			state: currentDraft ? 'active' : 'waiting',
+				: savedShows.length
+					? showCount
+					: showListUnavailable
+						? 'Library unavailable'
+						: failures.drafts
+							? 'Compilation drafts unavailable'
+							: 'No compilation draft opened',
+			state: currentDraft || savedShows.length ? 'active' : 'waiting',
 			action: 'Show Compiler',
 			station: 'compiler'
 		},
@@ -511,7 +537,9 @@
 				? 'Operator and Curator approved'
 				: currentDraft
 					? `${currentDraftHoldClips} ${currentDraftHoldClips === 1 ? 'advisory note' : 'advisory notes'} · Ready for Curator sign-off`
-					: 'Waiting for a compilation draft',
+					: savedShows.length
+						? 'Check each show in Final Review'
+						: 'Waiting for a compilation draft',
 			state: readyForFinal ? 'done' : currentDraft ? 'active' : 'waiting',
 			action: 'Final review',
 			station: 'master',
@@ -520,7 +548,7 @@
 		},
 		{
 			number: '05',
-			label: 'OCME playlist',
+			label: 'Delivery',
 			detail: latestWheel
 				? `Master wheel exported ${latestWheel.finalizedAt?.slice(0, 10) ?? 'recently'} · ${
 						wheelRecorded ? 'artifact recorded' : 'artifact evidence pending'
@@ -528,8 +556,8 @@
 				: failures.wheel
 					? 'Master wheel lookup unavailable'
 					: readyForFinal
-						? 'Ready to finalize and prepare the OCME handoff'
-						: 'Ready once Final Sign-off is recorded',
+						? 'Ready to review export options'
+						: 'Requires final sign-off',
 			state: latestWheel ? 'done' : readyForFinal ? 'active' : 'waiting',
 			action: latestWheel ? 'Open master wheel' : 'Master & Deliver',
 			station: 'master',
@@ -540,30 +568,35 @@
 
 	const nextActions = $derived([
 		{
-			label:
-				brandSummary?.pending || brandSummary?.needsCorrection
-					? `Review ${realItems.length} incoming labels`
-					: 'Confirm label approvals',
-			detail: `${realNeedsReview} need research review · ${realUnverified} unverified`,
+			label: openLabels.length
+				? `Review ${openLabels.length} incoming ${openLabels.length === 1 ? 'label' : 'labels'}`
+				: realItems.length
+					? 'Check label decisions'
+					: 'Open the label queue',
+			detail: failures.branding
+				? 'Queue unavailable · Retry from Brand & Label'
+				: openLabels.length
+					? `${openLabels.length - corrections} pending · ${corrections} flagged for correction`
+					: `${approvedReal} approved · ${realItems.filter((item) => item.decision === 'held').length} held`,
 			station: 'branding'
 		},
 		{
 			label: 'Open Show Compiler',
 			detail: currentDraft
 				? `${currentDraft.clips.length} clips · ${currentDraftHoldClips} ${currentDraftHoldClips === 1 ? 'clip with holds' : 'clips with holds'}`
-				: 'Build and verify this week’s broadcast lineup',
+				: savedShows.length
+					? showCount + ' in the library'
+					: 'Build and verify this week’s broadcast lineup',
 			station: 'compiler'
 		},
 		latestWheel && wheelArtifactHref
 			? {
-					label: 'Open master wheel / OCME handoff',
-					detail: 'The master wheel is rendered; hand the playlist to OCME.',
+					label: 'Review exported master',
+					detail: 'Review the exported master and playlist.',
 					artifactHref: wheelArtifactHref
 				}
 			: {
-					label: readyForFinal
-						? 'Finalize and prepare OCME handoff'
-						: 'Open final review',
+					label: readyForFinal ? 'Review delivery options' : 'Open final review',
 					detail: readyForFinal
 						? 'The master wheel is approved for export'
 						: 'Resolve holds and complete Final Sign-off',
@@ -585,17 +618,21 @@
 		}
 		if (action.finalReview) openFinalReview();
 		else if (action.station) {
-			if (onNavigateStation) onNavigateStation(action.station, action.tab ? { tab: action.tab } : undefined);
+			if (onNavigateStation)
+				onNavigateStation(action.station, action.tab ? { tab: action.tab } : undefined);
 			else navigate(action.station);
 		}
 	}
 </script>
 
 <div class="home-dashboard" class:loading>
+	<StudioIntroduction openInbox={() => onNavigateStation?.('inbox', { tab: 'submissions' })} />
+	{#if showDirector}<HomeIntake
+			onManage={() => onNavigateStation?.('settings', { tab: 'automation' })}
+		/>{/if}
+
 	{#if loading}
 		<div class="home-skeleton" aria-busy="true" aria-label="Loading production overview">
-			<h1 class="sr-only">Weekly production home</h1>
-			<div class="skeleton hero-skeleton"></div>
 			<div class="skeleton rail-skeleton"></div>
 			<div class="skeleton-grid">
 				<div class="skeleton-col">
@@ -609,32 +646,20 @@
 			</div>
 		</div>
 	{:else}
-		<header class="home-hero" data-oaei-target="inbox-overview-hero">
-			<div class="hero-copy">
-				<p class="eyebrow">SHOWRUNNER MEDIA STUDIO · WEEKLY PRODUCTION</p>
-				<h1>Every video. One broadcast. Ready to air.</h1>
-				<p class="lede">
-					One production desk for intake, SIGNAL-validated labels, the compilation, Operator/Curator
-					Final Sign-off and the OCME playlist.
-				</p>
-				<div class="hero-actions">
-					<Button variant="primary" onclick={() => navigate('branding')}>
-						Review incoming labels
-					</Button>
-					<Button variant="secondary" onclick={() => navigate('compiler')}>
-						Open Show Compiler
-					</Button>
-				</div>
-			</div>
-			<div class="hero-week">
-				<span class="week-label">{weekLabel}</span>
-				<strong>
-					{failures.branding
-						? 'Label data unavailable'
-						: `${approvedReal} of ${realItems.length} labels approved`}
-				</strong>
-				<span>{readyForFinal ? 'Ready for final export' : 'Final export held for review'}</span>
-			</div>
+		<header class="week-summary">
+			<h2>{weekLabel}</h2>
+			<span
+				>{failures.branding
+					? 'Label data unavailable'
+					: `${approvedReal} of ${realItems.length} labels approved`}</span
+			>
+			<span class:cleared={readyForFinal}
+				>{readyForFinal
+					? 'Ready for final export'
+					: savedShows.length && !currentDraft
+						? 'Review status by show'
+						: 'Awaiting final review'}</span
+			>
 		</header>
 
 		{#if hasFailure}
@@ -654,7 +679,11 @@
 			</div>
 		{/if}
 
-		<ol class="stage-rail" aria-label="Weekly production stages" data-oaei-target="inbox-overview-stages">
+		<ol
+			class="stage-rail"
+			aria-label="Weekly production stages"
+			data-oaei-target="inbox-overview-stages"
+		>
 			{#each stages as stage (stage.number)}
 				<li class="stage {stage.state}">
 					<div class="stage-number">{stage.number}</div>
@@ -671,65 +700,97 @@
 
 		<div class="home-grid">
 			<div class="home-main">
-				<section
-					class="home-card current-show"
-					aria-label="Current weekly compilation"
-					data-oaei-target="inbox-overview-current-show"
-				>
-					<div class="card-heading">
-						<div>
-							<p class="eyebrow">CURRENT SHOW</p>
-							<h2>
-								{currentDraft?.title ??
-									(failures.drafts ? 'Compilation drafts unavailable' : 'No compilation draft yet')}
-							</h2>
+				{#if savedShows.length}
+					<section class="home-card" aria-label="Show Compiler library">
+						<div class="card-heading">
+							<div>
+								<p class="eyebrow">Show Compiler</p>
+								<h2>{showCount}</h2>
+							</div>
+							<Button variant="secondary" size="sm" onclick={() => void load()} disabled={loading}
+								>Refresh</Button
+							>
 						</div>
-						{#if currentRecord}<span class="revision">REV {currentRecord.revision}</span>{/if}
-					</div>
-					{#if currentDraft}
-						<div class="show-metrics">
-							<div><strong>{currentDraft.clips.length}</strong> <span>videos</span></div>
-							<div>
-								<strong>{formatDuration(activeListItem?.durationSeconds ?? 0)}</strong>
-								<span>runtime</span>
-							</div>
-							<div>
-								<strong>{currentDraftHoldClips}</strong>
-								<span
-									>{currentDraftHoldClips === 1 ? 'clip with holds' : 'clips with holds'}</span
-								>
-							</div>
-							<div>
-								<strong>{readyForFinal ? 'Ready' : 'Held'}</strong> <span>final review</span>
-							</div>
+						<div class="shows">
+							{#each savedShows as show (show.id)}
+								{@const count = show.items?.length || show.clipIds?.length || 0}
+								<button type="button" class="show-entry" onclick={() => openShow(show.id)}>
+									<strong>{show.title || show.name || show.id}</strong>
+									<span>{count} {count === 1 ? 'cue' : 'cues'}</span>
+									<span class="resume">Open <span aria-hidden="true">→</span></span>
+								</button>
+							{/each}
 						</div>
-						<div class="show-footer">
-							<span class="hint">Source branding is preserved in the wheel.</span>
-							<Button variant="secondary" size="sm" onclick={openFinalReview}>
-								{readyForFinal
-									? 'Finalize and prepare OCME handoff'
-									: 'Open final review'}
+					</section>
+				{:else if showListUnavailable && !currentDraft}
+					<section class="home-card" aria-label="Show Compiler library">
+						<h2>Show library unavailable</h2>
+						<p class="empty-copy">Check the working storage connection, then refresh.</p>
+						<Button variant="secondary" size="sm" onclick={() => void load()} disabled={loading}
+							>Retry</Button
+						>
+					</section>
+				{/if}
+				{#if currentDraft || (!savedShows.length && !showListUnavailable)}
+					<section
+						class="home-card current-show"
+						aria-label="Current weekly compilation"
+						data-oaei-target="inbox-overview-current-show"
+					>
+						<div class="card-heading">
+							<div>
+								<p class="eyebrow">CURRENT SHOW</p>
+								<h2>
+									{currentDraft?.title ??
+										(failures.drafts
+											? 'Compilation drafts unavailable'
+											: 'No compilation draft yet')}
+								</h2>
+							</div>
+							{#if currentRecord}<span class="revision">REV {currentRecord.revision}</span>{/if}
+						</div>
+						{#if currentDraft}
+							<div class="show-metrics">
+								<div><strong>{currentDraft.clips.length}</strong> <span>videos</span></div>
+								<div>
+									<strong>{formatDuration(activeListItem?.durationSeconds ?? 0)}</strong>
+									<span>runtime</span>
+								</div>
+								<div>
+									<strong>{currentDraftHoldClips}</strong>
+									<span>{currentDraftHoldClips === 1 ? 'clip with holds' : 'clips with holds'}</span
+									>
+								</div>
+								<div>
+									<strong>{readyForFinal ? 'Ready' : 'Held'}</strong> <span>final review</span>
+								</div>
+							</div>
+							<div class="show-footer">
+								<span class="hint">Source branding is preserved in the wheel.</span>
+								<Button variant="secondary" size="sm" onclick={openFinalReview}>
+									{readyForFinal ? 'Review delivery options' : 'Open final review'}
+								</Button>
+							</div>
+						{:else if failures.drafts}
+							<p class="empty-copy">
+								The compilation draft list could not be loaded: {failures.drafts}
+							</p>
+							<Button variant="secondary" size="sm" onclick={() => void load()} disabled={loading}>
+								Retry
 							</Button>
-						</div>
-					{:else if failures.drafts}
-						<p class="empty-copy">
-							The compilation draft list could not be loaded: {failures.drafts}
-						</p>
-						<Button variant="secondary" size="sm" onclick={() => void load()} disabled={loading}>
-							Retry
-						</Button>
-					{:else}
-						<p class="empty-copy">
-							No compilation draft exists yet. Open Show Compiler to assemble this week's running
-							order, or ask the Co-Drive agent to start one for you.
-						</p>
-						<Button variant="secondary" size="sm" onclick={() => navigate('compiler')}>
-							Open Show Compiler
-						</Button>
-					{/if}
-				</section>
-
-				<section class="home-card" aria-label="Next actions" data-oaei-target="inbox-overview-next-actions">
+						{:else}
+							<p class="empty-copy">Open Show Compiler to start this week’s running order.</p>
+							<Button variant="secondary" size="sm" onclick={() => navigate('compiler')}>
+								Open Show Compiler
+							</Button>
+						{/if}
+					</section>
+				{/if}
+				<section
+					class="home-card"
+					aria-label="Next actions"
+					data-oaei-target="inbox-overview-next-actions"
+				>
 					<div class="card-heading"><h2>Next actions</h2></div>
 					<div class="action-list">
 						{#each nextActions as action (action.label)}
@@ -761,8 +822,8 @@
 						<p class="empty-copy">Re-brand activity unavailable: {failures.jobs}</p>
 					{:else}
 						<p class="empty-copy">
-							No re-brand job has run yet. Approved labels can be re-branded from the Brand &amp; Label
-							station.
+							No re-brand job has run yet. Approved labels can be re-branded from the Brand &amp;
+							Label station.
 						</p>
 					{/if}
 					<div class="activity-row">
@@ -775,7 +836,9 @@
 										? `Master wheel lookup unavailable: ${failures.wheel}`
 										: currentRecord
 											? 'No master wheel exported for this compilation yet'
-											: 'Open a compilation draft to see its master wheel'}
+											: savedShows.length
+												? 'Check master status in Master & Deliver'
+												: 'Open a compilation draft to see its master wheel'}
 							</span>
 						</div>
 						{#if latestWheel}
@@ -889,32 +952,6 @@
 						<span><kbd>⌘</kbd><kbd>.</kbd> Agent Co-Drive</span>
 					</div>
 				</section>
-
-				<section class="home-card" aria-label="Production guide">
-					<div class="card-heading"><h2>How to use this desk</h2></div>
-					<ol class="guide-list">
-						<li>
-							<strong>Review labels</strong><span
-								>Validate titles and creators with SIGNAL, then approve.</span
-							>
-						</li>
-						<li>
-							<strong>Build the compilation</strong><span
-								>Open the NLE and place the approved branded videos.</span
-							>
-						</li>
-						<li>
-							<strong>Final Sign-off</strong><span
-								>Resolve holds, tune transitions and audio, then approve as Operator and Curator.</span
-							>
-						</li>
-						<li>
-							<strong>Finalize</strong><span
-								>Render the master wheel and hand off the OCME playlist.</span
-							>
-						</li>
-					</ol>
-				</section>
 			</aside>
 		</div>
 	{/if}
@@ -922,6 +959,7 @@
 
 <style>
 	.home-dashboard {
+		container: overview / inline-size;
 		height: 100%;
 		overflow: auto;
 		padding: 1.25rem 1.5rem 2rem;
@@ -930,7 +968,6 @@
 			radial-gradient(circle at 12% 0%, var(--color-accent-interactive-soft), transparent 32rem),
 			var(--color-surface-bg);
 	}
-	.home-hero,
 	.home-card,
 	.stage-rail,
 	.home-error {
@@ -938,17 +975,23 @@
 		background: var(--color-surface-card);
 		border-radius: var(--radius-xl);
 	}
-	.home-hero {
+	.week-summary {
 		display: flex;
-		justify-content: space-between;
-		gap: 1rem;
-		padding: 1.4rem 1.5rem;
-		background:
-			linear-gradient(120deg, var(--color-accent-interactive-soft), transparent 55%),
-			var(--color-surface-card);
+		align-items: center;
+		gap: 0.5rem 1.2rem;
+		flex-wrap: wrap;
+		color: var(--color-text-secondary);
+		font-size: var(--text-sm);
+		margin-top: 1.3rem;
 	}
-	.hero-copy {
-		max-width: 52rem;
+	.week-summary h2 {
+		font-size: var(--text-lg);
+		color: var(--color-text-primary);
+		margin: 0 auto 0 0;
+		letter-spacing: -0.02em;
+	}
+	.week-summary .cleared {
+		color: var(--color-status-ok);
 	}
 	.eyebrow {
 		margin: 0 0 0.35rem;
@@ -956,46 +999,6 @@
 		font-size: var(--text-2xs);
 		font-weight: var(--weight-bold);
 		letter-spacing: var(--tracking-wide);
-	}
-	.home-hero h1 {
-		margin: 0;
-		font-size: var(--text-2xl);
-		line-height: var(--leading-tight);
-		letter-spacing: var(--tracking-tight);
-	}
-	.lede {
-		max-width: 64ch;
-		margin: 0.55rem 0 0;
-		color: var(--color-text-secondary);
-		font-size: var(--text-sm);
-	}
-	.hero-actions {
-		display: flex;
-		gap: 0.5rem;
-		flex-wrap: wrap;
-		margin-top: 1rem;
-	}
-	.hero-week {
-		display: grid;
-		align-content: center;
-		gap: 0.2rem;
-		min-width: 15rem;
-		padding: 0.8rem 1rem;
-		border-left: 1px solid var(--color-border-subtle);
-	}
-	.hero-week strong {
-		font-size: var(--text-lg);
-		font-variant-numeric: tabular-nums;
-	}
-	.hero-week span {
-		color: var(--color-text-muted);
-		font-size: var(--text-xs);
-	}
-	.hero-week .week-label {
-		color: var(--color-accent-interactive);
-		font-weight: var(--weight-bold);
-		letter-spacing: var(--tracking-wide);
-		text-transform: uppercase;
 	}
 	.home-error {
 		margin-top: 0.7rem;
@@ -1065,25 +1068,52 @@
 		min-width: 0;
 	}
 	.stage-copy strong {
-		font-size: var(--text-xs);
+		font-size: var(--text-sm);
+		font-weight: var(--weight-semibold);
 	}
 	.stage-copy span {
 		color: var(--color-text-muted);
-		font-size: var(--text-2xs);
+		font-size: var(--text-xs);
 		line-height: var(--leading-snug);
+	}
+	.stage {
+		position: relative;
+		align-content: space-between;
+		transition: background var(--duration-fast) var(--ease-standard);
+	}
+	.stage:hover,
+	.stage:focus-within {
+		background: var(--color-surface-raised);
 	}
 	.stage-action {
 		grid-column: 2;
 		justify-self: start;
-		margin-top: 0.25rem;
-		padding: 0;
-		border: 0;
-		background: transparent;
-		color: var(--color-accent-interactive);
+		align-self: end;
+		display: flex;
+		align-items: center;
+		gap: 0.35rem;
 		font: inherit;
-		font-size: var(--text-2xs);
+		font-size: var(--text-xs);
+		font-weight: var(--weight-semibold);
+		color: var(--color-accent-interactive);
 		cursor: pointer;
-		text-decoration: underline;
+		text-align: left;
+		background: transparent;
+		border: none;
+		padding: 0.35rem 0 0.1rem;
+	}
+	.stage-action::after {
+		content: '↗';
+		font-size: 1.05em;
+	}
+	.stage-action::before {
+		position: absolute;
+		inset: 0;
+		content: '';
+	}
+	.stage-action:focus-visible::before {
+		outline: 2px solid var(--color-accent-interactive);
+		outline-offset: -3px;
 	}
 	.home-grid {
 		display: grid;
@@ -1096,6 +1126,42 @@
 	.home-side {
 		display: grid;
 		gap: 0.8rem;
+	}
+	.shows {
+		display: grid;
+		margin-top: 0.55rem;
+	}
+	.show-entry {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr) auto auto;
+		gap: 0.9rem;
+		width: 100%;
+		font: inherit;
+		font-size: var(--text-sm);
+		font-variant-numeric: tabular-nums;
+		padding: 0.85rem 0.4rem;
+		text-align: left;
+		align-items: center;
+		cursor: pointer;
+		border: none;
+		border-top: 1px solid var(--color-border-subtle);
+		background: transparent;
+		color: var(--color-text-muted);
+	}
+	.show-entry strong {
+		font-weight: var(--weight-medium);
+		color: var(--color-text-primary);
+		text-overflow: ellipsis;
+		overflow: hidden;
+		white-space: nowrap;
+	}
+	.show-entry:hover,
+	.show-entry:focus-visible {
+		background: var(--color-accent-interactive-soft);
+	}
+	.resume {
+		color: var(--color-accent-interactive);
+		font-weight: var(--weight-semibold);
 	}
 	.home-card {
 		padding: 1rem;
@@ -1307,23 +1373,7 @@
 		font-family: var(--font-mono);
 		font-size: var(--text-2xs);
 	}
-	.guide-list {
-		display: grid;
-		gap: 0.45rem;
-		margin: 0;
-		padding-left: 1rem;
-		font-size: var(--text-xs);
-	}
-	.guide-list li {
-		color: var(--color-text-secondary);
-	}
-	.guide-list strong {
-		display: block;
-		color: var(--color-text-primary);
-	}
-	.guide-list span {
-		color: var(--color-text-muted);
-	}
+
 	.activity-row-split {
 		grid-template-columns: minmax(0, 1fr) auto;
 		align-items: center;
@@ -1356,9 +1406,7 @@
 		background-size: 200% 100%;
 		animation: homeShimmer 1.4s linear infinite;
 	}
-	.hero-skeleton {
-		height: 9rem;
-	}
+
 	.rail-skeleton {
 		height: 5rem;
 		margin-top: 0.8rem;
@@ -1379,21 +1427,19 @@
 			animation: none;
 		}
 	}
-	@media (max-width: 1100px) {
-		.home-hero {
-			flex-direction: column;
-		}
-		.hero-week {
-			border-left: 0;
-			border-top: 1px solid var(--color-border-subtle);
-			padding-left: 0;
-		}
+	@container overview (max-width: 62rem) {
 		.stage-rail {
 			grid-template-columns: 1fr;
 		}
 		.stage {
+			grid-template-columns: auto minmax(0, 1fr) auto;
+			align-items: center;
 			border-right: 0;
 			border-bottom: 1px solid var(--color-border-subtle);
+		}
+		.stage-action {
+			grid-column: 3;
+			align-self: center;
 		}
 		.stage:last-child {
 			border-bottom: 0;
@@ -1403,13 +1449,19 @@
 			grid-template-columns: 1fr;
 		}
 	}
+	@container overview (max-width: 33rem) {
+		.stage {
+			grid-template-columns: auto minmax(0, 1fr);
+		}
+		.stage-action {
+			grid-column: 2;
+		}
+	}
 	@media (max-width: 640px) {
 		.home-dashboard {
 			padding: 0.75rem;
 		}
-		.home-hero h1 {
-			font-size: var(--text-2xl);
-		}
+
 		.show-metrics {
 			grid-template-columns: repeat(2, minmax(0, 1fr));
 		}

@@ -16,6 +16,7 @@
 
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import {
 	chmodSync,
 	copyFileSync,
@@ -202,7 +203,7 @@ export async function stagePortableNode(destPath) {
 	return resolvedDest;
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === resolve(new URL(import.meta.url).pathname)) {
+if (process.argv[1] && resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url))) {
 	const dest = process.argv[2];
 	if (!dest) {
 		console.error('Usage: node scripts/stage-portable-node.mjs <dest-path>');

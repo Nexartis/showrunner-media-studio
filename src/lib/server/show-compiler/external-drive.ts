@@ -179,6 +179,27 @@ function parseArtistAndTitle(fileName: string, folder: string): { artist: string
 	};
 }
 
+/** Branded exports can have opaque storage names. Tags supply display text only. */
+export function externalDriveCredits(
+	fileName: string,
+	folder: string,
+	tags?: Record<string, unknown>
+) {
+	const fallback = parseArtistAndTitle(fileName, folder);
+	const field = (name: string) => {
+		const value = Object.entries(tags ?? {}).find(([key]) => key.toLowerCase() === name)?.[1];
+		if (typeof value !== 'string') return '';
+		const clean = value.replace(/\s+/gu, ' ').trim();
+		return clean.length <= 240 && !/\p{Cc}/u.test(clean) ? clean : '';
+	};
+	const credit = field('artist');
+	return {
+		title: field('title') || fallback.title,
+		artist: credit || fallback.artist,
+		allowCreatorLookup: !credit || credit.toLowerCase() === fallback.artist.toLowerCase()
+	};
+}
+
 function isSafeSingleFolderName(folder: string): boolean {
 	if (!folder) return true;
 	if (folder === 'Root Library') return true;
@@ -477,6 +498,7 @@ function sha256FileStream(filePath: string): Promise<string> {
 }
 
 export async function probeExternalDriveVideo(filePath: string): Promise<{
+	allowCreatorLookup: boolean;
 	durationSeconds: number;
 	width: number;
 	height: number;
@@ -518,7 +540,7 @@ export async function probeExternalDriveVideo(filePath: string): Promise<{
 			'-v',
 			'error',
 			'-show_entries',
-			'format=duration:stream=codec_type,codec_name,width,height,r_frame_rate,duration',
+			'format=duration:format_tags=artist,title:stream=codec_type,codec_name,width,height,r_frame_rate,duration',
 			'-of',
 			'json',
 			real
@@ -526,7 +548,7 @@ export async function probeExternalDriveVideo(filePath: string): Promise<{
 		{ encoding: 'utf8', timeout: 25_000, maxBuffer: 1024 * 1024 }
 	);
 	const parsed = JSON.parse(stdout) as {
-		format?: { duration?: string };
+		format?: { duration?: string; tags?: Record<string, unknown> };
 		streams?: Array<{
 			codec_type?: string;
 			codec_name?: string;
@@ -555,13 +577,18 @@ export async function probeExternalDriveVideo(filePath: string): Promise<{
 	const sha256 = await sha256FileStream(real);
 	const rel = relative(realRoot, real);
 	const folder = rel.includes(sep) ? rel.split(sep)[0] : 'Root Library';
-	const { artist, title } = parseArtistAndTitle(basename(real), folder);
+	const { artist, title, allowCreatorLookup } = externalDriveCredits(
+		basename(real),
+		folder,
+		parsed.format?.tags
+	);
 	const isBumper =
 		folder.toLowerCase().includes('bumper') ||
 		BUMPER_HINT_RE.test(basename(real)) ||
 		durationSeconds < 45;
 
 	return {
+		allowCreatorLookup,
 		durationSeconds,
 		width: video.width,
 		height: video.height,

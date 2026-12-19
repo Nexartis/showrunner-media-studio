@@ -316,7 +316,7 @@
 	<div class="finishing-heading">
 		<div>
 			<span>FINISHING</span>
-			<h2 id="finishing-title">Overlay &amp; delivery treatment</h2>
+			<h2 id="finishing-title">Overlays and delivery settings</h2>
 			<p>Place approved artwork and type, then lock the delivery treatment.</p>
 		</div>
 		<strong>{normalized.overlays.length} layer{normalized.overlays.length === 1 ? '' : 's'}</strong>

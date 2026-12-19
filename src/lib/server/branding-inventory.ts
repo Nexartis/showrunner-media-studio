@@ -1,18 +1,22 @@
 // SPDX-License-Identifier: MIT
+import { protectedDigests, isPreviewOnly } from './director-guard';
 import { createHash } from 'node:crypto';
 import {
 	closeSync,
+	createReadStream,
 	existsSync,
 	mkdirSync,
 	openSync,
 	readFileSync,
 	readSync,
 	readdirSync,
+	realpathSync,
 	renameSync,
 	statSync,
 	writeFileSync
 } from 'node:fs';
-import { basename, dirname, join, resolve } from 'node:path';
+import { stat } from 'node:fs/promises';
+import { basename, dirname, extname, join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { extractSocialHandles } from '../../../packages/signal-core/src/index';
 import { lookupCreatorAttribution } from './creator-attributions';
@@ -67,6 +71,7 @@ export interface BrandingInventoryItem {
 }
 
 interface HashCacheEntry {
+	videoProbeV1?: ProbeResult;
 	size: number;
 	mtimeMs: number;
 	sha256: string;
@@ -126,12 +131,12 @@ export function sha256FileSync(filePath: string): string {
 	return hash.digest('hex');
 }
 
-function contentSha(
+function cachedSha(
 	filePath: string,
 	size: number,
 	mtimeMs: number,
 	cache: Record<string, HashCacheEntry>
-): string {
+): string | undefined {
 	const cached = cache[filePath];
 	if (
 		cached &&
@@ -141,8 +146,69 @@ function contentSha(
 	) {
 		return cached.sha256;
 	}
+}
+
+function contentSha(
+	filePath: string,
+	size: number,
+	mtimeMs: number,
+	cache: Record<string, HashCacheEntry>
+): string {
+	const hit = cachedSha(filePath, size, mtimeMs, cache);
+	if (hit) return hit;
 	const sha256 = sha256FileSync(filePath);
 	cache[filePath] = { size, mtimeMs, sha256 };
+	return sha256;
+}
+
+function rememberHash(filePath: string, entry: HashCacheEntry): void {
+	try {
+		// Merge after the asynchronous read, preserving entries added while it ran.
+		const cache = loadHashCache();
+		cache[filePath] = entry;
+		saveHashCache(cache);
+	} catch {
+		// A read-only cache must not fail a download or a catalog scan.
+	}
+}
+
+/** A completed download already has a digest from its write or verification pass. */
+export function rememberDownloadHash(path: string, bytes: number, sha256: string): void {
+	if (!process.env.MEDIA_STUDIO_BRANDING_HASH_CACHE || !/^[a-f0-9]{64}$/.test(sha256)) return;
+	try {
+		const filePath = realpathSync(path);
+		const file = statSync(filePath);
+		if (!file.isFile() || !bytes || file.size !== bytes) return;
+		rememberHash(filePath, { size: file.size, mtimeMs: file.mtimeMs, sha256 });
+	} catch {
+		// Files can be archived or disconnected before the notification is handled.
+	}
+}
+
+/** Inventory and status only. Render, upload and approval checks still read the bytes. */
+export async function inventoryFileSha256(filePath: string): Promise<string> {
+	const before = await stat(filePath);
+	if (!before.isFile()) throw new Error('Expected a media file');
+	const { size, mtimeMs } = before;
+	const hit = cachedSha(filePath, size, mtimeMs, loadHashCache());
+	if (hit) return hit;
+
+	// A cold multi-GB SMB read must not block the desktop queue or its watchdogs.
+	const hash = createHash('sha256');
+	const stream = createReadStream(filePath, { highWaterMark: 1024 * 1024 });
+	for await (const chunk of stream) hash.update(chunk);
+	const after = await stat(filePath);
+	if (
+		stream.bytesRead !== size ||
+		after.size !== size ||
+		after.mtimeMs !== mtimeMs ||
+		after.ctimeMs !== before.ctimeMs ||
+		after.dev !== before.dev ||
+		after.ino !== before.ino
+	)
+		throw new Error('Media changed during inventory');
+	const sha256 = hash.digest('hex');
+	rememberHash(filePath, { size, mtimeMs, sha256 });
 	return sha256;
 }
 
@@ -221,6 +287,8 @@ function inferLabel(fileName: string): BrandingInventoryLabel {
 }
 
 interface SidecarMeta {
+	sourceType?: string;
+	registryContentStatus?: string;
 	title?: string;
 	description?: string;
 	creatorName?: string;
@@ -449,6 +517,25 @@ export function clearBrandingProbeCache(): void {
 	probeCache.clear();
 }
 
+// A cold start can otherwise run synchronous ffprobe on every network file.
+// Reuse only complete video metadata paired with the current inventory digest.
+// Always re-read tags and eligibility. Never persist errors or media bytes.
+function reusableVideo(value?: ProbeResult): value is ProbeResult {
+	return Boolean(
+		value &&
+			value.error === null &&
+			typeof value.codec === 'string' &&
+			value.codec.length &&
+			(value.audioCodec === null || typeof value.audioCodec === 'string') &&
+			Number.isInteger(value.width) &&
+			Number.isInteger(value.height) &&
+			(value.width ?? 0) > 0 &&
+			(value.height ?? 0) > 0 &&
+			Number.isFinite(value.durationSeconds) &&
+			(value.durationSeconds ?? 0) > 0
+	);
+}
+
 function probe(filePath: string, size: number, mtimeMs: number): ProbeResult {
 	const cached = probeCache.get(filePath);
 	if (cached && cached.size === size && cached.mtimeMs === mtimeMs) {
@@ -564,36 +651,56 @@ function probe(filePath: string, size: number, mtimeMs: number): ProbeResult {
 /** Clips shorter than 45 seconds default to the handle-only bumper label treatment. */
 export const BUMPER_MAX_DURATION_SECONDS = 30;
 
-export function findBrandedPath(root: string, fileName: string): string | null {
-	const stem = fileName.replace(/(\.mp4|\.mov|\.m4v)$/i, '');
-	let entries: Array<{ name: string; isDirectory: () => boolean }>;
+const BRAND_SUFFIXES = [
+	'__short-episodic.mp4',
+	'__bumper.mp4',
+	'__collection-standard.mp4',
+	'__music-video.mp4'
+];
+
+// Enumerate each output folder once per inventory. On SMB, probing four hypothetical
+// paths per directory per clip can generate thousands of synchronous network calls.
+export function indexBrandedPaths(root: string): ReadonlyMap<string, string> {
+	const outputs = new Map<string, string>();
+	let dirs;
 	try {
-		entries = readdirSync(root, { withFileTypes: true });
+		dirs = readdirSync(root, { withFileTypes: true })
+			.filter((entry) => entry.isDirectory() && entry.name.startsWith('_branded'))
+			.sort((a, b) => b.name.localeCompare(a.name));
 	} catch {
-		// An unreadable intake root yields no prior branded output; the review row
-		// still renders from the source file and the curator sees `branded: false`.
-		return null;
+		return outputs;
 	}
-	const brandedDirs = entries
-		.filter((entry) => entry.isDirectory() && entry.name.startsWith('_branded'))
-		.sort((a, b) => b.name.localeCompare(a.name));
-	for (const entry of brandedDirs) {
-		for (const suffix of [
-			'__short-episodic.mp4',
-			'__bumper.mp4',
-			'__collection-standard.mp4',
-			'__music-video.mp4'
-		]) {
-			const candidate = join(root, entry.name, `${stem}${suffix}`);
-			if (!existsSync(candidate)) continue;
-			try {
-				if (statSync(candidate).size > 0) return candidate;
-			} catch {
-				// Skip unreadable or vanished output
+	for (const entry of dirs) {
+		const dir = join(root, entry.name);
+		let files;
+		try {
+			files = readdirSync(dir, { withFileTypes: true }).filter((file) => file.isFile());
+		} catch {
+			continue;
+		}
+		for (const suffix of BRAND_SUFFIXES) {
+			for (const file of files) {
+				if (!file.name.endsWith(suffix)) continue;
+				const stem = file.name.slice(0, -suffix.length).normalize('NFC');
+				if (outputs.has(stem)) continue;
+				const candidate = join(dir, file.name);
+				try {
+					if (statSync(candidate).size > 0) outputs.set(stem, candidate);
+				} catch {
+					/* Skip a vanished or unreadable output. */
+				}
 			}
 		}
 	}
-	return null;
+	return outputs;
+}
+
+export function findBrandedPath(
+	root: string,
+	fileName: string,
+	outputs = indexBrandedPaths(root)
+): string | null {
+	return outputs.get(fileName.replace(/(\.mp4|\.mov|\.m4v)$/i, '').normalize('NFC')) ?? null;
 }
 
 function collectVideoFiles(root: string, maxDepth = 4): Array<{ name: string; filePath: string }> {
@@ -631,16 +738,26 @@ function collectVideoFiles(root: string, maxDepth = 4): Array<{ name: string; fi
 
 export function scanIncomingVideos(
 	root: string,
-	options: { artifactRoot?: string } = {}
+	options: { artifactRoot?: string; brandedPaths?: ReadonlyMap<string, string> } = {}
 ): {
 	root: string;
 	manifestPath: string | null;
 	items: BrandingInventoryItem[];
+	excluded: { audioOnly: number; previewOnly: number };
+	excludedStems: string[];
 } {
 	const manifest = loadManifest(root);
 	const hashCache = loadHashCache();
 	let hashCacheDirty = false;
 	const entries = collectVideoFiles(root);
+	const protectedFiles = protectedDigests();
+	const excluded = { audioOnly: 0, previewOnly: 0 };
+	const excludedStems = new Set<string>();
+	const recordExcludedStem = (filePath: string) => {
+		excludedStems.add(basename(filePath, extname(filePath)).normalize('NFC'));
+	};
+	const restricted = new Set<string>();
+	const brandedPaths = options.brandedPaths ?? indexBrandedPaths(root);
 
 	const items: BrandingInventoryItem[] = [];
 	for (const entry of entries) {
@@ -653,8 +770,13 @@ export function scanIncomingVideos(
 			continue;
 		}
 		const sidecar = readSidecarMeta(filePath);
-		const probeResult =
-			stat.size > 0
+		const before = hashCache[filePath];
+		const savedProbe = cachedSha(filePath, stat.size, stat.mtimeMs, hashCache)
+			? before?.videoProbeV1
+			: undefined;
+		const probeResult = reusableVideo(savedProbe)
+			? savedProbe
+			: stat.size > 0
 				? probe(filePath, stat.size, stat.mtimeMs)
 				: {
 						durationSeconds: null,
@@ -664,15 +786,46 @@ export function scanIncomingVideos(
 						audioCodec: null,
 						error: 'zero_byte_source'
 					};
-		const before = hashCache[filePath];
+		// A legacy .mp4 extension can wrap a WAV submission. Keep probe errors
+		// visible for repair, and keep silent video bumpers in the queue.
+		if (
+			!probeResult.error &&
+			probeResult.audioCodec &&
+			!probeResult.codec &&
+			!probeResult.width &&
+			!probeResult.height
+		) {
+			excluded.audioOnly += 1;
+			recordExcludedStem(filePath);
+			continue;
+		}
 		let hash: string;
 		try {
 			hash = contentSha(filePath, stat.size, stat.mtimeMs, hashCache);
 		} catch {
 			continue;
 		}
-		if (!before || before.sha256 !== hash) hashCacheDirty = true;
+		if (before !== hashCache[filePath]) hashCacheDirty = true;
+		if (savedProbe !== probeResult && reusableVideo(probeResult)) {
+			hashCache[filePath]!.videoProbeV1 = probeResult;
+			hashCacheDirty = true;
+		}
 		const label = labelFor(filePath, entry.name, manifest, sidecar);
+		if (
+			isPreviewOnly(
+				{
+					...sidecar,
+					title: [sidecar?.title, label.title].join(' '),
+					filePath,
+					sourceSha256: hash
+				},
+				protectedFiles
+			)
+		) {
+			restricted.add(hash);
+			recordExcludedStem(filePath);
+			continue;
+		}
 		const classified = classifyContentTemplateAndTags({
 			title: label.title,
 			fileName: entry.name,
@@ -711,9 +864,7 @@ export function scanIncomingVideos(
 					: null,
 			description: typeof sidecar?.description === 'string' ? sidecar.description : null,
 			keywords: Array.isArray(sidecar?.keywords)
-				? sidecar.keywords
-						.map((kw) => (typeof kw === 'string' ? kw.trim() : ''))
-						.filter(Boolean)
+				? sidecar.keywords.map((kw) => (typeof kw === 'string' ? kw.trim() : '')).filter(Boolean)
 				: typeof sidecar?.keywords === 'string' && sidecar.keywords.trim()
 					? sidecar.keywords
 							.split(',')
@@ -723,8 +874,7 @@ export function scanIncomingVideos(
 			suggestedContentTags: classified.contentTags,
 			contentDid: typeof sidecar?.contentDid === 'string' ? sidecar.contentDid : null,
 			creatorDid: typeof sidecar?.creatorDid === 'string' ? sidecar.creatorDid : null,
-			showrunnerName:
-				typeof sidecar?.showrunnerName === 'string' ? sidecar.showrunnerName : null,
+			showrunnerName: typeof sidecar?.showrunnerName === 'string' ? sidecar.showrunnerName : null,
 			showrunnerBaseUrl:
 				typeof sidecar?.showrunnerBaseUrl === 'string' ? sidecar.showrunnerBaseUrl : null,
 			contextFlags,
@@ -732,7 +882,7 @@ export function scanIncomingVideos(
 			modifiedAt: stat.mtime.toISOString(),
 			isTest: /(^invite[_-]|^temp[_-]|^test[_-]|dev[_-]test)/i.test(entry.name),
 			probeError: probeResult.error,
-			brandedPath: findBrandedPath(root, entry.name),
+			brandedPath: findBrandedPath(root, entry.name, brandedPaths),
 			label
 		});
 	}
@@ -741,6 +891,11 @@ export function scanIncomingVideos(
 	// under multiple contentDids never double up in Review, Show Compiler, or Cloud Sync.
 	const bySha = new Map<string, BrandingInventoryItem>();
 	for (const item of items) {
+		// A protected twin always wins, independent of traversal order.
+		if (restricted.has(item.sourceSha256)) {
+			recordExcludedStem(item.filePath);
+			continue;
+		}
 		const prev = bySha.get(item.sourceSha256);
 		if (!prev) {
 			bySha.set(item.sourceSha256, item);
@@ -748,9 +903,19 @@ export function scanIncomingVideos(
 		}
 		const score = (entry: BrandingInventoryItem) =>
 			(entry.brandedPath ? 4 : 0) + (entry.contentDid ? 2 : 0);
-		if (score(item) > score(prev) || (score(item) === score(prev) && item.modifiedAt > prev.modifiedAt)) {
+		if (
+			score(item) > score(prev) ||
+			(score(item) === score(prev) && item.modifiedAt > prev.modifiedAt)
+		) {
 			bySha.set(item.sourceSha256, item);
 		}
 	}
-	return { root, manifestPath: manifest.path, items: [...bySha.values()] };
+	excluded.previewOnly = restricted.size;
+	return {
+		root,
+		manifestPath: manifest.path,
+		items: [...bySha.values()],
+		excluded,
+		excludedStems: [...excludedStems]
+	};
 }

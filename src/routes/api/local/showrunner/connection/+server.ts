@@ -20,12 +20,28 @@ import {
 	toPublicDesktopSession,
 	upsertDesktopContentSource
 } from '$lib/server/local-showrunner-session';
+import {
+	inspectCatalogHealth,
+	repairCanonicalDids,
+	resolveShowCompilerOutDir
+} from '$lib/server/catalog-self-repair';
 import { getShowrunnerAutopilot } from '$lib/server/showrunner-autopilot';
 import { getShowrunnerDownloadManager } from '$lib/server/showrunner-downloads';
 import { completeShowrunnerPairing } from '$lib/server/showrunner-pairing-client';
 import { isResponse, localApiError, requireLocalControlPlane } from '../../_control-plane';
 
 const NO_STORE = { 'cache-control': 'no-store' } as const;
+
+function scheduleCatalogSelfRepair(fetchFn: typeof fetch): void {
+	if (process.env.MEDIA_STUDIO_DISABLE_AUTOPILOT === '1') return;
+	try {
+		const outDir = resolveShowCompilerOutDir(process.env);
+		if (!inspectCatalogHealth(outDir).needsRepair) return;
+		void repairCanonicalDids({ outDir, fetchFn, minIntervalMs: 60_000 }).catch(() => undefined);
+	} catch {
+		// Best-effort post-connect catalog self-repair.
+	}
+}
 
 export const GET: RequestHandler = async (event) => {
 	const context = requireLocalControlPlane(event);
@@ -134,6 +150,7 @@ export const POST: RequestHandler = async (event) => {
 			if (autopilot.getSnapshot().config.enabled) {
 				void autopilot.pollNow('boot');
 			}
+			scheduleCatalogSelfRepair(event.fetch);
 			return json({ ...result, retriedDownloads: retried }, { headers: NO_STORE });
 		}
 		return json(result, { headers: NO_STORE });
@@ -153,6 +170,7 @@ export const POST: RequestHandler = async (event) => {
 		if (autopilot.getSnapshot().config.enabled) {
 			void autopilot.pollNow('boot');
 		}
+		scheduleCatalogSelfRepair(event.fetch);
 		return json({ ok: true, session: result.session, retriedDownloads: retried }, { headers: NO_STORE });
 	}
 
@@ -189,6 +207,7 @@ export const POST: RequestHandler = async (event) => {
 		if (autopilot.getSnapshot().config.enabled) {
 			void autopilot.pollNow('boot');
 		}
+		scheduleCatalogSelfRepair(event.fetch);
 		return json(result, { headers: NO_STORE });
 	}
 
@@ -250,6 +269,7 @@ export const POST: RequestHandler = async (event) => {
 		if (autopilot.getSnapshot().config.enabled) {
 			void autopilot.pollNow('boot');
 		}
+		scheduleCatalogSelfRepair(event.fetch);
 		return json(
 			{ ok: true, session: toPublicDesktopSession(result.session), retriedDownloads: retried },
 			{ headers: NO_STORE }
@@ -284,6 +304,7 @@ export const POST: RequestHandler = async (event) => {
 		if (autopilot.getSnapshot().config.enabled) {
 			void autopilot.pollNow('boot');
 		}
+		scheduleCatalogSelfRepair(event.fetch);
 		return json(
 			{
 				ok: true,

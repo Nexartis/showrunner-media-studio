@@ -7,6 +7,26 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-18
+
+### Added
+
+- Open your inbox, saved shows and review queue from Production Home. A silent, chaptered tour walks through the workflow.
+- Choose verified working storage for downloads, renders, compilation drafts and research assets. Studio keeps credentials and local databases on the workstation.
+- Manage hourly intake from Settings on workstations linked to a director review service. Each workstation needs its own service connection.
+
+### Changed
+
+- Review pending labels, corrections and videos awaiting a render separately. A corrected preview keeps its review flag until the editor changes it.
+- Navigate the consolidated production and editorial tools with the keyboard, including in compact windows. Existing workspace links still open their destinations.
+- Reuse video metadata for unchanged files and recheck the identity of slow network volumes.
+
+### Fixed
+
+- Keep audio-only masters out of video review. Linked director workstations also protect preview-only originals and their duplicates.
+- Retain upload tags and creator identity, keep the platform in sync with the label, and reject incomplete render selections.
+- Preserve previous renders and require matching publication evidence before cleanup.
+
 ## [1.0.0] - 2026-12-11
 
 ### Added

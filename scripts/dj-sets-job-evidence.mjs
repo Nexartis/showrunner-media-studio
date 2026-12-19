@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 import { execFile } from 'node:child_process';
-import { open, readFile, readdir, writeFile } from 'node:fs/promises';
-import { join, relative } from 'node:path';
+import { open, readFile, readdir, realpath, writeFile } from 'node:fs/promises';
+import { join, relative, sep } from 'node:path';
 import { promisify } from 'node:util';
 
 const run = promisify(execFile);
@@ -120,6 +120,25 @@ export async function inspectRenderJob(logFile, { pending = false } = {}) {
 	return { status: 'failed', detail: 'render_job_runner_exited: the incomplete job runner is no longer active.', progress };
 }
 
+/** Accept exact match or a symlink alias resolving to the same log file inside `dir`.
+ * @param {unknown} recorded @param {string} logFile @param {string} dir */
+async function matchesLogReceiptPath(recorded, logFile, dir) {
+	if (typeof recorded !== 'string' || !recorded) return false;
+	if (recorded === logFile) return true;
+	try {
+		const [realRecorded, realExpected, realDir] = await Promise.all([
+			realpath(recorded),
+			realpath(logFile),
+			realpath(dir)
+		]);
+		if (realRecorded !== realExpected) return false;
+		const rel = relative(realDir, realRecorded);
+		return Boolean(rel) && rel !== '..' && !rel.startsWith('..' + sep);
+	} catch {
+		return false;
+	}
+}
+
 /** @param {string} out @param {Set<string>} pendingLogs */
 export async function listRenderJobs(out, pendingLogs) {
 	const dir = join(out, 'render-jobs');
@@ -137,7 +156,7 @@ export async function listRenderJobs(out, pendingLogs) {
 		const log = relative(out, logFile);
 		try {
 			const job = JSON.parse(await readFile(join(dir, name), 'utf8'));
-			if (job.schema !== schema || job.logFile !== logFile || !Array.isArray(job.comps) ||
+			if (job.schema !== schema || !(await matchesLogReceiptPath(job.logFile, logFile, dir)) || !Array.isArray(job.comps) ||
 				job.comps.some((/** @type {unknown} */ comp) => typeof comp !== 'string' || !/^comp-\d{2}$/u.test(comp))) throw new Error('Render receipt identity is invalid.');
 			const digests = Object.fromEntries((job.steps ?? []).flatMap((/** @type {{ compId?: string, args?: string[] }} */ step) => {
 				const index = step.args?.indexOf('--plan-digest') ?? -1;
@@ -187,7 +206,7 @@ export async function recoverActiveJobs(out) {
 			continue;
 		}
 		const comps = job?.activeComps ?? job?.comps;
-		if (job?.schema !== schema || job.logFile !== logFile || !Array.isArray(comps) ||
+		if (job?.schema !== schema || !(await matchesLogReceiptPath(job.logFile, logFile, dir)) || !Array.isArray(comps) ||
 			comps.some((id) => typeof id !== 'string' || !/^comp-\d{2}$/u.test(id))) {
 			console.warn(JSON.stringify({ class: 'render_job_evidence_invalid', file, reason: 'Job identity, location or working compilation set differs from its receipt.' }));
 			continue;

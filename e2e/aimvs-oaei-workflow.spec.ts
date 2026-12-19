@@ -317,8 +317,8 @@ test.describe('AIMVS Media Studio — End-to-End 5-Station & OAEI Workflow', () 
 		const fixture = createShowCompilerFixture();
 		await fixture.install(page);
 
-		// 2. Boot into default Station 4 (Show Compiler)
-		await page.goto('/');
+		// 2. Open the Show Compiler directly
+		await page.goto('/?station=compiler');
 		const nav = page.getByRole('navigation', { name: 'Showrunner workstation stations' });
 		await expect(nav.getByRole('button', { name: 'Show Compiler', exact: true })).toHaveAttribute(
 			'aria-current',
@@ -333,7 +333,9 @@ test.describe('AIMVS Media Studio — End-to-End 5-Station & OAEI Workflow', () 
 			.locator('.catalog-row', { hasText: 'Solar Echo' })
 			.getByRole('button', { name: 'Add to order' })
 			.click();
-		await expect.poll(() => fixture.savedUpdates.length, { timeout: 5_000 }).toBeGreaterThanOrEqual(1);
+		await expect
+			.poll(() => fixture.savedUpdates.length, { timeout: 5_000 })
+			.toBeGreaterThanOrEqual(1);
 		expect(fixture.savedUpdates[0]).toMatchObject({ revision: 1 });
 
 		// 4. Open Metadata Corrections drawer via cue overflow menu & close
@@ -369,7 +371,9 @@ test.describe('AIMVS Media Studio — End-to-End 5-Station & OAEI Workflow', () 
 		await expect(page).toHaveURL(/[?&]station=master\b/);
 		await expect(page.getByRole('heading', { name: 'Master and Deliver' })).toBeVisible();
 		await page.getByRole('tab', { name: /Broadcast & Sync/ }).click();
-		await expect(page.getByRole('heading', { name: /Broadcast Wheels and Delivery/i })).toBeVisible();
+		await expect(
+			page.getByRole('heading', { name: /Broadcast Wheels and Delivery/i })
+		).toBeVisible();
 
 		const masterA11y = await new AxeBuilder({ page })
 			.disableRules(['color-contrast', 'region'])
@@ -380,9 +384,9 @@ test.describe('AIMVS Media Studio — End-to-End 5-Station & OAEI Workflow', () 
 		await nav.getByRole('button', { name: 'Inbox & Sync', exact: true }).click();
 		const inboxTabs = page.getByRole('tablist', { name: 'Inbox and Sync views' });
 		await expect(inboxTabs.getByRole('tab', { name: 'Submissions' })).toBeVisible();
-		await inboxTabs.getByRole('tab', { name: 'Overview' }).click();
+		await page.getByRole('link', { name: 'Studio home' }).click();
 		await expect(
-			page.getByRole('heading', { name: 'Every video. One broadcast. Ready to air.' })
+			page.getByRole('heading', { name: 'Turn submissions into a show.' })
 		).toBeVisible();
 
 		await nav.getByRole('button', { name: 'Brand & Label', exact: true }).click();
