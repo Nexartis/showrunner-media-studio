@@ -522,6 +522,7 @@ export const showCompilerApi = {
 		channelId?: string | null;
 		channelName?: string | null;
 		publishToBroadcaster?: boolean;
+		syncBrandedLibrary?: boolean;
 		description?: string;
 	}) =>
 		apiJson<{
@@ -725,7 +726,12 @@ export const showCompilerApi = {
 		),
 	showrunnerCsvUrl: (compId: string, revision: number, digest: string) =>
 		`${SHOW_COMPILER_API_BASE}/showrunner-playlist?compId=${encodeURIComponent(compId)}&revision=${revision}&digest=${encodeURIComponent(digest)}&format=csv`,
-	prepareDeliveryPackage: (payload: { compId: string; revision: number; expectedDigest?: string }) =>
+	prepareDeliveryPackage: (payload: {
+		compId: string;
+		revision: number;
+		expectedDigest?: string;
+		syncBrandedLibrary?: boolean;
+	}) =>
 		apiJson<DeliveryPackageResult & { error?: string; message?: string }>('delivery-package', {
 			method: 'POST',
 			headers: { 'content-type': 'application/json' },
@@ -871,6 +877,28 @@ export const showCompilerApi = {
 	mediaUrlForPath: (filePath: string) =>
 		`${SHOW_COMPILER_API_BASE}/media?path=${encodeURIComponent(filePath)}`
 };
+
+export function stageLocalDelivery(payload: { compId: string; revision: number; expectedDigest?: string }) {
+	return showCompilerApi.prepareDeliveryPackage({ ...payload, syncBrandedLibrary: false });
+}
+
+export function deliveryChannelStatus(
+	record: Pick<CompilationBroadcastRecord, 'phase' | 'channelAttachStatus' | 'channelId'> | null,
+	channels: BroadcastChannelSummary[],
+	selectedId: string
+) {
+	const isLive = Boolean(
+		record?.phase === 'published_to_broadcaster' &&
+			record.channelAttachStatus === 'published' &&
+			record.channelId?.trim()
+	);
+	return {
+		isLive,
+		needsAttachment: record?.phase === 'ready_for_broadcast' ||
+			(record?.phase === 'published_to_broadcaster' && !isLive),
+		channel: channels.find((ch) => ch.id?.trim() && ch.id === selectedId) ?? null
+	};
+}
 
 export function masterReviewStatus(
 	comp: Pick<CompPlanSummary, 'matchesRender' | 'broadcastMaster'>,
