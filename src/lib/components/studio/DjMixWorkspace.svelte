@@ -12,6 +12,7 @@
 		type DjMixVisualRegion
 	} from '$lib/dj-mix/contracts';
 	import { brandingLinesForTrack } from '$lib/dj-mix/branding';
+	import { releaseMediaOnDestroy } from '$lib/studio/media-cleanup';
 	import {
 		reactiveOpacityAt,
 		REACTIVE_OVERLAY_COLOR,
@@ -1979,6 +1980,7 @@
 			</div>
 			{#if selectedAsset}<div class="asset-selection">
 					<strong>{selectedAsset.label}</strong>{#if selectedAsset.kind === 'video'}<video
+							use:releaseMediaOnDestroy
 							controls
 							muted
 							playsinline
@@ -2052,6 +2054,7 @@
 								{#if layer.region.kind === 'video' && layer.region.filePath}
 									<video
 										use:previewVideo={layer}
+										use:releaseMediaOnDestroy
 										class="preview-media"
 										class:contain={layer.region.fit === 'contain'}
 										src={mediaStreamUrl(layer.region.filePath)}
@@ -2090,6 +2093,7 @@
 							>
 								{#if item.clip.kind === 'video'}<video
 										use:previewVideo={item.playback}
+										use:releaseMediaOnDestroy
 										class="preview-media"
 										class:contain={item.clip.fit === 'contain'}
 										src={mediaStreamUrl(item.clip.filePath)}
@@ -2146,6 +2150,7 @@
 						</div>{/snippet}
 				</PreviewMonitor>{#if singleAudioSource}<audio
 						bind:this={previewAudioEl}
+						use:releaseMediaOnDestroy
 						src={mediaStreamUrl(singleAudioSource.filePath)}
 						preload="metadata"
 						onended={() => {
@@ -2158,6 +2163,7 @@
 					></audio>{/if}
 				{#each productionAudioClips as clip (clip.id)}<audio
 						use:productionAudio={clip}
+						use:releaseMediaOnDestroy
 						src={mediaStreamUrl(clip.filePath)}
 						preload="metadata"
 						onerror={() => {
@@ -2894,6 +2900,7 @@
 									{/if}<video
 										class="output-video"
 										bind:this={outputVideo}
+										use:releaseMediaOnDestroy
 										controls
 										playsinline
 										preload="metadata"

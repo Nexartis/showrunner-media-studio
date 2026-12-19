@@ -5,6 +5,7 @@
 	import { TimelineRulerHeader, VideoScrubOverlay, WorkspaceHeader } from '$lib/components/shared';
 	import StudioIcon from '$lib/components/ui/StudioIcon.svelte';
 	import { formatBytes } from '$lib/utils/format';
+	import { pauseAndReleaseMedia, releaseMediaOnDestroy } from '$lib/studio/media-cleanup';
 	import ReviewQueue from './ReviewQueue.svelte';
 	import StudioWorkspace from './StudioWorkspace.svelte';
 	import MetadataCorrectionsDrawer from './show-compiler/MetadataCorrectionsDrawer.svelte';
@@ -37,6 +38,7 @@
 		humanAssetTypeLabel,
 		humanCueRoleLabel,
 		hydrateCompilationRecord,
+		isBroadcastRecordCurrent,
 		keepAdvisoryChoice,
 		loadSessionDrafts,
 		loadWorkingCrates,
@@ -1064,11 +1066,10 @@
 	const activePubCurrent = $derived(
 		Boolean(
 			activeComp &&
-			activePub &&
 			!dirtyIds.has(activeComp.id) &&
-			(!activeSummary?.plan?.digest ||
-				!activePub.planDigest ||
-				activePub.planDigest === activeSummary.plan.digest)
+			isBroadcastRecordCurrent(activePub, activeSummary?.plan?.digest, {
+				matchesRender: activeSummary?.matchesRender
+			})
 		)
 	);
 
@@ -1253,11 +1254,11 @@
 			const pub = broadcastRecords[comp.id] ?? null;
 			const isRendering = summary?.renderJob?.status === 'running';
 			const isDirty = dirtyIds.has(comp.id);
-			const pubCurrent = Boolean(
-				pub &&
+			const pubCurrent =
 				!isDirty &&
-				(!summary?.plan?.digest || !pub.planDigest || pub.planDigest === summary.plan.digest)
-			);
+				isBroadcastRecordCurrent(pub, summary?.plan?.digest, {
+					matchesRender: summary?.matchesRender
+				});
 			const stageTone: 'signal' | 'ok' | 'info' | 'warn' | 'danger' | 'muted' = isRendering
 				? 'info'
 				: isDirty
@@ -1472,7 +1473,8 @@
 		if (
 			playerSource === 'rendered' &&
 			activeComp &&
-			broadcastRecords[activeComp.id]?.phase === 'published_to_broadcaster'
+			activePubCurrent &&
+			activePub?.phase === 'published_to_broadcaster'
 		) {
 			videoErrorReason = null;
 			videoError =
@@ -3525,6 +3527,7 @@
 	});
 
 	onDestroy(() => {
+		pauseAndReleaseMedia(videoEl);
 		if (autosaveTimer) clearTimeout(autosaveTimer);
 		if (searchTimer) clearTimeout(searchTimer);
 		if (externalSyncTimer) clearInterval(externalSyncTimer);
@@ -3549,6 +3552,7 @@
 		]}
 		activeId={subView}
 		onSelect={(id) => {
+			if (id !== subView) pauseAndReleaseMedia(videoEl);
 			subView = id as SubView;
 			onNavigateStation?.('compiler', { tab: id });
 		}}
@@ -4393,6 +4397,7 @@
 										{#key activePlayerSrc}
 											<video
 												bind:this={videoEl}
+												use:releaseMediaOnDestroy
 												src={activePlayerSrc}
 												muted={playerMuted}
 												autoplay={pendingAutoplay}

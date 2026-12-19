@@ -1,6 +1,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 <script lang="ts">
 	import { onMount } from 'svelte';
+	import { releaseMediaOnDestroy } from '$lib/studio/media-cleanup';
 	import { mediaStreamUrl, type DjMixMediaAsset } from '$lib/components/studio/dj-mix-editor';
 	let assets = $state<DjMixMediaAsset[]>([]);
 	let assetId = $state('');
@@ -185,6 +186,7 @@
 		</form>
 		<section class="preview" aria-label="Source and rendered clip">
 			{#if result}<video
+					use:releaseMediaOnDestroy
 					src={mediaStreamUrl(result.asset.filePath)}
 					poster={selected ? mediaStreamUrl(selected.filePath) : undefined}
 					controls><track kind="captions" /></video

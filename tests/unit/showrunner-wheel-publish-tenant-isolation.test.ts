@@ -420,6 +420,11 @@ describe('showrunner-wheel-publish cross-tenant session isolation (R1-P0-5)', ()
 			})).rejects.toMatchObject({ status: 409, code: 'showrunner_playlist_registration_required' });
 			await mgr.recordExternalFailure(workDir, prior.compId, 'automatic retry refused');
 			expect(readFileSync(path, 'utf8')).toBe(original);
+			await mgr.recordExternalFailure(workDir, prior.compId, 'automatic retry refused', {
+				planDigest: 'c'.repeat(64),
+				title: 'Replacement plan in the same slot'
+			});
+			expect(readFileSync(path, 'utf8')).toBe(original);
 			expect(writes).not.toHaveBeenCalled();
 		}
 	});

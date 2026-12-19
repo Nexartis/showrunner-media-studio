@@ -710,6 +710,10 @@ describe('desktop-to-web integration stabilization (2026-12-16)', () => {
 				await expect(mgr.startPublish({ ...request, ...edit })).rejects.toMatchObject({
 					status: 409, code: 'showrunner_playlist_registration_required'
 				});
+				await mgr.recordExternalFailure(workDir, request.compId, 'automatic retry refused', {
+					planDigest: edit.planDigest ?? request.planDigest,
+					title: edit.title ?? request.title
+				});
 				expect(state()).toEqual(failed);
 			}
 			expect(post).toHaveBeenCalledTimes(1);
