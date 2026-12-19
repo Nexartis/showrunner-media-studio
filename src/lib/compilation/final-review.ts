@@ -157,17 +157,26 @@ export interface ShowrunnerPlaylistHandoff {
 			originAttribution?: CanonicalOriginAttribution;
 		}>;
 		status: 'approved';
-		publishToBroadcaster: boolean;
-		channelId?: string;
-		broadcasterDid?: string;
+		publishToBroadcaster: false;
 		idempotencyKey: string;
 	};
 	wheelUpload: {
 		kind: 'show_reel';
+		localPath: string;
+		/** @deprecated Compatibility alias for existing handoff readers. */
 		filePath: string;
 		title: string;
+		durationSeconds: number;
 		playlistId: '<from saveCompilation response>';
 		playlistDid: '<from saveCompilation response>';
+		idempotencyKey: string;
+	};
+	publish?: {
+		operation: 'broadcast.publish_playlist';
+		body: {
+			playlistId: '<from saveCompilation response>';
+			channelId?: string;
+		};
 		idempotencyKey: string;
 	};
 	steps: string[];
@@ -495,26 +504,38 @@ export function buildPlaylistHandoff(
 				};
 			}),
 			status: 'approved',
-			publishToBroadcaster: review.playlist.publishToBroadcaster,
-			...(review.playlist.channelId ? { channelId: review.playlist.channelId } : {}),
-			...(review.playlist.broadcasterDid
-				? { broadcasterDid: review.playlist.broadcasterDid }
-				: {}),
+			publishToBroadcaster: false,
 			idempotencyKey
 		},
 		wheelUpload: {
 			kind: 'show_reel',
+			localPath: artifact.outputPath,
 			filePath: artifact.outputPath,
 			title: review.playlist.title || draft.title,
+			durationSeconds: Math.max(1, Math.floor(artifact.totalDurationSeconds)),
 			playlistId: '<from saveCompilation response>',
 			playlistDid: '<from saveCompilation response>',
 			idempotencyKey: `${idempotencyKey}-wheel`
 		},
+		...(review.playlist.publishToBroadcaster
+			? {
+					publish: {
+						operation: 'broadcast.publish_playlist' as const,
+						body: {
+							playlistId: '<from saveCompilation response>' as const,
+							...(review.playlist.channelId ? { channelId: review.playlist.channelId } : {})
+						},
+						idempotencyKey: `${idempotencyKey}-publish`
+					}
+				}
+			: {}),
 		steps: [
 			'Open a Showrunner session and save the playlist handoff (saveCompilation); it matches the rundown and saves the OCME playlist.',
-			'Read playlistId and playlistDid from the saved playlist handoff response.',
-			'In the same Showrunner session, upload the wheel with wheelUpload, substituting the returned playlistId and playlistDid.',
-			'If publishToBroadcaster is true, the same saveCompilation call publishes the approved HLS-ready program to its channel.'
+			'Confirm the saved playlist is approved and read playlistId and playlistDid from the save response.',
+			'Upload and link the verified wheel with wheelUpload.localPath and both returned IDs. Confirm the link and wait for HLS readiness.',
+			...(review.playlist.publishToBroadcaster
+				? ['Execute the separate publish request for that playlist and verify its exact Broadcast DID receipt before reporting publication.']
+				: [])
 		]
 	};
 }

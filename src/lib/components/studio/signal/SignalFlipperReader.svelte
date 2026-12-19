@@ -75,7 +75,9 @@
 			title: workspace.issue.title,
 			dek:
 				workspace.issue.mission ||
-				(showTitle ? `Companion digital edition for ${showTitle}` : 'Independent AI Music Video Broadcast Edition'),
+				(showTitle
+					? `Companion digital edition for ${showTitle}`
+					: 'Independent AI Music Video Broadcast Edition'),
 			bodyHtml: `<p><strong>Featured Broadcast:</strong> ${escapeHtml(showTitle || workspace.issue.linkedShow?.showTitle || 'Standalone Edition')}</p><p>${lineup.length} scheduled music videos · ${workspace.tasks.length} editorial spreads.</p>`,
 			thumbUrl: heroTrack?.thumbUrl,
 			approved: true
@@ -118,7 +120,8 @@
 				handle: matchedTrack?.handle || matchedTrack?.monsterHandle,
 				contentDid: matchedTrack?.contentDid,
 				approved: Boolean(
-					task.article && (task.article.status === 'approved' || task.article.status === 'published')
+					task.article &&
+					(task.article.status === 'approved' || task.article.status === 'published')
 				)
 			});
 		}
@@ -250,7 +253,8 @@
 					<footer class="page-foot">
 						<span>
 							{#if currentSpread.handle}<code>{currentSpread.handle}</code>{/if}
-							{#if currentSpread.contentDid} · <code>{currentSpread.contentDid.slice(0, 26)}</code>{/if}
+							{#if currentSpread.contentDid}
+								· <code>{currentSpread.contentDid.slice(0, 26)}</code>{/if}
 						</span>
 						<span>Page {safeIdx * 2 + 1}</span>
 					</footer>
@@ -270,7 +274,11 @@
 				</div>
 			</article>
 
-			<nav class="filmstrip" aria-label="SIGNAL spread filmstrip" data-oaei-target="signal-flipper-filmstrip">
+			<nav
+				class="filmstrip"
+				aria-label="SIGNAL spread filmstrip"
+				data-oaei-target="signal-flipper-filmstrip"
+			>
 				{#each spreads as sp, idx (`${sp.section}-${idx}`)}
 					<button
 						type="button"
@@ -285,8 +293,8 @@
 			</nav>
 		{:else}
 			<div class="empty-flipper">
-				<h3>No Edition Loaded</h3>
-				<p>Sync a show from the Show Editorial Hub bar above to auto-assemble a SIGNAL edition.</p>
+				<h3>No edition to preview</h3>
+				<p>Choose a show, then select Assemble issue to draft an edition.</p>
 			</div>
 		{/if}
 	</section>
@@ -302,7 +310,8 @@
 					{lineup.length} show track(s) bound with timecodes & provenance
 				</li>
 				<li class:ok={Boolean(workspace?.issue)}>
-					Issue #{workspace?.issue.issueNumber ?? '—'} · Status: {workspace?.issue.status ?? 'draft'}
+					Issue #{workspace?.issue.issueNumber ?? '—'} · Status: {workspace?.issue.status ??
+						'draft'}
 				</li>
 			</ul>
 		</div>
@@ -314,27 +323,22 @@
 				class="btn-publish"
 				data-oaei-target="signal-publish-btn"
 				disabled={busy || !workspace || approvedArticleCount === 0}
-				title={approvedArticleCount === 0 ? 'Approve at least one article spread in Edition Composer first' : 'Publish interactive Flipper HTML, Markdown, and OCME manifest'}
+				title={approvedArticleCount === 0
+					? 'Approve at least one article spread in Edition Composer first'
+					: 'Publish interactive Flipper HTML, Markdown, and OCME manifest'}
 				onclick={onPublish}
 			>
 				{busy ? 'Publishing Edition…' : 'Publish SIGNAL Flipper Edition'}
 			</button>
 			{#if workspace && approvedArticleCount === 0}
-				<p class="publish-blocker-hint">
-					Approve at least 1 article spread to unlock publication.
-				</p>
+				<p class="publish-blocker-hint">Approve at least 1 article spread to unlock publication.</p>
 			{/if}
 
 			<div class="export-stack">
 				<button type="button" class="btn-ctrl" onclick={() => window.print()}>
 					Print / Save PDF
 				</button>
-				<button
-					type="button"
-					class="btn-ctrl"
-					disabled={!workspace}
-					onclick={onCopySocialPack}
-				>
+				<button type="button" class="btn-ctrl" disabled={!workspace} onclick={onCopySocialPack}>
 					Copy Social / Newsletter Snippets
 				</button>
 				{#if latestPublication}

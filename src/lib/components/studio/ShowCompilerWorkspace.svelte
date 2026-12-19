@@ -5,12 +5,15 @@
 	import { TimelineRulerHeader, VideoScrubOverlay, WorkspaceHeader } from '$lib/components/shared';
 	import StudioIcon from '$lib/components/ui/StudioIcon.svelte';
 	import { formatBytes } from '$lib/utils/format';
+	import { pauseAndReleaseMedia, releaseMediaOnDestroy } from '$lib/studio/media-cleanup';
 	import ReviewQueue from './ReviewQueue.svelte';
 	import StudioWorkspace from './StudioWorkspace.svelte';
 	import MetadataCorrectionsDrawer from './show-compiler/MetadataCorrectionsDrawer.svelte';
 	import CompilationInsightsPanel from './show-compiler/CompilationInsightsPanel.svelte';
 	import ConceptArchitectDrawer from './show-compiler/ConceptArchitectDrawer.svelte';
-	import ShowCompilerModals, { type ActiveCompilerModal } from './show-compiler/ShowCompilerModals.svelte';
+	import ShowCompilerModals, {
+		type ActiveCompilerModal
+	} from './show-compiler/ShowCompilerModals.svelte';
 	import HorizontalCueStrip from './show-compiler/HorizontalCueStrip.svelte';
 	import TransitionConfiguratorPopover from './show-compiler/TransitionConfiguratorPopover.svelte';
 	import {
@@ -35,6 +38,7 @@
 		humanAssetTypeLabel,
 		humanCueRoleLabel,
 		hydrateCompilationRecord,
+		isBroadcastRecordCurrent,
 		keepAdvisoryChoice,
 		loadSessionDrafts,
 		loadWorkingCrates,
@@ -76,13 +80,7 @@
 
 	type SubView = 'order' | 'bumper' | 'review';
 	type LibrarySource =
-		| 'local'
-		| 'recent_30d'
-		| 'bumpers'
-		| 'external_drive'
-		| 'published'
-		| 'private'
-		| 'cached';
+		'local' | 'recent_30d' | 'bumpers' | 'external_drive' | 'published' | 'private' | 'cached';
 	type PlayerSource = 'playlist' | 'review' | 'rendered';
 	type StatusTone = 'info' | 'ok' | 'warn' | 'error';
 
@@ -95,19 +93,28 @@
 
 	interface Props {
 		initialSubView?: SubView;
+		initialCompId?: string | null;
 		showrunnerBaseUrl?: string | null;
+		desktopNeedsReconnect?: boolean;
 		onOpenConnect?: () => void;
+		onRefreshConnection?: () => void;
 		onActiveCompChange?: (compId: string | null) => void;
 		onDraftStateChange?: (state: { dirty: boolean; summary?: string }) => void;
-		onNavigateStation?: (station: string, options?: { finalReview?: boolean; projectId?: string; tab?: string }) => void;
+		onNavigateStation?: (
+			station: string,
+			options?: { finalReview?: boolean; projectId?: string; tab?: string }
+		) => void;
 		onOpenCodrive?: (prefillPrompt?: string) => void;
 		embedded?: boolean;
 	}
 
 	let {
 		initialSubView = 'order',
+		initialCompId = null,
 		showrunnerBaseUrl = null,
+		desktopNeedsReconnect = false,
 		onOpenConnect,
+		onRefreshConnection,
 		onActiveCompChange,
 		onDraftStateChange,
 		onNavigateStation,
@@ -138,7 +145,7 @@
 	let comps = $state<CompilationRecord[]>([]);
 	let savedComps = $state<Map<string, CompilationRecord>>(new Map());
 	let dirtyIds = $state<Set<string>>(new Set());
-	let activeCompId = $state<string | null>(null);
+	let activeCompId = $state<string | null>(untrack(() => initialCompId));
 	let catalogItems = $state<CatalogItem[]>([]);
 	let corrections = $state<CorrectionsState>({
 		schema: 'aimvs-dj-sets-corrections/v1',
@@ -159,6 +166,46 @@
 	// Progressive-disclosure menus, boundary overrides, and resizable splitters
 	let subnavMenuOpen = $state(false);
 	let openCueMenuKey = $state<string | null>(null);
+	let openTagMenuKey = $state<string | null>(null);
+	let savingQuickTagId = $state<string | null>(null);
+	const QUICK_TAG_OPTIONS: ReadonlyArray<{ id: string; label: string }> = [
+		{ id: 'short_film', label: 'Short Film' },
+		{ id: 'episodic_short', label: 'Episodic Short' },
+		{ id: 'bumper', label: 'Bumper' },
+		{ id: 'drug_use', label: 'Drug Use' },
+		{ id: 'explicit_language', label: 'Explicit Language' },
+		{ id: 'suggestive_nudity', label: 'Partial Nudity' },
+		{ id: 'sexually_explicit', label: 'Sexually Explicit' },
+		{ id: 'violence', label: 'Violence' }
+	];
+
+	async function toggleQuickTag(itemId: string, tagId: string) {
+		if (reviewOnly || savingQuickTagId) return;
+		const existing = catalogItems.find((entry) => entry.id === itemId);
+		const currentTags = Array.isArray(existing?.tags) ? existing.tags.map((t) => String(t)) : [];
+		const hasTag = currentTags.some((t) => t.toLowerCase() === tagId);
+		const nextTags = hasTag
+			? currentTags.filter((t) => t.toLowerCase() !== tagId)
+			: [...currentTags, tagId];
+		savingQuickTagId = `${itemId}:${tagId}`;
+		try {
+			const res = await fetch('/api/local/show-compiler/quick-tag', {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({ itemId, tags: nextTags })
+			});
+			const data = (await res.json()) as { ok?: boolean; tags?: string[] };
+			if (res.ok && data?.ok && Array.isArray(data.tags)) {
+				catalogItems = catalogItems.map((entry) =>
+					entry.id === itemId ? { ...entry, tags: data.tags } : entry
+				);
+			}
+		} catch {
+			// Best-effort quick tag
+		} finally {
+			savingQuickTagId = null;
+		}
+	}
 	let revealedBoundaries = new SvelteSet<number>();
 	let resizingCatalog = $state(false);
 	let resizingMonitor = $state(false);
@@ -234,12 +281,18 @@
 	let lastTelemetryTimeBucket = -1;
 	let videoEl = $state<HTMLVideoElement | null>(null);
 	let auditionItem = $state<CatalogItem | null>(null);
-	let savedBeforeAudition = $state<{ source: PlayerSource; index: number; time: number } | null>(null);
+	let savedBeforeAudition = $state<{ source: PlayerSource; index: number; time: number } | null>(
+		null
+	);
 	let pendingSeekSeconds = $state<number | null>(null);
 	let pendingSeekAction = $state<'intro' | 'outro' | null>(null);
 	let pendingAutoplay = $state(false);
 	let pendingSelectItemId = $state<string | null>(null);
 	let videoError = $state('');
+	let videoErrorReason = $state<'auth' | 'storage' | 'retry' | null>(null);
+	let videoRepairing = $state(false);
+	let playerRetryNonce = $state(0);
+	const retriedMediaUrls = new SvelteSet<string>();
 
 	// Catalog & Showrunner library state
 	let librarySource = $state<LibrarySource>('local');
@@ -249,8 +302,20 @@
 	let tagFilter = $state('');
 	let durationFilter = $state<'' | 'short' | 'standard' | 'long'>('');
 	let safetyFilter = $state<'' | 'clear' | 'attention'>('');
-	let historyFilter = $state<'' | 'bumpers' | 'premieres' | 'unplayed' | 'greatest_hits' | 'favorites' | 'seasonal'>('');
-	let sortBy = $state<'title' | 'creator' | 'newest' | 'shortest' | 'longest' | 'most_played' | 'least_played' | 'bpm' | 'energy'>('title');
+	let historyFilter = $state<
+		'' | 'bumpers' | 'premieres' | 'unplayed' | 'greatest_hits' | 'favorites' | 'seasonal'
+	>('');
+	let sortBy = $state<
+		| 'title'
+		| 'creator'
+		| 'newest'
+		| 'shortest'
+		| 'longest'
+		| 'most_played'
+		| 'least_played'
+		| 'bpm'
+		| 'energy'
+	>('title');
 	let reviewFilter = $state<'' | 'gaps' | 'sent_back' | 'resolved'>('');
 	let syncingLocal = $state(false);
 	let syncingHistory = $state(false);
@@ -267,7 +332,9 @@
 	let cloudLoading = $state(false);
 	let driveConnected = $state(false);
 	let driveVolume = $state<ExternalDriveVolumeInfo | null>(null);
-	let driveVolumes = $state<Array<{ id: string; name: string; root: string; kind: 'local' | 'external' | 'nas' }>>([]);
+	let driveVolumes = $state<
+		Array<{ id: string; name: string; root: string; kind: 'local' | 'external' | 'nas' }>
+	>([]);
 	let selectedDriveVolume = $state('');
 	let driveItems = $state<ExternalDriveEntry[]>([]);
 	let driveTotal = $state(0);
@@ -281,10 +348,19 @@
 	let crateExpanded = $state(false);
 
 	// Inline cue picker & inline track metadata accordion state
-	let pickerTarget = $state<{ compId: string; index: number | null; cueKind: 'clip' | 'bumper' | 'opening' | 'signoff' | 'premiere' } | null>(null);
+	let pickerTarget = $state<{
+		compId: string;
+		index: number | null;
+		cueKind: 'clip' | 'bumper' | 'opening' | 'signoff' | 'premiere';
+	} | null>(null);
 	let pickerQuery = $state('');
 	let expandedCueKey = $state<string | null>(null);
-	let inlineMetaDraft = $state<{ creatorName: string; creatorDid: string; contentDid: string; genre: string }>({
+	let inlineMetaDraft = $state<{
+		creatorName: string;
+		creatorDid: string;
+		contentDid: string;
+		genre: string;
+	}>({
 		creatorName: '',
 		creatorDid: '',
 		contentDid: '',
@@ -298,7 +374,9 @@
 	let drawerConflict = $state<CorrectionEntry | null>(null);
 	let dragPayload = $state<DragPayload | null>(null);
 	let dragOverIndex = $state<number | 'end' | null>(null);
-	let pendingConflicts = $state<Array<{ id: string; local: CompilationRecord; latest: CompilationRecord }>>([]);
+	let pendingConflicts = $state<
+		Array<{ id: string; local: CompilationRecord; latest: CompilationRecord }>
+	>([]);
 
 	let autosaveTimer: ReturnType<typeof setTimeout> | null = null;
 	let searchTimer: ReturnType<typeof setTimeout> | null = null;
@@ -308,13 +386,20 @@
 	const reviewOnly = $derived(Boolean(planStatus?.reviewOnly));
 	const catalogById = $derived(new Map(catalogItems.map((item) => [item.id, item])));
 	const effectiveCatalogById = $derived(
-		new Map(catalogItems.map((item) => [item.id, effectiveCatalogItem(item, corrections.entries[item.id])]))
+		new Map(
+			catalogItems.map((item) => [
+				item.id,
+				effectiveCatalogItem(item, corrections.entries[item.id])
+			])
+		)
 	);
-	const planByCompId = $derived(new Map((planStatus?.comps ?? []).map((entry) => [entry.compId, entry])));
+	const planByCompId = $derived(
+		new Map((planStatus?.comps ?? []).map((entry) => [entry.compId, entry]))
+	);
 	const activeComp = $derived(comps.find((c) => c.id === activeCompId) ?? comps[0] ?? null);
-	const activeSummary = $derived(activeComp ? planByCompId.get(activeComp.id) ?? null : null);
-	const drawerItem = $derived(drawerItemId ? catalogById.get(drawerItemId) ?? null : null);
-	const activeCrateIds = $derived(activeComp ? workingCrates[activeComp.id] ?? [] : []);
+	const activeSummary = $derived(activeComp ? (planByCompId.get(activeComp.id) ?? null) : null);
+	const drawerItem = $derived(drawerItemId ? (catalogById.get(drawerItemId) ?? null) : null);
+	const activeCrateIds = $derived(activeComp ? (workingCrates[activeComp.id] ?? []) : []);
 	const activeMediaSegments = $derived(programmeMediaSegments(activeSummary?.plan));
 
 	const activeItems = $derived.by<CompItemRef[]>(() => {
@@ -365,8 +450,15 @@
 	let autoBuilding = $state(false);
 
 	const activeFilterCount = $derived(
-		[kindFilter, genreFilter, tagFilter, durationFilter, safetyFilter, reviewFilter, historyFilter].filter(Boolean)
-			.length
+		[
+			kindFilter,
+			genreFilter,
+			tagFilter,
+			durationFilter,
+			safetyFilter,
+			reviewFilter,
+			historyFilter
+		].filter(Boolean).length
 	);
 
 	const hasActiveLocalFilters = $derived(Boolean(searchQuery.trim() || activeFilterCount > 0));
@@ -421,7 +513,10 @@
 
 	function buildBalancedDraftItems(existing: CompItemRef[], targetSeconds = 3540): CompItemRef[] {
 		const usedIds = new SvelteSet<string>(existing.map((c) => c.id));
-		let totalSec = existing.reduce((sum, c) => sum + (catalogById.get(c.id)?.durationSeconds ?? 0), 0);
+		let totalSec = existing.reduce(
+			(sum, c) => sum + (catalogById.get(c.id)?.durationSeconds ?? 0),
+			0
+		);
 		const result: CompItemRef[] = [...existing];
 
 		const eligibleClips = catalogItems
@@ -486,7 +581,10 @@
 				if (totalSec >= targetSeconds) break;
 				const queue = buckets.get(key);
 				if (!queue?.length) continue;
-				if (key === lastArtist && bucketKeys.some((k) => k !== key && (buckets.get(k)?.length ?? 0) > 0)) {
+				if (
+					key === lastArtist &&
+					bucketKeys.some((k) => k !== key && (buckets.get(k)?.length ?? 0) > 0)
+				) {
 					continue;
 				}
 				const candidate = queue.shift()!;
@@ -513,7 +611,12 @@
 			}
 		}
 
-		if (!insertedPremiere && premiereBumper && !usedIds.has(premiereBumper.id) && result.length > 0) {
+		if (
+			!insertedPremiere &&
+			premiereBumper &&
+			!usedIds.has(premiereBumper.id) &&
+			result.length > 0
+		) {
 			result.splice(0, 0, { id: premiereBumper.id, kind: 'bumper', role: 'premiere' });
 		}
 		return result;
@@ -537,7 +640,10 @@
 			const existing = Array.isArray(hydrated.items) ? hydrated.items : [];
 			const built = buildBalancedDraftItems(existing, (targetComp.targetMinutes ?? 30) * 60);
 			if (built.length === existing.length) {
-				setStatus('Show is already at target runtime or no additional eligible videos available.', 'info');
+				setStatus(
+					'Show is already at target runtime or no additional eligible videos available.',
+					'info'
+				);
 				return;
 			}
 			mutateActiveComp((draft) => ({
@@ -650,7 +756,11 @@
 			const cue = items[index];
 			if (!cue) return draft;
 			if (!spec) {
-				const nextCue: CompItemRef = { id: cue.id, kind: cue.kind, ...(cue.role ? { role: cue.role } : {}) };
+				const nextCue: CompItemRef = {
+					id: cue.id,
+					kind: cue.kind,
+					...(cue.role ? { role: cue.role } : {})
+				};
 				items[index] = nextCue;
 			} else {
 				items[index] = {
@@ -689,14 +799,20 @@
 				activeSummary?.plan?.fps ?? 30,
 				activeComp.defaultTransitionTemplate ?? 'standard_broadcast'
 			);
-			setStatus(`Applied ${resolved.label} (${formatTransitionSummaryBadge(resolved)}) to all ${count} boundaries.`, 'ok');
+			setStatus(
+				`Applied ${resolved.label} (${formatTransitionSummaryBadge(resolved)}) to all ${count} boundaries.`,
+				'ok'
+			);
 		}
 	}
 
 	async function handleSuggestPacing(): Promise<void> {
 		if (!activeComp || analyzingPacing) return;
 		analyzingPacing = true;
-		setStatus('Analyzing clip endings, silence tails, energy & pacing for transition suggestions…', 'info');
+		setStatus(
+			'Analyzing clip endings, silence tails, energy & pacing for transition suggestions…',
+			'info'
+		);
 		try {
 			const unanalyzedIds = activeItems
 				.map((cue) => cue.id)
@@ -775,11 +891,12 @@
 	}
 
 	const recent30dCount = $derived(
-		catalogItems.filter((item) => item.kind !== 'bumper' && isUploadedLast30Days(effectiveCatalogById.get(item.id) ?? item)).length
+		catalogItems.filter(
+			(item) =>
+				item.kind !== 'bumper' && isUploadedLast30Days(effectiveCatalogById.get(item.id) ?? item)
+		).length
 	);
-	const bumperCatalogCount = $derived(
-		catalogItems.filter((item) => item.kind === 'bumper').length
-	);
+	const bumperCatalogCount = $derived(catalogItems.filter((item) => item.kind === 'bumper').length);
 
 	const filteredLocalCatalog = $derived.by(() => {
 		const filtered = catalogItems.filter((item) => {
@@ -811,7 +928,11 @@
 			if (historyFilter === 'premieres' && !isPremiereClip(eff)) return false;
 			if (historyFilter === 'unplayed') {
 				if (eff.kind === 'bumper') return false;
-				if (eff.neverAired === false || (eff.airingCount ?? 0) > 0 || (eff.playlistAppearances ?? 0) > 0) {
+				if (
+					eff.neverAired === false ||
+					(eff.airingCount ?? 0) > 0 ||
+					(eff.playlistAppearances ?? 0) > 0
+				) {
 					return false;
 				}
 			}
@@ -821,7 +942,8 @@
 				}
 			}
 			if (historyFilter === 'favorites' && !eff.isFavorite) return false;
-			if (historyFilter === 'seasonal' && !(eff.seasonalTags && eff.seasonalTags.length > 0)) return false;
+			if (historyFilter === 'seasonal' && !(eff.seasonalTags && eff.seasonalTags.length > 0))
+				return false;
 			if (reviewFilter === 'sent_back') return corr?.review?.state === 'sent_back';
 			if (reviewFilter === 'resolved') return corr?.review?.state === 'resolved';
 			if (reviewFilter === 'gaps') {
@@ -870,6 +992,13 @@
 		filteredLocalCatalog.slice(localPage * LOCAL_PAGE_SIZE, (localPage + 1) * LOCAL_PAGE_SIZE)
 	);
 
+	const activePlayerItem = $derived.by(() => {
+		if (auditionItem) return auditionItem;
+		if (!activeComp || playerSource !== 'playlist') return null;
+		const cue = activeItems[playerIndex];
+		return cue ? (catalogById.get(cue.id) ?? null) : null;
+	});
+
 	const activePlayerUrl = $derived.by(() => {
 		if (auditionItem) {
 			const file = auditionItem.browserPreview?.path || auditionItem.path;
@@ -883,11 +1012,17 @@
 				activeSummary?.broadcastMaster ? 'broadcast' : 'draft'
 			);
 		}
-		const cue = activeItems[playerIndex];
-		if (!cue) return '';
-		const item = catalogById.get(cue.id);
-		if (!item) return '';
-		return showCompilerApi.mediaUrlForPath(item.browserPreview?.path || item.path);
+		if (!activePlayerItem) return '';
+		return showCompilerApi.mediaUrlForPath(
+			activePlayerItem.browserPreview?.path || activePlayerItem.path
+		);
+	});
+
+	const activePlayerSrc = $derived.by(() => {
+		if (!activePlayerUrl) return '';
+		if (playerRetryNonce <= 0) return activePlayerUrl;
+		const sep = activePlayerUrl.includes('?') ? '&' : '?';
+		return `${activePlayerUrl}${sep}r=${playerRetryNonce}`;
 	});
 
 	const activeChapterIndex = $derived.by(() => {
@@ -904,7 +1039,10 @@
 
 	const programmeTotalSeconds = $derived.by(() => {
 		if (activeSummary?.runtimeSeconds) return activeSummary.runtimeSeconds;
-		return activeItems.reduce((sum, cue) => sum + (catalogById.get(cue.id)?.durationSeconds ?? 0), 0);
+		return activeItems.reduce(
+			(sum, cue) => sum + (catalogById.get(cue.id)?.durationSeconds ?? 0),
+			0
+		);
 	});
 
 	const programmeElapsedSeconds = $derived.by(() => {
@@ -928,11 +1066,10 @@
 	const activePubCurrent = $derived(
 		Boolean(
 			activeComp &&
-				activePub &&
-				!dirtyIds.has(activeComp.id) &&
-				(!activeSummary?.plan?.digest ||
-					!activePub.planDigest ||
-					activePub.planDigest === activeSummary.plan.digest)
+			!dirtyIds.has(activeComp.id) &&
+			isBroadcastRecordCurrent(activePub, activeSummary?.plan?.digest, {
+				matchesRender: activeSummary?.matchesRender
+			})
 		)
 	);
 
@@ -985,9 +1122,7 @@
 	);
 
 	const activeShowAnalytics = $derived(
-		activeComp
-			? (nightAnalytics.shows.find((s) => s.compId === activeComp.id) ?? null)
-			: null
+		activeComp ? (nightAnalytics.shows.find((s) => s.compId === activeComp.id) ?? null) : null
 	);
 
 	async function handleKeepAdvisory(insightId: string, keep: boolean) {
@@ -1016,14 +1151,19 @@
 		if (reviewOnly || !activeComp) return;
 		const dest = computeAutoSeparatedCueIndex(activeItems, effectiveCatalogById, cueIndex);
 		if (dest === null) {
-			setStatus('No non-adjacent slot found in this show — you can keep this double-feature as intended.', 'info');
+			setStatus(
+				'No non-adjacent slot found in this show — you can keep this double-feature as intended.',
+				'info'
+			);
 			return;
 		}
 		reorderCue(cueIndex, dest > cueIndex ? dest + 1 : dest);
 		setStatus(`Moved cue #${cueIndex + 1} to #${dest + 1} to space out the creator.`, 'ok');
 	}
 
-	function handleApplySingleTransition(suggestion: import('$lib/show-compiler/client').TransitionSuggestion) {
+	function handleApplySingleTransition(
+		suggestion: import('$lib/show-compiler/client').TransitionSuggestion
+	) {
 		if (reviewOnly || !activeComp) return;
 		mutateActiveComp((draft) => {
 			const items = [...(draft.items ?? activeItems)];
@@ -1035,7 +1175,10 @@
 			}
 			return { ...draft, items };
 		});
-		setStatus(`Applied ${suggestion.suggested.templateId.replaceAll('_', ' ')} after cue #${suggestion.index + 1}.`, 'ok');
+		setStatus(
+			`Applied ${suggestion.suggested.templateId.replaceAll('_', ' ')} after cue #${suggestion.index + 1}.`,
+			'ok'
+		);
 	}
 
 	function handleApplyAnalyticsTransitions() {
@@ -1111,11 +1254,11 @@
 			const pub = broadcastRecords[comp.id] ?? null;
 			const isRendering = summary?.renderJob?.status === 'running';
 			const isDirty = dirtyIds.has(comp.id);
-			const pubCurrent = Boolean(
-				pub &&
-					!isDirty &&
-					(!summary?.plan?.digest || !pub.planDigest || pub.planDigest === summary.plan.digest)
-			);
+			const pubCurrent =
+				!isDirty &&
+				isBroadcastRecordCurrent(pub, summary?.plan?.digest, {
+					matchesRender: summary?.matchesRender
+				});
 			const stageTone: 'signal' | 'ok' | 'info' | 'warn' | 'danger' | 'muted' = isRendering
 				? 'info'
 				: isDirty
@@ -1190,7 +1333,9 @@
 			const chIdx = activeChapterIndex;
 			const chCue = chIdx >= 0 ? activeItems[chIdx] : null;
 			const chItem = chCue ? effectiveCatalogById.get(chCue.id) : null;
-			return chItem ? `${mode} · Ch ${chIdx + 1}/${activeItems.length} ${chItem.title || chItem.name}` : mode;
+			return chItem
+				? `${mode} · Ch ${chIdx + 1}/${activeItems.length} ${chItem.title || chItem.name}`
+				: mode;
 		}
 		const cue = activeItems[playerIndex];
 		if (!cue) return 'No cues in order';
@@ -1203,7 +1348,11 @@
 		const pkg = deliveryByComp[activeComp.id];
 		if (!pkg) return null;
 		if (dirtyIds.has(activeComp.id)) return null;
-		if (activeSummary?.plan?.digest && pkg.planDigest && pkg.planDigest !== activeSummary.plan.digest) {
+		if (
+			activeSummary?.plan?.digest &&
+			pkg.planDigest &&
+			pkg.planDigest !== activeSummary.plan.digest
+		) {
 			return null;
 		}
 		return pkg;
@@ -1213,7 +1362,7 @@
 		if (!pickerTarget) return [];
 		const wantKind = pickerTarget.cueKind === 'clip' ? 'clip' : 'bumper';
 		const replacingId =
-			pickerTarget.index !== null ? activeItems[pickerTarget.index]?.id ?? null : null;
+			pickerTarget.index !== null ? (activeItems[pickerTarget.index]?.id ?? null) : null;
 		return catalogItems
 			.filter((item) => {
 				if (item.kind !== wantKind) return false;
@@ -1228,6 +1377,9 @@
 	$effect(() => {
 		void activePlayerUrl;
 		videoError = '';
+		videoErrorReason = null;
+		videoRepairing = false;
+		playerRetryNonce = 0;
 		isPlaying = false;
 		if (playerSource === 'playlist') playerCurrentTime = 0;
 	});
@@ -1255,7 +1407,123 @@
 		}
 	}
 
+	async function repairAndRetryCurrentVideo(force = false) {
+		if (videoRepairing || !activePlayerUrl) return;
+		const targetItem = activePlayerItem;
+		const targetUrl = activePlayerUrl;
+		videoRepairing = true;
+		videoErrorReason = null;
+		videoError = 'Cloud link looks outdated — resolving and retrying automatically…';
+		try {
+			const res = await fetch('/api/local/show-compiler/repair-media', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				cache: 'no-store',
+				body: JSON.stringify({
+					...(targetItem?.path ? { path: targetItem.path } : {}),
+					...(targetItem?.contentDid ? { contentDid: targetItem.contentDid } : {}),
+					force
+				})
+			});
+			const data = (await res.json().catch(() => null)) as {
+				ok?: boolean;
+				needsReconnect?: boolean;
+				catalogUpgraded?: number;
+				error?: string;
+			} | null;
+			if (activePlayerUrl !== targetUrl) return;
+			if (res.status === 503 || data?.error === 'working_storage_offline') {
+				videoError = 'Working storage is offline. Reconnect your drive in Settings to continue.';
+				videoErrorReason = 'storage';
+				return;
+			}
+			if (res.status === 401 || data?.needsReconnect) {
+				videoError = 'Showrunner session needs reconnecting to stream this cloud clip.';
+				videoErrorReason = 'auth';
+				return;
+			}
+			if (res.ok) {
+				if ((data?.catalogUpgraded ?? 0) > 0) {
+					void fetch('/api/local/show-compiler/catalog', { cache: 'no-store' })
+						.then((r) => (r.ok ? r.json() : null))
+						.then((cat: { items?: CatalogItem[] } | null) => {
+							if (cat && Array.isArray(cat.items)) catalogItems = cat.items;
+						})
+						.catch(() => undefined);
+				}
+				videoError = '';
+				videoErrorReason = null;
+				playerRetryNonce += 1;
+				return;
+			}
+			videoError = 'This clip could not be streamed from disk or Showrunner.';
+			videoErrorReason = 'retry';
+		} catch {
+			if (activePlayerUrl === targetUrl) {
+				videoError = 'This clip could not be streamed from disk or Showrunner.';
+				videoErrorReason = 'retry';
+			}
+		} finally {
+			videoRepairing = false;
+		}
+	}
+
+	async function handleVideoError(failedUrl: string) {
+		if (!failedUrl || videoRepairing) return;
+		if (
+			playerSource === 'rendered' &&
+			activeComp &&
+			activePubCurrent &&
+			activePub?.phase === 'published_to_broadcaster'
+		) {
+			videoErrorReason = null;
+			videoError =
+				'Published broadcast wheel was pruned locally after publishing to the channel. Switch to Order to preview tracks via Showrunner cloud.';
+			return;
+		}
+		let status = 0;
+		let reason = '';
+		try {
+			const probe = await fetch(failedUrl, { method: 'HEAD', cache: 'no-store' });
+			status = probe.status;
+			reason = (probe.headers.get('x-show-compiler-media-reason') || '').trim();
+			if (probe.ok && activePlayerUrl === failedUrl && !retriedMediaUrls.has(failedUrl)) {
+				retriedMediaUrls.add(failedUrl);
+				playerRetryNonce += 1;
+				return;
+			}
+		} catch {
+			// Fall through to repair or generic retry message.
+		}
+		if (activePlayerUrl !== failedUrl) return;
+		if (
+			status === 401 ||
+			reason === 'cloud_session_expired' ||
+			reason === 'cloud_session_disconnected'
+		) {
+			videoError = 'Showrunner session needs reconnecting to stream this cloud clip.';
+			videoErrorReason = 'auth';
+			return;
+		}
+		if (status === 503 || reason === 'working_storage_offline') {
+			videoError = 'Working storage is offline. Reconnect your drive in Settings to continue.';
+			videoErrorReason = 'storage';
+			return;
+		}
+		if (playerSource !== 'rendered' && !retriedMediaUrls.has(failedUrl)) {
+			retriedMediaUrls.add(failedUrl);
+			await repairAndRetryCurrentVideo(false);
+			return;
+		}
+		videoError =
+			'This clip could not be streamed from disk or Showrunner. Retry repair or check your source archive drive.';
+		videoErrorReason = 'retry';
+	}
+
 	function handleVideoLoadedMetadata() {
+		videoError = '';
+		videoErrorReason = null;
+		videoRepairing = false;
 		if (videoEl && Number.isFinite(videoEl.duration) && videoEl.duration > 0) {
 			playerDuration = videoEl.duration;
 		}
@@ -1331,14 +1599,19 @@
 		void tick().then(() => {
 			if (videoEl && videoEl.paused) triggerVideoPlay();
 		});
-		scrollActiveRowIntoView(`[data-oaei-target="compiler-catalog-item"][data-oaei-item-id="${CSS.escape(item.id)}"]`);
+		scrollActiveRowIntoView(
+			`[data-oaei-target="compiler-catalog-item"][data-oaei-item-id="${CSS.escape(item.id)}"]`
+		);
 	}
 
 	function returnFromAudition() {
 		auditionItem = null;
 		if (savedBeforeAudition) {
 			playerSource = savedBeforeAudition.source;
-			playerIndex = Math.min(Math.max(0, savedBeforeAudition.index), Math.max(0, activeItems.length - 1));
+			playerIndex = Math.min(
+				Math.max(0, savedBeforeAudition.index),
+				Math.max(0, activeItems.length - 1)
+			);
 			pendingSeekSeconds = savedBeforeAudition.time;
 			savedBeforeAudition = null;
 		}
@@ -1394,10 +1667,7 @@
 			const list = isLocalLibraryView ? pagedLocalCatalog : [];
 			if (list.length > 0) {
 				const curIdx = list.findIndex((it) => it.id === auditionItem?.id);
-				const nextIdx =
-					curIdx < 0
-						? 0
-						: Math.max(0, Math.min(list.length - 1, curIdx + delta));
+				const nextIdx = curIdx < 0 ? 0 : Math.max(0, Math.min(list.length - 1, curIdx + delta));
 				if (nextIdx !== curIdx || curIdx < 0) {
 					startAudition(list[nextIdx]);
 				}
@@ -1498,7 +1768,8 @@
 				}
 			}
 		} catch (error) {
-			loadError = error instanceof Error ? error.message : 'Failed to connect to local show compiler.';
+			loadError =
+				error instanceof Error ? error.message : 'Failed to connect to local show compiler.';
 		} finally {
 			loading = false;
 		}
@@ -1625,7 +1896,9 @@
 					.map((s) => ({
 						id: s.id,
 						kind: s.kind as 'clip' | 'bumper',
-						...(s.role === 'intro' || s.role === 'end' || s.role === 'premiere' ? { role: s.role } : {})
+						...(s.role === 'intro' || s.role === 'end' || s.role === 'premiere'
+							? { role: s.role }
+							: {})
 					}));
 				mutateActiveComp((draft) => ({
 					...draft,
@@ -1645,7 +1918,9 @@
 									plan: res.data.plan,
 									refusal: res.data.refusal,
 									planned: Boolean(res.data.plan),
-									runtimeSeconds: res.data.plan ? res.data.plan.totalFrames / res.data.plan.fps : null,
+									runtimeSeconds: res.data.plan
+										? res.data.plan.totalFrames / res.data.plan.fps
+										: null,
 									technicalIssues: res.data.technicalIssues ?? [],
 									deliveryReadiness: res.data.deliveryReadiness ?? entry.deliveryReadiness
 								}
@@ -1731,7 +2006,9 @@
 							const after = comps.find((c) => c.id === id);
 							return before && after ? { before, after } : null;
 						})
-						.filter((u): u is { before: CompilationRecord; after: CompilationRecord } => Boolean(u));
+						.filter((u): u is { before: CompilationRecord; after: CompilationRecord } =>
+							Boolean(u)
+						);
 					saveSessionDrafts(remainingDrafts);
 					if (stillDirty.size === 0) {
 						const planRes = await showCompilerApi.fetchPlan();
@@ -1800,7 +2077,12 @@
 				kind: item.kind,
 				...(role && item.kind === 'bumper' ? { role } : {})
 			};
-			if (insertAt !== undefined && insertAt !== null && insertAt >= 0 && insertAt <= items.length) {
+			if (
+				insertAt !== undefined &&
+				insertAt !== null &&
+				insertAt >= 0 &&
+				insertAt <= items.length
+			) {
 				if (mode === 'insert') {
 					items.splice(insertAt, 0, nextItem);
 				} else if (insertAt < items.length) {
@@ -1850,7 +2132,8 @@
 
 	function reorderCue(from: number, to: number) {
 		if (reviewOnly) return;
-		if (from === to || from < 0 || to < 0 || from >= activeItems.length || to > activeItems.length) return;
+		if (from === to || from < 0 || to < 0 || from >= activeItems.length || to > activeItems.length)
+			return;
 		mutateActiveComp((draft) => {
 			const items = [...(draft.items ?? [])];
 			const [moved] = items.splice(from, 1);
@@ -1885,11 +2168,7 @@
 		if (payload.kind === 'cloud' && payload.cloudKey) {
 			const entry = cloudItems.find((e) => e.key === payload.cloudKey);
 			if (entry) {
-				await downloadAndOptionalAction(
-					entry,
-					'add',
-					targetIndex === 'end' ? null : targetIndex
-				);
+				await downloadAndOptionalAction(entry, 'add', targetIndex === 'end' ? null : targetIndex);
 			}
 		}
 	}
@@ -1911,7 +2190,7 @@
 				if (!append) cloudItems = [];
 				return;
 			}
-			cloudItems = append ? [...cloudItems, ...(res.data.items ?? [])] : res.data.items ?? [];
+			cloudItems = append ? [...cloudItems, ...(res.data.items ?? [])] : (res.data.items ?? []);
 			cloudTotal = res.data.total ?? cloudItems.length;
 			cloudNextOffset = res.data.nextOffset ?? null;
 			cloudNotice = res.data.notice ?? '';
@@ -1966,7 +2245,10 @@
 				? catalogItems.find((c) => c.id === entry.admittedId)
 				: undefined;
 			if (!item) {
-				setStatus(`Importing "${entry.title}" from ${driveVolume?.name ?? 'external drive'}…`, 'info');
+				setStatus(
+					`Importing "${entry.title}" from ${driveVolume?.name ?? 'external drive'}…`,
+					'info'
+				);
 				const res = await showCompilerApi.admitExternalDriveFile(entry.path);
 				if (!res.ok || !res.data.item) {
 					setStatus(res.data.message ?? res.data.error ?? 'Could not import drive video.', 'error');
@@ -1982,13 +2264,19 @@
 			}
 			if (action === 'audition') {
 				startAudition(item);
-				setStatus(`Auditioning "${item.title || item.name}" from ${driveVolume?.name ?? 'drive'}.`, 'ok');
+				setStatus(
+					`Auditioning "${item.title || item.name}" from ${driveVolume?.name ?? 'drive'}.`,
+					'ok'
+				);
 			} else if (action === 'crate') {
 				toggleCrate(item.id);
 				setStatus(`Updated working crate with "${item.title || item.name}".`, 'ok');
 			} else if (action === 'add') {
 				addCueToActive(item);
-				setStatus(`Added "${item.title || item.name}" to ${activeComp?.name ?? 'compilation'}.`, 'ok');
+				setStatus(
+					`Added "${item.title || item.name}" to ${activeComp?.name ?? 'compilation'}.`,
+					'ok'
+				);
 			}
 		} finally {
 			driveAdmittingPath = null;
@@ -2016,16 +2304,26 @@
 			if (byDid) return byDid;
 		}
 		const normTitle = ref.title.trim().toLowerCase();
-		return catalogItems.find((c) => (c.title || c.name || '').trim().toLowerCase() === normTitle) ?? null;
+		return (
+			catalogItems.find((c) => (c.title || c.name || '').trim().toLowerCase() === normTitle) ?? null
+		);
 	}
 
 	function handleSelectRelatedClip(
-		ref: { itemKey: string; localCatalogId: string | null; contentDid: string | null; title: string },
+		ref: {
+			itemKey: string;
+			localCatalogId: string | null;
+			contentDid: string | null;
+			title: string;
+		},
 		action: 'audition' | 'add'
 	): void {
 		const matched = resolveCatalogItemForGraphHit(ref);
 		if (!matched) {
-			setStatus(`"${ref.title}" is in Showrunner Cloud — switch to Showrunner Cloud tab to download it locally.`, 'info');
+			setStatus(
+				`"${ref.title}" is in Showrunner Cloud — switch to Showrunner Cloud tab to download it locally.`,
+				'info'
+			);
 			return;
 		}
 		if (action === 'audition') {
@@ -2184,18 +2482,43 @@
 		if (closeAfter) expandedCueKey = null;
 	}
 
-	async function loadBroadcastState(poll = false) {
+	let lastChannelsBaseUrl: string | null = null;
+	let lastNeedsReconnect = false;
+
+	$effect(() => {
+		const nextBase = showrunnerBaseUrl?.replace(/\/+$/u, '').toLowerCase() ?? null;
+		const reconnected = lastNeedsReconnect && !desktopNeedsReconnect;
+		if (nextBase !== lastChannelsBaseUrl || reconnected) {
+			lastChannelsBaseUrl = nextBase;
+			broadcastChannels = [];
+			defaultChannelId = null;
+			if (nextBase && !desktopNeedsReconnect) {
+				void loadBroadcastState(false, true);
+			}
+		}
+		lastNeedsReconnect = desktopNeedsReconnect;
+	});
+
+	async function loadBroadcastState(poll = false, forceChannels = false) {
 		try {
+			const shouldFetchChannels =
+				!desktopNeedsReconnect && (forceChannels || broadcastChannels.length === 0);
 			const [statusRes, chRes] = await Promise.all([
 				showCompilerApi.fetchBroadcastStatus({ poll }),
-				broadcastChannels.length === 0 ? showCompilerApi.fetchBroadcastChannels() : Promise.resolve(null)
+				shouldFetchChannels ? showCompilerApi.fetchBroadcastChannels() : Promise.resolve(null)
 			]);
 			if (statusRes.ok && statusRes.data.records) {
 				broadcastRecords = statusRes.data.records;
 			}
-			if (chRes && chRes.ok) {
-				broadcastChannels = chRes.data.channels ?? [];
-				defaultChannelId = chRes.data.defaultChannelId ?? null;
+			if (chRes) {
+				if (chRes.ok) {
+					broadcastChannels = chRes.data.channels ?? [];
+					defaultChannelId = chRes.data.defaultChannelId ?? null;
+				} else if (chRes.status === 401 || chRes.data?.needsReconnect) {
+					broadcastChannels = [];
+					defaultChannelId = null;
+					onRefreshConnection?.();
+				}
 			}
 		} catch {
 			// non-fatal offline check
@@ -2212,7 +2535,10 @@
 		if (reviewOnly || busy) return;
 		const target = comps.find((c) => c.id === compId);
 		if (!target) return;
-		if (typeof window !== 'undefined' && !window.confirm(`Delete compilation "${target.title || target.name}" (${compId})?`)) {
+		if (
+			typeof window !== 'undefined' &&
+			!window.confirm(`Delete compilation "${target.title || target.name}" (${compId})?`)
+		) {
 			return;
 		}
 		busy = true;
@@ -2332,15 +2658,25 @@
 		}
 	}
 
-	async function handleAttachChannel(compId: string, channelId: string, channelName: string | null) {
+	async function handleAttachChannel(
+		compId: string,
+		channelId: string,
+		channelName: string | null
+	) {
 		busy = true;
 		try {
 			const res = await showCompilerApi.attachBroadcastChannel({ compId, channelId, channelName });
 			if (!res.ok || !res.data.record) {
+				if (res.status === 401 || res.data?.needsReconnect) {
+					onRefreshConnection?.();
+				}
 				setStatus(res.data.message ?? res.data.error ?? 'Could not attach channel.', 'error');
 				return;
 			}
 			broadcastRecords = { ...broadcastRecords, [compId]: res.data.record };
+			if (res.data.record.channelAttachStatus === 'deferred_pending_hls') {
+				startBroadcastPoll(compId);
+			}
 			setStatus(res.data.record.message, 'ok');
 		} finally {
 			busy = false;
@@ -2406,7 +2742,7 @@
 		);
 		modal = {
 			kind: 'audit',
-			issues: res.ok ? res.data.issues : planStatus?.programming.issues ?? [],
+			issues: res.ok ? res.data.issues : (planStatus?.programming.issues ?? []),
 			deliveryIssues,
 			planRefusals,
 			technicalIssues,
@@ -2434,6 +2770,7 @@
 		try {
 			const savedOk = await flushSave();
 			if (!savedOk) return;
+			const submitRevision = revision;
 			const expectedDigests: Record<string, string> = {};
 			for (const id of opts.comps) {
 				const digest = planByCompId.get(id)?.plan?.digest;
@@ -2443,18 +2780,53 @@
 				}
 				expectedDigests[id] = digest;
 			}
-			const res = await showCompilerApi.startRender({
-				comps: opts.comps,
-				revision,
-				expectedDigests,
-				purpose: opts.purpose,
-				audio: opts.audio,
-				video: opts.video,
-				target: opts.target ?? 'broadcast',
-				autoPublish: opts.autoPublish,
-				channelId: opts.channelId,
-				channelName: opts.channelName
-			});
+			const sendRender = (digests: Record<string, string>) =>
+				showCompilerApi.startRender({
+					comps: opts.comps,
+					revision: submitRevision,
+					expectedDigests: digests,
+					purpose: opts.purpose,
+					audio: opts.audio,
+					video: opts.video,
+					target: opts.target ?? 'broadcast',
+					autoPublish: opts.autoPublish,
+					channelId: opts.channelId,
+					channelName: opts.channelName
+				});
+			let res = await sendRender(expectedDigests);
+			if (
+				!res.ok &&
+				res.status === 409 &&
+				res.data.error === 'render_plan_changed' &&
+				res.data.refreshedDigests &&
+				typeof res.data.refreshedDigests === 'object'
+			) {
+				// Hydrating cloud clips updates cached SHA-256 digests without changing the saved running order.
+				// Re-check state.revision and retry once automatically only when the revision is unchanged.
+				setStatus('Cloud clips hydrated — confirming updated digest and starting render…', 'info');
+				const [stateRes, planRes] = await Promise.all([
+					showCompilerApi.fetchState(),
+					showCompilerApi.fetchPlan()
+				]);
+				if (stateRes.ok && planRes.ok && stateRes.data.revision === submitRevision) {
+					planStatus = planRes.data;
+					const freshComps = planRes.data.comps ?? [];
+					const refreshedDigests: Record<string, string> = {};
+					let allValid = true;
+					for (const id of opts.comps) {
+						const digest = freshComps.find((entry) => entry.compId === id)?.plan?.digest;
+						if (typeof digest === 'string' && digest) {
+							refreshedDigests[id] = digest;
+						} else {
+							allValid = false;
+							break;
+						}
+					}
+					if (allValid) {
+						res = await sendRender(refreshedDigests);
+					}
+				}
+			}
 			if (!res.ok) {
 				setStatus(res.data.message ?? res.data.error ?? 'Render refused.', 'error');
 				return;
@@ -2490,9 +2862,17 @@
 			setStatus('No compiled plan digest for this compilation.', 'warn');
 			return;
 		}
-		const res = await showCompilerApi.fetchShowrunnerPlaylist({ compId, revision, digest, handoff });
+		const res = await showCompilerApi.fetchShowrunnerPlaylist({
+			compId,
+			revision,
+			digest,
+			handoff
+		});
 		if (!res.ok) {
-			setStatus(res.data.message ?? res.data.error ?? 'Could not load Showrunner track list.', 'error');
+			setStatus(
+				res.data.message ?? res.data.error ?? 'Could not load Showrunner track list.',
+				'error'
+			);
 			return;
 		}
 		modal = { kind: 'playlist', data: res.data, handoff };
@@ -2507,7 +2887,7 @@
 		try {
 			const tracks = activeItems.map((cue, position) => {
 				const item = catalogById.get(cue.id);
-				const eff = item ? effectiveCatalogById.get(item.id) ?? item : undefined;
+				const eff = item ? (effectiveCatalogById.get(item.id) ?? item) : undefined;
 				return {
 					title: eff?.label || eff?.title || cue.id,
 					artist: eff?.artist || eff?.creatorName || '',
@@ -2688,12 +3068,14 @@
 				comps = hydrated;
 				savedComps = new Map(hydrated.map((c) => [c.id, cloneComp(c)]));
 				externalRevisionNotice = null;
-				const [planRes, corrRes] = await Promise.all([
+				const [planRes, corrRes, catRes] = await Promise.all([
 					showCompilerApi.fetchPlan(),
-					showCompilerApi.fetchCorrections()
+					showCompilerApi.fetchCorrections(),
+					showCompilerApi.fetchCatalog()
 				]);
 				if (planRes.ok) planStatus = planRes.data;
 				if (corrRes.ok) corrections = corrRes.data;
+				if (catRes.ok) catalogItems = catRes.data.items ?? [];
 				setStatus(`Synced external update (r${serverRev}).`, 'info');
 			} else {
 				externalRevisionNotice = serverRev;
@@ -2767,10 +3149,11 @@
 		if (targetEl?.closest('.dock-stage, .dock-peek-shell, dialog')) return;
 		if (modal !== null) return;
 		if (e.key === 'Escape' && !e.metaKey && !e.ctrlKey && !e.altKey) {
-			if (subnavMenuOpen || openCueMenuKey !== null) {
+			if (subnavMenuOpen || openCueMenuKey !== null || openTagMenuKey !== null) {
 				e.preventDefault();
 				subnavMenuOpen = false;
 				openCueMenuKey = null;
+				openTagMenuKey = null;
 				return;
 			}
 			if (conceptDrawerOpen) {
@@ -2800,12 +3183,7 @@
 		}
 		const target = e.target as HTMLElement | null;
 		const tag = target?.tagName ?? '';
-		if (
-			tag === 'INPUT' ||
-			tag === 'TEXTAREA' ||
-			tag === 'SELECT' ||
-			target?.isContentEditable
-		) {
+		if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target?.isContentEditable) {
 			return;
 		}
 		if (!e.metaKey && !e.ctrlKey && !e.altKey) {
@@ -2897,6 +3275,12 @@
 		const p = cmd.payload ?? {};
 		if (cmd.type === 'refresh_station') {
 			void syncExternalRevision();
+			if (videoError && !videoRepairing && activePlayerUrl && playerSource !== 'rendered') {
+				retriedMediaUrls.clear();
+				videoError = '';
+				videoErrorReason = null;
+				playerRetryNonce += 1;
+			}
 		} else if (cmd.type === 'select_item') {
 			const compTarget =
 				typeof p.compId === 'string'
@@ -2977,7 +3361,8 @@
 				pendingSeekAction = null;
 				const targetSec = Math.max(0, p.seconds);
 				if (videoEl && videoEl.readyState >= 1) {
-					const maxDur = Number.isFinite(videoEl.duration) && videoEl.duration > 0 ? videoEl.duration : Infinity;
+					const maxDur =
+						Number.isFinite(videoEl.duration) && videoEl.duration > 0 ? videoEl.duration : Infinity;
 					const clamped = Math.min(targetSec, maxDur);
 					videoEl.currentTime = clamped;
 					playerCurrentTime = clamped;
@@ -3023,14 +3408,18 @@
 		window.addEventListener('keydown', handleGlobalKeydown);
 		window.addEventListener('beforeunload', onBeforeUnload);
 		window.addEventListener('agent-os:ui-command', handleAgentUiCommand);
-		window.dispatchEvent(new CustomEvent('agent-os:station-ready', { detail: { station: 'compiler' } }));
+		window.dispatchEvent(
+			new CustomEvent('agent-os:station-ready', { detail: { station: 'compiler' } })
+		);
 		externalSyncTimer = setInterval(() => void syncExternalRevision(), 10_000);
 		return () => {
 			window.removeEventListener('focus', onFocus);
 			window.removeEventListener('keydown', handleGlobalKeydown);
 			window.removeEventListener('beforeunload', onBeforeUnload);
 			window.removeEventListener('agent-os:ui-command', handleAgentUiCommand);
-			window.dispatchEvent(new CustomEvent('agent-os:station-unmounted', { detail: { station: 'compiler' } }));
+			window.dispatchEvent(
+				new CustomEvent('agent-os:station-unmounted', { detail: { station: 'compiler' } })
+			);
 			clearOperatorContext();
 		};
 	});
@@ -3074,11 +3463,16 @@
 		const target = comps.find((c) => c.id === compId);
 		if (!target) return;
 		refiningCompV4 = true;
-		setStatus(`Running 3 review rounds with deep visual/audio analysis & fresh challengers for ${target.title}…`, 'info');
+		setStatus(
+			`Running 3 review rounds with deep visual/audio analysis & fresh challengers for ${target.title}…`,
+			'info'
+		);
 		try {
 			const siblingGroup = target.concept?.companionGroup;
 			const excludeCompIds = siblingGroup
-				? comps.filter((c) => c.id !== compId && c.concept?.companionGroup === siblingGroup).map((c) => c.id)
+				? comps
+						.filter((c) => c.id !== compId && c.concept?.companionGroup === siblingGroup)
+						.map((c) => c.id)
 				: undefined;
 			const res = await showCompilerApi.refineConceptV4({
 				mode: 'apply',
@@ -3133,6 +3527,7 @@
 	});
 
 	onDestroy(() => {
+		pauseAndReleaseMedia(videoEl);
 		if (autosaveTimer) clearTimeout(autosaveTimer);
 		if (searchTimer) clearTimeout(searchTimer);
 		if (externalSyncTimer) clearInterval(externalSyncTimer);
@@ -3157,6 +3552,7 @@
 		]}
 		activeId={subView}
 		onSelect={(id) => {
+			if (id !== subView) pauseAndReleaseMedia(videoEl);
 			subView = id as SubView;
 			onNavigateStation?.('compiler', { tab: id });
 		}}
@@ -3345,7 +3741,8 @@
 											void handleAutoBuildWeeklyDraft();
 										}}
 									>
-										<span>{autoBuilding ? 'Filling…' : `Auto-fill to ${activeTargetMinutes}m`}</span>
+										<span>{autoBuilding ? 'Filling…' : `Auto-fill to ${activeTargetMinutes}m`}</span
+										>
 									</button>
 								{/if}
 								<button
@@ -3472,8 +3869,8 @@
 	{#if externalRevisionNotice !== null}
 		<div class="external-sync-banner" role="status">
 			<span>
-				External update r{externalRevisionNotice} arrived while you have unsaved edits. Your local
-				changes are preserved.
+				External update r{externalRevisionNotice} arrived while you have unsaved edits. Your local changes
+				are preserved.
 			</span>
 			<button
 				type="button"
@@ -3511,15 +3908,14 @@
 		<div class="empty-state" role="status">Loading show compiler…</div>
 	{:else if loadError}
 		<div class="empty-state">
-			<h3>Show Compiler Drafts Not Initialized</h3>
+			<h2>Choose a workspace for your drafts</h2>
 			<p>{loadError}</p>
 			{#if resolvedOut}
 				<p class="hint">Active drafts path: <code>{resolvedOut}</code></p>
 			{/if}
 			<p class="hint">
-				Initialize a clean empty show workspace here, configure your media storage folder in Settings,
-				or switch to the <strong>AI Bumper &amp; Fill-In</strong> or <strong>AI Clip Review</strong> tabs
-				above.
+				Sync downloaded videos or start a blank show. To change where files are stored, open
+				Settings → Storage &amp; NAS.
 			</p>
 			<div class="empty-actions">
 				<button
@@ -3557,7 +3953,11 @@
 							{nightOverview.uniqueScheduledClips}/{nightOverview.totalCatalogClips} videos
 						</span>
 						{#if nightOverview.duplicateCount > 0}
-							<span class="chip warn tabular">{nightOverview.duplicateCount} dup{nightOverview.duplicateCount === 1 ? '' : 's'}</span>
+							<span class="chip warn tabular"
+								>{nightOverview.duplicateCount} dup{nightOverview.duplicateCount === 1
+									? ''
+									: 's'}</span
+							>
 						{:else}
 							<span class="chip ok">0 duplicates</span>
 						{/if}
@@ -3583,71 +3983,68 @@
 					</div>
 				</div>
 				<div class="night-cards-scroll">
-						{#each nightOverview.cards as card, idx (card.comp.id)}
-							<div
-								class="night-card"
-								class:active={activeComp?.id === card.comp.id}
+					{#each nightOverview.cards as card, idx (card.comp.id)}
+						<div class="night-card" class:active={activeComp?.id === card.comp.id}>
+							<button
+								type="button"
+								class="night-card-select"
+								onclick={() => {
+									activeCompId = card.comp.id;
+									playerIndex = 0;
+									auditionItem = null;
+								}}
 							>
-								<button
-									type="button"
-									class="night-card-select"
-									onclick={() => {
-										activeCompId = card.comp.id;
-										playerIndex = 0;
-										auditionItem = null;
-									}}
-								>
-									<div class="night-card-top">
-										<span class="night-order-num">#{card.order}</span>
-										<strong class="night-card-title" title={card.comp.title || card.comp.name}>
-											{card.comp.title || card.comp.name}
-										</strong>
-									</div>
-									<div class="night-card-meta">
-										<span>{formatDuration(card.runtimeSec)} / {card.targetMinutes}m</span>
-										<span>· {card.clipCount}v / {card.bumperCount}b</span>
-										{#if card.avgBpm}<span>· {card.avgBpm} BPM</span>{/if}
-									</div>
-									<div class="night-card-badges">
-										<span class="mini-badge muted">{card.energyLabel}</span>
-										<span class="mini-badge {card.stageTone}">
-											{card.stageLabel}
-										</span>
-									</div>
-								</button>
-								{#if !reviewOnly}
-									<div class="night-card-controls">
-										<button
-											type="button"
-											class="btn-mini"
-											disabled={busy || idx === 0}
-											onclick={() => void handleReorderCompilation(card.comp.id, -1)}
-											title="Move earlier in the night"
-										>
-											←
-										</button>
-										<button
-											type="button"
-											class="btn-mini"
-											disabled={busy || idx === nightOverview.cards.length - 1}
-											onclick={() => void handleReorderCompilation(card.comp.id, 1)}
-											title="Move later in the night"
-										>
-											→
-										</button>
-										<button
-											type="button"
-											class="btn-mini"
-											disabled={busy}
-											onclick={() => void handleDeleteCompilation(card.comp.id)}
-											title="Delete this draft compilation"
-										>
-											×
-										</button>
-									</div>
-								{/if}
-							</div>
-						{/each}
+								<div class="night-card-top">
+									<span class="night-order-num">#{card.order}</span>
+									<strong class="night-card-title" title={card.comp.title || card.comp.name}>
+										{card.comp.title || card.comp.name}
+									</strong>
+								</div>
+								<div class="night-card-meta">
+									<span>{formatDuration(card.runtimeSec)} / {card.targetMinutes}m</span>
+									<span>· {card.clipCount}v / {card.bumperCount}b</span>
+									{#if card.avgBpm}<span>· {card.avgBpm} BPM</span>{/if}
+								</div>
+								<div class="night-card-badges">
+									<span class="mini-badge muted">{card.energyLabel}</span>
+									<span class="mini-badge {card.stageTone}">
+										{card.stageLabel}
+									</span>
+								</div>
+							</button>
+							{#if !reviewOnly}
+								<div class="night-card-controls">
+									<button
+										type="button"
+										class="btn-mini"
+										disabled={busy || idx === 0}
+										onclick={() => void handleReorderCompilation(card.comp.id, -1)}
+										title="Move earlier in the night"
+									>
+										←
+									</button>
+									<button
+										type="button"
+										class="btn-mini"
+										disabled={busy || idx === nightOverview.cards.length - 1}
+										onclick={() => void handleReorderCompilation(card.comp.id, 1)}
+										title="Move later in the night"
+									>
+										→
+									</button>
+									<button
+										type="button"
+										class="btn-mini"
+										disabled={busy}
+										onclick={() => void handleDeleteCompilation(card.comp.id)}
+										title="Delete this draft compilation"
+									>
+										×
+									</button>
+								</div>
+							{/if}
+						</div>
+					{/each}
 				</div>
 			</section>
 		{/if}
@@ -3662,19 +4059,15 @@
 					<div class="guided-empty-card">
 						{#if catalogItems.length === 0}
 							<div class="guided-head">
-								<h3>Welcome to Show Compiler</h3>
+								<h2>Build your first running order</h2>
 								<p class="hint">
-									Your local catalog is empty. Connect your Showrunner to pull branded submissions,
-									configure your storage locations, or sync videos from your local intake folder.
+									Connect your Showrunner or sync downloaded videos to fill the library. Start a
+									blank compilation to plan the order first.
 								</p>
 							</div>
 							<div class="empty-actions">
 								{#if onOpenConnect && !showrunnerBaseUrl}
-									<button
-										type="button"
-										class="btn-primary"
-										onclick={() => onOpenConnect()}
-									>
+									<button type="button" class="btn-primary" onclick={() => onOpenConnect()}>
 										Connect Showrunner
 									</button>
 								{/if}
@@ -3701,15 +4094,15 @@
 									disabled={reviewOnly}
 									onclick={() => (modal = { kind: 'create' })}
 								>
-									+ Blank compilation
+									+ New compilation
 								</button>
 							</div>
 						{:else}
 							<div class="guided-head">
-								<h3>Start your first show compilation</h3>
+								<h2>Start your first compilation</h2>
 								<p class="hint">
-									You have <strong>{catalogItems.length}</strong> local media item(s) ready in the catalog on the right.
-									Create a compilation to build a running order, or click Play on any catalog item to audition it now.
+									Preview any of the <strong>{catalogItems.length}</strong> items in the library, or start
+									a compilation to arrange clips.
 								</p>
 							</div>
 							<div class="empty-actions">
@@ -3727,7 +4120,7 @@
 									disabled={reviewOnly}
 									onclick={() => (modal = { kind: 'create' })}
 								>
-									+ Blank compilation
+									+ New compilation
 								</button>
 								<button
 									type="button"
@@ -3783,7 +4176,9 @@
 									<button
 										type="button"
 										class="btn-icon-ghost"
-										disabled={Boolean(auditionItem) || activeChapterIndex < 0 || activeChapterIndex + 1 >= activeItems.length}
+										disabled={Boolean(auditionItem) ||
+											activeChapterIndex < 0 ||
+											activeChapterIndex + 1 >= activeItems.length}
 										onclick={() => stepPlayback(1)}
 										title="Next cue (→)"
 										aria-label="Next cue"
@@ -3794,7 +4189,9 @@
 								<span class="mini-caption" title={activeCueLabel}>{activeCueLabel}</span>
 								<div class="mini-right">
 									<span class="prog-clock">
-										{formatDuration(programmeElapsedSeconds)} / {formatDuration(programmeTotalSeconds)}
+										{formatDuration(programmeElapsedSeconds)} / {formatDuration(
+											programmeTotalSeconds
+										)}
 									</span>
 									{#if activeComp}
 										<button
@@ -3894,7 +4291,9 @@
 									<button
 										type="button"
 										class="btn-icon-ghost"
-										disabled={Boolean(auditionItem) || activeChapterIndex < 0 || activeChapterIndex + 1 >= activeItems.length}
+										disabled={Boolean(auditionItem) ||
+											activeChapterIndex < 0 ||
+											activeChapterIndex + 1 >= activeItems.length}
 										onclick={() => stepPlayback(1)}
 										title="Next cue (→)"
 										aria-label="Next cue"
@@ -3995,10 +4394,11 @@
 											else videoEl.pause();
 										}}
 									>
-										{#key activePlayerUrl}
+										{#key activePlayerSrc}
 											<video
 												bind:this={videoEl}
-												src={activePlayerUrl}
+												use:releaseMediaOnDestroy
+												src={activePlayerSrc}
 												muted={playerMuted}
 												autoplay={pendingAutoplay}
 												playsinline
@@ -4011,7 +4411,11 @@
 													}
 												}}
 												ondurationchange={() => {
-													if (videoEl && Number.isFinite(videoEl.duration) && videoEl.duration > 0) {
+													if (
+														videoEl &&
+														Number.isFinite(videoEl.duration) &&
+														videoEl.duration > 0
+													) {
 														playerDuration = videoEl.duration;
 													}
 												}}
@@ -4046,13 +4450,7 @@
 													if (videoEl) playerMuted = videoEl.muted;
 												}}
 												onended={handleVideoEnded}
-												onerror={() =>
-													(videoError =
-														playerSource === 'rendered' &&
-														activeComp &&
-														broadcastRecords[activeComp.id]?.phase === 'published_to_broadcaster'
-															? 'Published broadcast wheel was pruned locally after publishing to the channel. Switch to Order to preview tracks via Showrunner cloud.'
-															: 'Source media file is offline on disk. Connect the source archive drive or download from Showrunner.')}
+												onerror={() => void handleVideoError(activePlayerUrl)}
 											></video>
 										{/key}
 										{#if showSafeGuides}
@@ -4076,7 +4474,37 @@
 									</div>
 								</div>
 								{#if videoError}
-									<p class="video-offline-note" role="status">{videoError}</p>
+									<div class="video-offline-note" role="status">
+										<span class="video-offline-text">{videoError}</span>
+										<div class="video-offline-actions">
+											{#if videoErrorReason === 'auth' && onOpenConnect}
+												<button
+													type="button"
+													class="video-offline-btn"
+													onclick={() => onOpenConnect()}
+												>
+													Reconnect Showrunner
+												</button>
+											{:else if videoErrorReason === 'storage' && onNavigateStation}
+												<button
+													type="button"
+													class="video-offline-btn"
+													onclick={() => onNavigateStation('settings', { tab: 'storage' })}
+												>
+													Open Storage
+												</button>
+											{/if}
+											{#if playerSource !== 'rendered' && !videoRepairing && videoErrorReason !== 'storage'}
+												<button
+													type="button"
+													class="video-offline-btn"
+													onclick={() => void repairAndRetryCurrentVideo(true)}
+												>
+													Retry &amp; repair
+												</button>
+											{/if}
+										</div>
+									</div>
 								{/if}
 							{:else}
 								<div class="video-empty">
@@ -4130,9 +4558,13 @@
 							<div class="player-caption">
 								<span class="caption-label">{activeCueLabel}</span>
 								<div class="caption-right">
-									<span class="kbd-hint" title="Keyboard shortcuts">↑/↓ Video · ←/→ ±10s · ⇧←/→ Intro/Outro · Space Play</span>
+									<span class="kbd-hint" title="Keyboard shortcuts"
+										>↑/↓ Video · ←/→ ±10s · ⇧←/→ Intro/Outro · Space Play</span
+									>
 									<span class="prog-clock" title="Cumulative programme time">
-										{formatDuration(programmeElapsedSeconds)} / {formatDuration(programmeTotalSeconds)}
+										{formatDuration(programmeElapsedSeconds)} / {formatDuration(
+											programmeTotalSeconds
+										)}
 									</span>
 									{#if activeSummary?.broadcastMaster}
 										<span class="lufs-readout">
@@ -4179,9 +4611,14 @@
 									onblur={() => void flushSave()}
 									aria-label="Compilation title"
 								/>
-								<div class="duration-meter" title={`Programme runtime ${formatDuration(programmeTotalSeconds)} toward ${activeTargetMinutes}:00 broadcast target`}>
+								<div
+									class="duration-meter"
+									title={`Programme runtime ${formatDuration(programmeTotalSeconds)} toward ${activeTargetMinutes}:00 broadcast target`}
+								>
 									<div class="meter-head-row">
-										<span class="meter-label">{formatDuration(programmeTotalSeconds)} / {activeTargetMinutes}:00</span>
+										<span class="meter-label"
+											>{formatDuration(programmeTotalSeconds)} / {activeTargetMinutes}:00</span
+										>
 										{#if !reviewOnly}
 											<select
 												class="target-min-select"
@@ -4222,7 +4659,9 @@
 								<div class="comp-meta-left">
 									<span class="mono-id meta-subtle">{activeComp.id}</span>
 									<span class="meta-subtle tabular">
-										{activeItems.filter((i) => i.kind === 'clip').length} videos · {activeItems.filter((i) => i.kind === 'bumper').length} bumpers
+										{activeItems.filter((i) => i.kind === 'clip').length} videos · {activeItems.filter(
+											(i) => i.kind === 'bumper'
+										).length} bumpers
 									</span>
 									{#if activeSummary?.renderJob?.status === 'running'}
 										<span class="chip info">Rendering…</span>
@@ -4387,7 +4826,8 @@
 										{#if trace && trace.rounds.length > 0}
 											<details class="concept-trace-details">
 												<summary>
-													Inspect 3-round review log ({trace.totalNewChallengersEvaluated} fresh challengers · {trace.totalClipsAnalyzed} clips deep-analyzed)
+													Inspect 3-round review log ({trace.totalNewChallengersEvaluated} fresh challengers
+													· {trace.totalClipsAnalyzed} clips deep-analyzed)
 												</summary>
 												<div class="concept-trace-list">
 													{#each trace.rounds as r (r.round)}
@@ -4486,10 +4926,14 @@
 									<a href={pkg.cuesUrl} download>Download cue sheet JSON</a>
 									{#if pkg.brandedLibraryUpload}
 										<span class="chip ok">
-											Branded library: {pkg.brandedLibraryUpload.started ? 'Uploading' : (pkg.brandedLibraryUpload.reason ?? 'Checked')}
+											Branded library: {pkg.brandedLibraryUpload.started
+												? 'Uploading'
+												: (pkg.brandedLibraryUpload.reason ?? 'Checked')}
 										</span>
 									{:else}
-										<span class="hint">Ready for Showrunner upload · this action does not publish.</span>
+										<span class="hint"
+											>Ready for Showrunner upload · this action does not publish.</span
+										>
 									{/if}
 								</div>
 							</div>
@@ -4510,7 +4954,10 @@
 												disabled={reviewOnly}
 												onclick={applyAllTransitionSuggestions}
 											>
-												Apply {transitionAdvice.recommendedChanges.length} suggestion{transitionAdvice.recommendedChanges.length === 1 ? '' : 's'}
+												Apply {transitionAdvice.recommendedChanges.length} suggestion{transitionAdvice
+													.recommendedChanges.length === 1
+													? ''
+													: 's'}
 											</button>
 										{/if}
 										<button
@@ -4545,7 +4992,8 @@
 								{corrections}
 								segments={activeMediaSegments}
 								fps={activeSummary?.plan?.fps ?? 30}
-								defaultTransitionTemplate={activeComp.defaultTransitionTemplate ?? 'standard_broadcast'}
+								defaultTransitionTemplate={activeComp.defaultTransitionTemplate ??
+									'standard_broadcast'}
 								rationaleByClipId={activeComp.concept?.rationaleByClipId}
 								{activeChapterIndex}
 								auditionActive={Boolean(auditionItem)}
@@ -4559,7 +5007,8 @@
 								onMoveCue={(idx, delta) => moveCue(idx, delta)}
 								onRemoveCue={(idx) => removeCue(idx)}
 								onCycleBumperRole={(idx) => cycleBumperRole(idx)}
-								onUpdateBoundaryTransition={(idx, nextSpec) => setBoundaryTransitionSpec(idx, nextSpec)}
+								onUpdateBoundaryTransition={(idx, nextSpec) =>
+									setBoundaryTransitionSpec(idx, nextSpec)}
 								onApplyTransitionToAll={(nextSpec) => applyBoundaryTransitionToAll(nextSpec)}
 								onZoomChange={(nextZoom) => studioLayout.patchCompiler({ timelineZoom: nextZoom })}
 								onDragStartCue={(idx) => (dragPayload = { kind: 'cue', cueIndex: idx })}
@@ -4575,432 +5024,500 @@
 								}}
 							/>
 						{:else}
-						<ol class="cue-list" data-oaei-target="compiler-running-order">
-							{#each activeItems as cue, index (`${cue.id}-${index}`)}
-								{@const rawItem = catalogById.get(cue.id)}
-								{@const item = rawItem ? effectiveCatalogById.get(rawItem.id) ?? rawItem : undefined}
-								{@const corr = corrections.entries[cue.id]}
-								{@const seg = activeMediaSegments[index]}
-								{@const gaps = rawItem ? missingMetadataFields(rawItem, corr) : []}
-								{@const safety = (item?.safetyStatus ?? item?.safety ?? 'unknown').toLowerCase()}
-								{@const repeatArtist = isBackToBackCreator(index)}
-								{@const cueKey = `${cue.id}-${index}`}
-								{@const isExpanded = expandedCueKey === cueKey}
-								<li
-									class="cue-row-wrap"
-									class:is-bumper={cue.kind === 'bumper'}
-									class:active={!auditionItem && activeChapterIndex === index}
-									class:drag-over={dragOverIndex === index}
-									class:is-dragging={dragPayload?.kind === 'cue' && dragPayload.cueIndex === index}
-									data-oaei-target="compiler-cue-row"
-									data-oaei-item-id={cue.id}
-									draggable={!reviewOnly}
-									ondragstart={() => (dragPayload = { kind: 'cue', cueIndex: index })}
-									ondragover={(e) => {
-										e.preventDefault();
-										dragOverIndex = index;
-									}}
-									ondragleave={(e) => {
-										if (!e.currentTarget.contains(e.relatedTarget as Node | null) && dragOverIndex === index) {
+							<ol class="cue-list" data-oaei-target="compiler-running-order">
+								{#each activeItems as cue, index (`${cue.id}-${index}`)}
+									{@const rawItem = catalogById.get(cue.id)}
+									{@const item = rawItem
+										? (effectiveCatalogById.get(rawItem.id) ?? rawItem)
+										: undefined}
+									{@const corr = corrections.entries[cue.id]}
+									{@const seg = activeMediaSegments[index]}
+									{@const gaps = rawItem ? missingMetadataFields(rawItem, corr) : []}
+									{@const safety = (item?.safetyStatus ?? item?.safety ?? 'unknown').toLowerCase()}
+									{@const repeatArtist = isBackToBackCreator(index)}
+									{@const cueKey = `${cue.id}-${index}`}
+									{@const isExpanded = expandedCueKey === cueKey}
+									<li
+										class="cue-row-wrap"
+										class:is-bumper={cue.kind === 'bumper'}
+										class:active={!auditionItem && activeChapterIndex === index}
+										class:drag-over={dragOverIndex === index}
+										class:is-dragging={dragPayload?.kind === 'cue' &&
+											dragPayload.cueIndex === index}
+										data-oaei-target="compiler-cue-row"
+										data-oaei-item-id={cue.id}
+										draggable={!reviewOnly}
+										ondragstart={() => (dragPayload = { kind: 'cue', cueIndex: index })}
+										ondragover={(e) => {
+											e.preventDefault();
+											dragOverIndex = index;
+										}}
+										ondragleave={(e) => {
+											if (
+												!e.currentTarget.contains(e.relatedTarget as Node | null) &&
+												dragOverIndex === index
+											) {
+												dragOverIndex = null;
+											}
+										}}
+										ondrop={(e) => {
+											e.preventDefault();
+											void handleDropOnTimeline(index);
+										}}
+										ondragend={() => {
+											dragPayload = null;
 											dragOverIndex = null;
-										}
-									}}
-									ondrop={(e) => {
-										e.preventDefault();
-										void handleDropOnTimeline(index);
-									}}
-									ondragend={() => {
-										dragPayload = null;
-										dragOverIndex = null;
-									}}
-								>
-									<div
-										class="cue-row"
-										class:review-only={reviewOnly}
-										class:menu-open={openCueMenuKey === cueKey}
-										role="presentation"
-										onclick={(e) => {
-											const el = e.target instanceof Element ? e.target : null;
-											if (el?.closest('.cue-buttons, .role-pill, button, select, input')) return;
-											selectCueForPlayback(index, true);
-										}}
-										ondblclick={(e) => {
-											const el = e.target instanceof Element ? e.target : null;
-											if (el?.closest('.cue-buttons, .role-pill, button, select, input')) return;
-											e.preventDefault();
-											e.stopPropagation();
-											drawerItemId = cue.id;
-										}}
-										oncontextmenu={(e) => {
-											e.preventDefault();
-											e.stopPropagation();
-											drawerItemId = cue.id;
 										}}
 									>
-										{#if !reviewOnly}<span class="drag-handle" aria-hidden="true">⋮⋮</span>{/if}
-										<span class="cue-idx">{index + 1}</span>
-										<button
-											type="button"
-											class="cue-main"
-											onclick={() => selectCueForPlayback(index, true)}
+										<div
+											class="cue-row"
+											class:review-only={reviewOnly}
+											class:menu-open={openCueMenuKey === cueKey}
+											role="presentation"
+											onclick={(e) => {
+												const el = e.target instanceof Element ? e.target : null;
+												if (el?.closest('.cue-buttons, .role-pill, button, select, input')) return;
+												selectCueForPlayback(index, true);
+											}}
+											ondblclick={(e) => {
+												const el = e.target instanceof Element ? e.target : null;
+												if (el?.closest('.cue-buttons, .role-pill, button, select, input')) return;
+												e.preventDefault();
+												e.stopPropagation();
+												drawerItemId = cue.id;
+											}}
+											oncontextmenu={(e) => {
+												e.preventDefault();
+												e.stopPropagation();
+												drawerItemId = cue.id;
+											}}
 										>
-											<span class="cue-name">
-												{#if safety === 'clear' || safety === 'needs_review' || safety === 'blocked'}
-													<span
-														class="safety-dot"
-														class:clear={safety === 'clear'}
-														class:warn={safety === 'needs_review'}
-														class:danger={safety === 'blocked'}
-														title={`QC safety: ${safety}`}
-													></span>
+											{#if !reviewOnly}<span class="drag-handle" aria-hidden="true">⋮⋮</span>{/if}
+											<span class="cue-idx">{index + 1}</span>
+											<button
+												type="button"
+												class="cue-main"
+												onclick={() => selectCueForPlayback(index, true)}
+											>
+												<span class="cue-name">
+													{#if safety === 'clear' || safety === 'needs_review' || safety === 'blocked'}
+														<span
+															class="safety-dot"
+															class:clear={safety === 'clear'}
+															class:warn={safety === 'needs_review'}
+															class:danger={safety === 'blocked'}
+															title={`QC safety: ${safety}`}
+														></span>
+													{/if}
+													<span class="cue-title-text" title={item?.title || item?.name || cue.id}>
+														{item?.title || item?.name || cue.id}
+													</span>
+												</span>
+												<span class="cue-sub">
+													{item?.creatorName || item?.artist || 'Unknown creator'}
+													{#if item?.genre}
+														· {item.genre}{/if}
+													{#if corr?.review?.state === 'sent_back'}
+														· sent back{/if}
+												</span>
+												{#if studioLayout.compiler.showCueRationales && activeComp.concept?.rationaleByClipId?.[cue.id]}
+													<span class="cue-rationale">
+														{activeComp.concept.rationaleByClipId[cue.id]}
+													</span>
 												{/if}
-												<span class="cue-title-text" title={item?.title || item?.name || cue.id}>
-													{item?.title || item?.name || cue.id}
-												</span>
+											</button>
+											<div class="cue-badges">
+												{#if cue.kind === 'bumper'}
+													<button
+														type="button"
+														class="role-pill bumper"
+														disabled={reviewOnly}
+														onclick={() => cycleBumperRole(index)}
+														title="Click to cycle bumper role (Interlude → Opening → Premiere → Sign-off)"
+													>
+														{humanCueRoleLabel(cue.role) || 'Bumper'}
+													</button>
+												{:else if cue.role}
+													<span class="role-pill">{humanCueRoleLabel(cue.role)}</span>
+												{/if}
+												{#if repeatArtist}
+													<span
+														class="gap-chip"
+														title="Back-to-back tracks by the same creator — drag to separate"
+													>
+														Repeat
+													</span>
+												{/if}
+												{#if gaps.length > 0}
+													<span class="gap-chip">
+														{gaps.length} gap{gaps.length === 1 ? '' : 's'}
+													</span>
+												{/if}
+											</div>
+											<span class="cue-clock">
+												{seg
+													? formatTimecode(seg.startFrame / (activeSummary?.plan?.fps ?? 30))
+													: '--:--'}
 											</span>
-											<span class="cue-sub">
-												{item?.creatorName || item?.artist || 'Unknown creator'}
-												{#if item?.genre} · {item.genre}{/if}
-												{#if corr?.review?.state === 'sent_back'} · sent back{/if}
-											</span>
-											{#if studioLayout.compiler.showCueRationales && activeComp.concept?.rationaleByClipId?.[cue.id]}
-												<span class="cue-rationale">
-													{activeComp.concept.rationaleByClipId[cue.id]}
-												</span>
-											{/if}
-										</button>
-										<div class="cue-badges">
-											{#if cue.kind === 'bumper'}
-												<button
-													type="button"
-													class="role-pill bumper"
-													disabled={reviewOnly}
-													onclick={() => cycleBumperRole(index)}
-													title="Click to cycle bumper role (Interlude → Opening → Premiere → Sign-off)"
-												>
-													{humanCueRoleLabel(cue.role) || 'Bumper'}
-												</button>
-											{:else if cue.role}
-												<span class="role-pill">{humanCueRoleLabel(cue.role)}</span>
-											{/if}
-											{#if repeatArtist}
-												<span class="gap-chip" title="Back-to-back tracks by the same creator — drag to separate">
-													Repeat
-												</span>
-											{/if}
-											{#if gaps.length > 0}
-												<span class="gap-chip">
-													{gaps.length} gap{gaps.length === 1 ? '' : 's'}
-												</span>
-											{/if}
-										</div>
-										<span class="cue-clock">
-											{seg ? formatTimecode(seg.startFrame / (activeSummary?.plan?.fps ?? 30)) : '--:--'}
-										</span>
-										<span class="cue-dur">{formatDuration(item?.durationSeconds)}</span>
-										<div class="cue-buttons" class:menu-open={openCueMenuKey === cueKey}>
-											<button
-												type="button"
-												class="btn-icon-ghost"
-												disabled={reviewOnly || index === 0}
-												onclick={() => moveCue(index, -1)}
-												aria-label="Move cue up"
-												title="Move up"
-											>
-												<StudioIcon name="arrow-up" size={13} />
-											</button>
-											<button
-												type="button"
-												class="btn-icon-ghost"
-												disabled={reviewOnly || index + 1 >= activeItems.length}
-												onclick={() => moveCue(index, 1)}
-												aria-label="Move cue down"
-												title="Move down"
-											>
-												<StudioIcon name="arrow-down" size={13} />
-											</button>
-											<button
-												type="button"
-												class="btn-icon-ghost"
-												disabled={reviewOnly}
-												onclick={() => {
-													pickerQuery = '';
-													pickerTarget = {
-														compId: activeComp.id,
-														index,
-														cueKind:
-															cue.role === 'intro'
-																? 'opening'
-																: cue.role === 'end'
-																	? 'signoff'
-																	: cue.role === 'premiere'
-																		? 'premiere'
-																		: cue.kind
-													};
-												}}
-												title="Replace cue"
-											>
-												Replace
-											</button>
-											<div class="overflow-menu-wrap" data-compiler-menu={`cue-${cueKey}`}>
+											<span class="cue-dur">{formatDuration(item?.durationSeconds)}</span>
+											<div class="cue-buttons" class:menu-open={openCueMenuKey === cueKey}>
 												<button
 													type="button"
 													class="btn-icon-ghost"
-													aria-expanded={openCueMenuKey === cueKey}
-													aria-haspopup="menu"
-													aria-label="More cue actions"
-													onclick={() => {
-														openCueMenuKey = openCueMenuKey === cueKey ? null : cueKey;
-														subnavMenuOpen = false;
-													}}
-													title="More cue actions (inspect, quick edit, move to show, remove)"
+													disabled={reviewOnly || index === 0}
+													onclick={() => moveCue(index, -1)}
+													aria-label="Move cue up"
+													title="Move up"
 												>
-													⋯
+													<StudioIcon name="arrow-up" size={13} />
 												</button>
-												{#if openCueMenuKey === cueKey}
-													<div class="dropdown-menu" role="menu">
-														<button
-															type="button"
-															class="dropdown-item"
-															role="menuitem"
-															onclick={() => {
-																openCueMenuKey = null;
-																toggleInlineMeta(cueKey, rawItem);
-															}}
-														>
-															<span>{isExpanded ? 'Hide quick edit' : 'Quick edit metadata'}</span>
-														</button>
-														<button
-															type="button"
-															class="dropdown-item"
-															role="menuitem"
-															onclick={() => {
-																openCueMenuKey = null;
-																drawerItemId = cue.id;
-															}}
-														>
-															<span>Full metadata inspector…</span>
-														</button>
-														{#if index < activeItems.length - 1}
+												<button
+													type="button"
+													class="btn-icon-ghost"
+													disabled={reviewOnly || index + 1 >= activeItems.length}
+													onclick={() => moveCue(index, 1)}
+													aria-label="Move cue down"
+													title="Move down"
+												>
+													<StudioIcon name="arrow-down" size={13} />
+												</button>
+												<button
+													type="button"
+													class="btn-icon-ghost"
+													disabled={reviewOnly}
+													onclick={() => {
+														pickerQuery = '';
+														pickerTarget = {
+															compId: activeComp.id,
+															index,
+															cueKind:
+																cue.role === 'intro'
+																	? 'opening'
+																	: cue.role === 'end'
+																		? 'signoff'
+																		: cue.role === 'premiere'
+																			? 'premiere'
+																			: cue.kind
+														};
+													}}
+													title="Replace cue"
+												>
+													Replace
+												</button>
+												<div class="overflow-menu-wrap" data-compiler-menu={`tag-${cueKey}`}>
+													<button
+														type="button"
+														class="btn-icon-ghost"
+														disabled={reviewOnly}
+														aria-expanded={openTagMenuKey === cueKey}
+														aria-haspopup="menu"
+														onclick={() => {
+															openTagMenuKey = openTagMenuKey === cueKey ? null : cueKey;
+															openCueMenuKey = null;
+															subnavMenuOpen = false;
+														}}
+														title="Quick-tag this video (Short Film, Episodic Short, Bumper, Advisory)"
+													>
+														Tag{#if (item?.tags ?? []).some( (t) => QUICK_TAG_OPTIONS.some((q) => q.id === String(t).toLowerCase()) )}
+															•{/if}
+													</button>
+													{#if openTagMenuKey === cueKey}
+														<div class="dropdown-menu" role="menu">
+															{#each QUICK_TAG_OPTIONS as tagOpt (tagOpt.id)}
+																{@const activeTag = (item?.tags ?? []).some(
+																	(t) => String(t).toLowerCase() === tagOpt.id
+																)}
+																<button
+																	type="button"
+																	class="dropdown-item"
+																	role="menuitemcheckbox"
+																	aria-checked={activeTag}
+																	disabled={savingQuickTagId === `${cue.id}:${tagOpt.id}`}
+																	onclick={() => void toggleQuickTag(cue.id, tagOpt.id)}
+																>
+																	{activeTag ? '✓ ' : '+ '}{tagOpt.label}
+																</button>
+															{/each}
+														</div>
+													{/if}
+												</div>
+												<div class="overflow-menu-wrap" data-compiler-menu={`cue-${cueKey}`}>
+													<button
+														type="button"
+														class="btn-icon-ghost"
+														aria-expanded={openCueMenuKey === cueKey}
+														aria-haspopup="menu"
+														aria-label="More cue actions"
+														onclick={() => {
+															openCueMenuKey = openCueMenuKey === cueKey ? null : cueKey;
+															subnavMenuOpen = false;
+														}}
+														title="More cue actions (inspect, quick edit, move to show, remove)"
+													>
+														⋯
+													</button>
+													{#if openCueMenuKey === cueKey}
+														<div class="dropdown-menu" role="menu">
 															<button
 																type="button"
 																class="dropdown-item"
 																role="menuitem"
 																onclick={() => {
 																	openCueMenuKey = null;
-																	revealBoundaryEditor(index);
+																	toggleInlineMeta(cueKey, rawItem);
 																}}
 															>
-																<span>Edit transition after cue</span>
+																<span>{isExpanded ? 'Hide quick edit' : 'Quick edit metadata'}</span
+																>
 															</button>
-														{/if}
-														{#if !reviewOnly && comps.length > 1}
-															<div class="dropdown-field">
-																<label for={`move-comp-${cueKey}`}>Move to show</label>
-																<select
-																	id={`move-comp-${cueKey}`}
-																	class="move-comp-select"
-																	value=""
-																	disabled={busy}
-																	onchange={(e) => {
-																		const targetId = e.currentTarget.value;
-																		e.currentTarget.value = '';
+															<button
+																type="button"
+																class="dropdown-item"
+																role="menuitem"
+																onclick={() => {
+																	openCueMenuKey = null;
+																	drawerItemId = cue.id;
+																}}
+															>
+																<span>Full metadata inspector…</span>
+															</button>
+															{#if index < activeItems.length - 1}
+																<button
+																	type="button"
+																	class="dropdown-item"
+																	role="menuitem"
+																	onclick={() => {
 																		openCueMenuKey = null;
-																		if (targetId) void handleMoveCueToComp(index, targetId);
+																		revealBoundaryEditor(index);
 																	}}
 																>
-																	<option value="">Choose compilation…</option>
-																	{#each comps as targetComp (targetComp.id)}
-																		{#if targetComp.id !== activeComp.id}
-																			<option value={targetComp.id}>
-																				{targetComp.id} · {targetComp.title || targetComp.name}
-																			</option>
-																		{/if}
-																	{/each}
-																</select>
-															</div>
-														{/if}
-														<div class="dropdown-divider"></div>
-														<button
-															type="button"
-															class="dropdown-item danger"
-															role="menuitem"
-															disabled={reviewOnly}
-															onclick={() => {
-																openCueMenuKey = null;
-																removeCue(index);
-															}}
-														>
-															<span>Remove from order</span>
-														</button>
-													</div>
-												{/if}
+																	<span>Edit transition after cue</span>
+																</button>
+															{/if}
+															{#if !reviewOnly && comps.length > 1}
+																<div class="dropdown-field">
+																	<label for={`move-comp-${cueKey}`}>Move to show</label>
+																	<select
+																		id={`move-comp-${cueKey}`}
+																		class="move-comp-select"
+																		value=""
+																		disabled={busy}
+																		onchange={(e) => {
+																			const targetId = e.currentTarget.value;
+																			e.currentTarget.value = '';
+																			openCueMenuKey = null;
+																			if (targetId) void handleMoveCueToComp(index, targetId);
+																		}}
+																	>
+																		<option value="">Choose compilation…</option>
+																		{#each comps as targetComp (targetComp.id)}
+																			{#if targetComp.id !== activeComp.id}
+																				<option value={targetComp.id}>
+																					{targetComp.id} · {targetComp.title || targetComp.name}
+																				</option>
+																			{/if}
+																		{/each}
+																	</select>
+																</div>
+															{/if}
+															<div class="dropdown-divider"></div>
+															<button
+																type="button"
+																class="dropdown-item danger"
+																role="menuitem"
+																disabled={reviewOnly}
+																onclick={() => {
+																	openCueMenuKey = null;
+																	removeCue(index);
+																}}
+															>
+																<span>Remove from order</span>
+															</button>
+														</div>
+													{/if}
+												</div>
 											</div>
 										</div>
-									</div>
-									{#if isExpanded && rawItem}
-										<div class="inline-meta-panel">
-											<label>
-												<span>Creator</span>
-												<input
-													type="text"
-													disabled={reviewOnly}
-													bind:value={inlineMetaDraft.creatorName}
-													placeholder="Creator / artist"
-													onchange={() => void saveInlineMeta(rawItem)}
-													onblur={() => void saveInlineMeta(rawItem)}
-												/>
-											</label>
-											<label>
-												<span>Genre</span>
-												<input
-													type="text"
-													disabled={reviewOnly}
-													bind:value={inlineMetaDraft.genre}
-													placeholder="Genre"
-													onchange={() => void saveInlineMeta(rawItem)}
-													onblur={() => void saveInlineMeta(rawItem)}
-												/>
-											</label>
-											<label>
-												<span>Creator DID</span>
-												<input
-													type="text"
-													disabled={reviewOnly}
-													bind:value={inlineMetaDraft.creatorDid}
-													placeholder="did:webvh:…"
-													onchange={() => void saveInlineMeta(rawItem)}
-													onblur={() => void saveInlineMeta(rawItem)}
-												/>
-											</label>
-											<label>
-												<span>Content DID</span>
-												<input
-													type="text"
-													disabled={reviewOnly}
-													bind:value={inlineMetaDraft.contentDid}
-													placeholder="did:ric:…"
-													onchange={() => void saveInlineMeta(rawItem)}
-													onblur={() => void saveInlineMeta(rawItem)}
-												/>
-											</label>
-											<div class="inline-meta-actions">
-												<span class="meta-subtle">{drawerSaving ? 'Saving…' : 'Changes auto-save'}</span>
-												<button
-													type="button"
-													class="btn-ghost"
-													onclick={() => (drawerItemId = rawItem.id)}
-												>
-													Full inspector…
-												</button>
-												<button
-													type="button"
-													class="btn-mini"
-													onclick={() => void saveInlineMeta(rawItem, true)}
-												>
-													Done
-												</button>
-											</div>
-										</div>
-									{/if}
-									{#if index < activeItems.length - 1}
-										{@const boundarySpec = cue.transitionToNext}
-										{@const defaultTplId = activeComp.defaultTransitionTemplate ?? 'standard_broadcast'}
-										{@const isCustomBoundary =
-											isCustomTransitionSpec(boundarySpec, defaultTplId) ||
-											Boolean(boundarySpec?.rationale)}
-										{@const showBoundaryRow =
-											isCustomBoundary ||
-											studioLayout.compiler.showAllBoundaries ||
-											revealedBoundaries.has(index)}
-										{@const resolvedTr = resolveBoundaryTransition(
-											boundarySpec,
-											activeSummary?.plan?.fps ?? 30,
-											defaultTplId
-										)}
-										{#if showBoundaryRow}
-											<div class="cue-boundary-strip">
-												<span class="boundary-arrow" aria-hidden="true">↳</span>
-												<button
-													type="button"
-													class="boundary-select"
-													class:custom={isCustomTransitionSpec(boundarySpec, defaultTplId)}
-													aria-label={`Configure transition after cue ${index + 1}`}
-													aria-haspopup="dialog"
-													aria-expanded={listTransitionPopover?.index === index}
-													disabled={reviewOnly}
-													onclick={(e) => openListTransitionPopover(index, e)}
-													title={boundarySpec?.rationale || `${resolvedTr.label} · ${formatTransitionSummaryBadge(resolvedTr)} — Click to configure`}
-												>
-													<span class="boundary-glyph" aria-hidden="true">{formatTransitionGlyph(resolvedTr)}</span>
-													<span>{isCustomTransitionSpec(boundarySpec, defaultTplId) ? resolvedTr.label : 'Default'}</span>
-													<span class="boundary-badge">· {formatTransitionSummaryBadge(resolvedTr)}</span>
-												</button>
-												{#if boundarySpec?.rationale}
-													<span class="boundary-note" title={boundarySpec.rationale}>
-														{boundarySpec.rationale}
-													</span>
-												{/if}
+										{#if isExpanded && rawItem}
+											<div class="inline-meta-panel">
+												<label>
+													<span>Creator</span>
+													<input
+														type="text"
+														disabled={reviewOnly}
+														bind:value={inlineMetaDraft.creatorName}
+														placeholder="Creator / artist"
+														onchange={() => void saveInlineMeta(rawItem)}
+														onblur={() => void saveInlineMeta(rawItem)}
+													/>
+												</label>
+												<label>
+													<span>Genre</span>
+													<input
+														type="text"
+														disabled={reviewOnly}
+														bind:value={inlineMetaDraft.genre}
+														placeholder="Genre"
+														onchange={() => void saveInlineMeta(rawItem)}
+														onblur={() => void saveInlineMeta(rawItem)}
+													/>
+												</label>
+												<label>
+													<span>Creator DID</span>
+													<input
+														type="text"
+														disabled={reviewOnly}
+														bind:value={inlineMetaDraft.creatorDid}
+														placeholder="did:webvh:…"
+														onchange={() => void saveInlineMeta(rawItem)}
+														onblur={() => void saveInlineMeta(rawItem)}
+													/>
+												</label>
+												<label>
+													<span>Content DID</span>
+													<input
+														type="text"
+														disabled={reviewOnly}
+														bind:value={inlineMetaDraft.contentDid}
+														placeholder="did:webvh:…"
+														onchange={() => void saveInlineMeta(rawItem)}
+														onblur={() => void saveInlineMeta(rawItem)}
+													/>
+												</label>
+												<div class="inline-meta-actions">
+													<span class="meta-subtle"
+														>{drawerSaving ? 'Saving…' : 'Changes auto-save'}</span
+													>
+													<button
+														type="button"
+														class="btn-ghost"
+														onclick={() => (drawerItemId = rawItem.id)}
+													>
+														Full inspector…
+													</button>
+													<button
+														type="button"
+														class="btn-mini"
+														onclick={() => void saveInlineMeta(rawItem, true)}
+													>
+														Done
+													</button>
+												</div>
 											</div>
 										{/if}
-									{/if}
-								</li>
-							{/each}
-						</ol>
+										{#if index < activeItems.length - 1}
+											{@const boundarySpec = cue.transitionToNext}
+											{@const defaultTplId =
+												activeComp.defaultTransitionTemplate ?? 'standard_broadcast'}
+											{@const isCustomBoundary =
+												isCustomTransitionSpec(boundarySpec, defaultTplId) ||
+												Boolean(boundarySpec?.rationale)}
+											{@const showBoundaryRow =
+												isCustomBoundary ||
+												studioLayout.compiler.showAllBoundaries ||
+												revealedBoundaries.has(index)}
+											{@const resolvedTr = resolveBoundaryTransition(
+												boundarySpec,
+												activeSummary?.plan?.fps ?? 30,
+												defaultTplId
+											)}
+											{#if showBoundaryRow}
+												<div class="cue-boundary-strip">
+													<span class="boundary-arrow" aria-hidden="true">↳</span>
+													<button
+														type="button"
+														class="boundary-select"
+														class:custom={isCustomTransitionSpec(boundarySpec, defaultTplId)}
+														aria-label={`Configure transition after cue ${index + 1}`}
+														aria-haspopup="dialog"
+														aria-expanded={listTransitionPopover?.index === index}
+														disabled={reviewOnly}
+														onclick={(e) => openListTransitionPopover(index, e)}
+														title={boundarySpec?.rationale ||
+															`${resolvedTr.label} · ${formatTransitionSummaryBadge(resolvedTr)} — Click to configure`}
+													>
+														<span class="boundary-glyph" aria-hidden="true"
+															>{formatTransitionGlyph(resolvedTr)}</span
+														>
+														<span
+															>{isCustomTransitionSpec(boundarySpec, defaultTplId)
+																? resolvedTr.label
+																: 'Default'}</span
+														>
+														<span class="boundary-badge"
+															>· {formatTransitionSummaryBadge(resolvedTr)}</span
+														>
+													</button>
+													{#if boundarySpec?.rationale}
+														<span class="boundary-note" title={boundarySpec.rationale}>
+															{boundarySpec.rationale}
+														</span>
+													{/if}
+												</div>
+											{/if}
+										{/if}
+									</li>
+								{/each}
+							</ol>
 
-						{#if listTransitionPopover && activeComp}
-							{@const popIdx = listTransitionPopover.index}
-							{@const popCue = activeItems[popIdx]}
-							{@const nextCue = activeItems[popIdx + 1]}
-							{@const fromItem = effectiveCatalogById.get(popCue?.id ?? '') ?? catalogById.get(popCue?.id ?? '')}
-							{@const toItem = effectiveCatalogById.get(nextCue?.id ?? '') ?? catalogById.get(nextCue?.id ?? '')}
-							<TransitionConfiguratorPopover
-								boundaryIndex={popIdx}
-								fromTitle={fromItem?.title || fromItem?.name || popCue?.id || `Cue #${popIdx + 1}`}
-								toTitle={toItem?.title || toItem?.name || nextCue?.id || `Cue #${popIdx + 2}`}
-								spec={popCue?.transitionToNext}
-								defaultTemplateId={activeComp.defaultTransitionTemplate ?? 'standard_broadcast'}
-								totalBoundaries={Math.max(0, activeItems.length - 1)}
-								x={listTransitionPopover.x}
-								y={listTransitionPopover.y}
-								{reviewOnly}
-								onUpdateSpec={(nextSpec) => setBoundaryTransitionSpec(popIdx, nextSpec)}
-								onApplyToAll={(nextSpec) => applyBoundaryTransitionToAll(nextSpec)}
-								onClose={() => (listTransitionPopover = null)}
-							/>
-						{/if}
+							{#if listTransitionPopover && activeComp}
+								{@const popIdx = listTransitionPopover.index}
+								{@const popCue = activeItems[popIdx]}
+								{@const nextCue = activeItems[popIdx + 1]}
+								{@const fromItem =
+									effectiveCatalogById.get(popCue?.id ?? '') ?? catalogById.get(popCue?.id ?? '')}
+								{@const toItem =
+									effectiveCatalogById.get(nextCue?.id ?? '') ?? catalogById.get(nextCue?.id ?? '')}
+								<TransitionConfiguratorPopover
+									boundaryIndex={popIdx}
+									fromTitle={fromItem?.title ||
+										fromItem?.name ||
+										popCue?.id ||
+										`Cue #${popIdx + 1}`}
+									toTitle={toItem?.title || toItem?.name || nextCue?.id || `Cue #${popIdx + 2}`}
+									spec={popCue?.transitionToNext}
+									defaultTemplateId={activeComp.defaultTransitionTemplate ?? 'standard_broadcast'}
+									totalBoundaries={Math.max(0, activeItems.length - 1)}
+									x={listTransitionPopover.x}
+									y={listTransitionPopover.y}
+									{reviewOnly}
+									onUpdateSpec={(nextSpec) => setBoundaryTransitionSpec(popIdx, nextSpec)}
+									onApplyToAll={(nextSpec) => applyBoundaryTransitionToAll(nextSpec)}
+									onClose={() => (listTransitionPopover = null)}
+								/>
+							{/if}
 
-						{#if !reviewOnly}
-							<div
-								class="drop-end-zone"
-								class:drag-over={dragOverIndex === 'end'}
-								role="region"
-								aria-label="Drop media here to append to running order"
-								ondragover={(e) => {
-									e.preventDefault();
-									dragOverIndex = 'end';
-								}}
-								ondragleave={() => {
-									if (dragOverIndex === 'end') dragOverIndex = null;
-								}}
-								ondrop={(e) => {
-									e.preventDefault();
-									void handleDropOnTimeline('end');
-								}}
-							>
-								<span>Drop media from catalog or crate here to append</span>
-								<button
-									type="button"
-									class="btn-ghost"
-									onclick={() => {
-										pickerQuery = '';
-										pickerTarget = { compId: activeComp.id, index: null, cueKind: 'clip' };
+							{#if !reviewOnly}
+								<div
+									class="drop-end-zone"
+									class:drag-over={dragOverIndex === 'end'}
+									role="region"
+									aria-label="Drop media here to append to running order"
+									ondragover={(e) => {
+										e.preventDefault();
+										dragOverIndex = 'end';
+									}}
+									ondragleave={() => {
+										if (dragOverIndex === 'end') dragOverIndex = null;
+									}}
+									ondrop={(e) => {
+										e.preventDefault();
+										void handleDropOnTimeline('end');
 									}}
 								>
-									+ Add cue
-								</button>
-							</div>
-						{/if}
+									<span>Drop media from catalog or crate here to append</span>
+									<button
+										type="button"
+										class="btn-ghost"
+										onclick={() => {
+											pickerQuery = '';
+											pickerTarget = { compId: activeComp.id, index: null, cueKind: 'clip' };
+										}}
+									>
+										+ Add cue
+									</button>
+								</div>
+							{/if}
 						{/if}
 
 						{#if pickerTarget && pickerTarget.compId === activeComp.id}
@@ -5089,954 +5606,1060 @@
 					aria-label="Media library and working crate"
 					data-oaei-target="compiler-catalog-rail"
 				>
-				{#if activeCrateIds.length > 0}
-					<section class="crate-card">
-						<header class="crate-head">
-							<button
-								type="button"
-								class="crate-toggle"
-								aria-expanded={crateExpanded}
-								onclick={() => (crateExpanded = !crateExpanded)}
-							>
-								<span>{crateExpanded ? '▾' : '▸'} Working Crate ({activeCrateIds.length})</span>
-							</button>
-							<button type="button" class="btn-mini" onclick={clearActiveCrate} title="Clear crate">
-								Clear
-							</button>
-						</header>
-						{#if crateExpanded}
-							<ul class="crate-list">
-								{#each activeCrateIds as itemId (itemId)}
-									{@const raw = catalogById.get(itemId)}
-									{@const item = raw ? effectiveCatalogById.get(raw.id) ?? raw : undefined}
-									{#if raw && item}
-										<li
-											class="catalog-row"
-											class:auditioning={auditionItem?.id === raw.id}
-											data-oaei-target="compiler-catalog-item"
-											data-oaei-item-id={item.id}
-											draggable={!reviewOnly}
-											ondragstart={() => (dragPayload = { kind: 'catalog', itemId: raw.id })}
-											ondragend={() => {
-												dragPayload = null;
-												dragOverIndex = null;
-											}}
-										>
-											<button
-												type="button"
-												class="cat-play-body"
-												onclick={() => startAudition(raw)}
-												ondblclick={(e) => {
-													e.preventDefault();
-													e.stopPropagation();
-													drawerItemId = raw.id;
-												}}
-												oncontextmenu={(e) => {
-													e.preventDefault();
-													e.stopPropagation();
-													drawerItemId = raw.id;
+					{#if activeCrateIds.length > 0}
+						<section class="crate-card">
+							<header class="crate-head">
+								<button
+									type="button"
+									class="crate-toggle"
+									aria-expanded={crateExpanded}
+									onclick={() => (crateExpanded = !crateExpanded)}
+								>
+									<span>{crateExpanded ? '▾' : '▸'} Working Crate ({activeCrateIds.length})</span>
+								</button>
+								<button
+									type="button"
+									class="btn-mini"
+									onclick={clearActiveCrate}
+									title="Clear crate"
+								>
+									Clear
+								</button>
+							</header>
+							{#if crateExpanded}
+								<ul class="crate-list">
+									{#each activeCrateIds as itemId (itemId)}
+										{@const raw = catalogById.get(itemId)}
+										{@const item = raw ? (effectiveCatalogById.get(raw.id) ?? raw) : undefined}
+										{#if raw && item}
+											<li
+												class="catalog-row"
+												class:auditioning={auditionItem?.id === raw.id}
+												data-oaei-target="compiler-catalog-item"
+												data-oaei-item-id={item.id}
+												draggable={!reviewOnly}
+												ondragstart={() => (dragPayload = { kind: 'catalog', itemId: raw.id })}
+												ondragend={() => {
+													dragPayload = null;
+													dragOverIndex = null;
 												}}
 											>
-												<span class="cat-title-line">
-													<strong title={item.title || item.name}>{item.title || item.name}</strong>
-													<span class="mono-dur">{formatDuration(item.durationSeconds)}</span>
-												</span>
-												<span class="cat-sub-line">
-													<span class="cat-sub-text">
-														{item.kind === 'bumper' ? 'Bumper' : 'Video'}
-														{#if item.creatorName || item.artist} · {item.creatorName || item.artist}{/if}
-													</span>
-												</span>
-											</button>
-											<div class="cat-actions">
-												<button type="button" class="btn-icon-ghost cat-reveal-btn" onclick={() => toggleCrate(raw.id)} aria-label="Remove from crate" title="Remove from crate">
-													<StudioIcon name="star-filled" size={13} />
-												</button>
 												<button
 													type="button"
-													class="btn-icon-ghost cat-add-btn"
-													disabled={reviewOnly || !activeComp}
-													onclick={() => addCueToActive(raw)}
-													aria-label="Add to order"
-													title="Add to running order"
+													class="cat-play-body"
+													onclick={() => startAudition(raw)}
+													ondblclick={(e) => {
+														e.preventDefault();
+														e.stopPropagation();
+														drawerItemId = raw.id;
+													}}
+													oncontextmenu={(e) => {
+														e.preventDefault();
+														e.stopPropagation();
+														drawerItemId = raw.id;
+													}}
 												>
-													<StudioIcon name="plus" size={13} />
+													<span class="cat-title-line">
+														<strong title={item.title || item.name}
+															>{item.title || item.name}</strong
+														>
+														<span class="mono-dur">{formatDuration(item.durationSeconds)}</span>
+													</span>
+													<span class="cat-sub-line">
+														<span class="cat-sub-text">
+															{item.kind === 'bumper' ? 'Bumper' : 'Video'}
+															{#if item.creatorName || item.artist}
+																· {item.creatorName || item.artist}{/if}
+														</span>
+													</span>
 												</button>
-											</div>
-										</li>
-									{/if}
-								{/each}
-							</ul>
-						{/if}
-					</section>
-				{/if}
+												<div class="cat-actions">
+													<button
+														type="button"
+														class="btn-icon-ghost cat-reveal-btn"
+														onclick={() => toggleCrate(raw.id)}
+														aria-label="Remove from crate"
+														title="Remove from crate"
+													>
+														<StudioIcon name="star-filled" size={13} />
+													</button>
+													<button
+														type="button"
+														class="btn-icon-ghost cat-add-btn"
+														disabled={reviewOnly || !activeComp}
+														onclick={() => addCueToActive(raw)}
+														aria-label="Add to order"
+														title="Add to running order"
+													>
+														<StudioIcon name="plus" size={13} />
+													</button>
+												</div>
+											</li>
+										{/if}
+									{/each}
+								</ul>
+							{/if}
+						</section>
+					{/if}
 
-				<section class="library-card">
-					<div class="library-filters">
-						<div class="filter-row">
-							<select
-								aria-label="Library source"
-								value={librarySource}
-								onchange={(e) => {
-									const nextSource = e.currentTarget.value as LibrarySource;
-									librarySource = nextSource;
-									localPage = 0;
-									if (nextSource === 'recent_30d' || nextSource === 'bumpers') {
-										sortBy = 'newest';
-									} else if (nextSource === 'external_drive') {
-										void loadExternalDrive(0, false, false);
-									} else if (nextSource !== 'local') {
-										void loadCloudLibrary(0, false);
-									}
-								}}
-							>
-								<option value="local">Local media ({catalogItems.length})</option>
-								<option value="recent_30d">Recent uploads · last 30 days ({recent30dCount})</option>
-								<option value="bumpers">Bumpers &amp; Assets ({bumperCatalogCount})</option>
-								<option value="external_drive">
-									{driveVolume ? `Storage: ${driveVolume.name} (${driveVolume.totalFiles.toLocaleString()})` : 'External & NAS Storage'}
-								</option>
-								<option value="published">Published Showrunner</option>
-								<option value="private">Private Showrunner</option>
-								<option value="cached">Cached Showrunner library</option>
-							</select>
-							{#if isLocalLibraryView}
-								<button
-									type="button"
-									class="btn-mini"
-									disabled={syncingLocal}
-									onclick={() => void handleSyncLocalMedia()}
-									title="Sync newly branded & downloaded videos into Show Compiler"
-								>
-									<StudioIcon name="refresh" size={14} />
-									{syncingLocal ? 'Syncing…' : 'Sync'}
-								</button>
-							{:else if librarySource === 'external_drive'}
-								<button
-									type="button"
-									class="btn-mini"
-									disabled={driveLoading}
-									onclick={() => void loadExternalDrive(0, false, true)}
-									title="Rescan external hard drive"
-								>
-									<StudioIcon name="refresh" size={14} />
-									{driveLoading ? 'Scanning…' : 'Rescan'}
-								</button>
-							{:else}
-								<button type="button" class="btn-mini" onclick={() => void loadCloudLibrary(0, false)}>
-									<StudioIcon name="refresh" size={14} />
-									Refresh
-								</button>
-							{/if}
-						</div>
-
-						<div class="filter-row search-bar-row">
-							<input
-								class="search-flex"
-								type="search"
-								aria-label="Search library catalog"
-								bind:value={searchQuery}
-								oninput={scheduleCloudSearch}
-								placeholder={aiSearchMode
-									? 'Describe visuals, lyrics, mood, or AI tool…'
-									: librarySource === 'external_drive'
-										? `Search ${driveVolume?.totalFiles.toLocaleString() ?? ''} drive files…`
-										: 'Search title, creator, DID, tag…'}
-							/>
-							{#if librarySource !== 'external_drive'}
-								<button
-									type="button"
-									class="btn-mini"
-									class:active-filter-btn={aiSearchMode}
-									aria-pressed={aiSearchMode}
-									onclick={() => {
-										aiSearchMode = !aiSearchMode;
-										if (aiSearchMode && searchQuery.trim().length >= 2) {
-											void runAiKnowledgeSearch();
-										} else {
-											aiSearchHits = [];
-										}
-									}}
-									title="Toggle Multimodal AI Search (CLIP visuals + Whisper lyrics + SIGNAL graph)"
-								>
-									<StudioIcon name="sparkles" size={13} />
-									AI
-								</button>
-							{/if}
-							{#if isLocalLibraryView}
-								<button
-									type="button"
-									class="btn-mini"
-									class:active-filter-btn={filtersOpen || activeFilterCount > 0}
-									aria-expanded={filtersOpen}
-									onclick={() => (filtersOpen = !filtersOpen)}
-									title="Toggle advanced catalog filters"
-								>
-									<StudioIcon name="sliders" size={14} />
-									Filters{activeFilterCount > 0 ? ` (${activeFilterCount})` : ''}
-								</button>
-							{:else}
-								<select
-									aria-label="Filter assets"
-									value={kindFilter}
-									onchange={(e) => {
-										kindFilter = e.currentTarget.value as typeof kindFilter;
-										scheduleCloudSearch();
-									}}
-								>
-									<option value="">All assets</option>
-									<option value="clip">Music videos</option>
-									<option value="bumper">Bumpers &amp; idents</option>
-								</select>
-							{/if}
-						</div>
-
-						{#if librarySource === 'external_drive'}
-							{#if driveVolumes.length > 1}
-								<div class="filter-row">
-									<select
-										aria-label="Select storage volume"
-										value={selectedDriveVolume}
-										onchange={(e) => {
-											selectedDriveVolume = e.currentTarget.value;
-											driveFolder = '';
-											void loadExternalDrive(0, false, false);
-										}}
-									>
-										{#each driveVolumes as vol (vol.id)}
-											<option value={vol.id}>[{vol.kind.toUpperCase()}] {vol.name}</option>
-										{/each}
-									</select>
-								</div>
-							{/if}
+					<section class="library-card">
+						<div class="library-filters">
 							<div class="filter-row">
 								<select
-									aria-label="Filter drive folder"
-									value={driveFolder}
+									aria-label="Library source"
+									value={librarySource}
 									onchange={(e) => {
-										driveFolder = e.currentTarget.value;
-										void loadExternalDrive(0, false, false);
+										const nextSource = e.currentTarget.value as LibrarySource;
+										librarySource = nextSource;
+										localPage = 0;
+										if (nextSource === 'recent_30d' || nextSource === 'bumpers') {
+											sortBy = 'newest';
+										} else if (nextSource === 'external_drive') {
+											void loadExternalDrive(0, false, false);
+										} else if (nextSource !== 'local') {
+											void loadCloudLibrary(0, false);
+										}
 									}}
 								>
-									<option value="">All folders ({driveVolume?.totalFiles.toLocaleString() ?? 0})</option>
-									{#each driveVolume?.folders ?? [] as f (f.name)}
-										<option value={f.name}>{f.name} ({f.count.toLocaleString()})</option>
-									{/each}
+									<option value="local">Local media ({catalogItems.length})</option>
+									<option value="recent_30d"
+										>Recent uploads · last 30 days ({recent30dCount})</option
+									>
+									<option value="bumpers">Bumpers &amp; Assets ({bumperCatalogCount})</option>
+									<option value="external_drive">
+										{driveVolume
+											? `Storage: ${driveVolume.name} (${driveVolume.totalFiles.toLocaleString()})`
+											: 'External & NAS Storage'}
+									</option>
+									<option value="published">Published Showrunner</option>
+									<option value="private">Private Showrunner</option>
+									<option value="cached">Cached Showrunner library</option>
 								</select>
+								{#if isLocalLibraryView}
+									<button
+										type="button"
+										class="btn-mini"
+										disabled={syncingLocal}
+										onclick={() => void handleSyncLocalMedia()}
+										title="Sync newly branded & downloaded videos into Show Compiler"
+									>
+										<StudioIcon name="refresh" size={14} />
+										{syncingLocal ? 'Syncing…' : 'Sync'}
+									</button>
+								{:else if librarySource === 'external_drive'}
+									<button
+										type="button"
+										class="btn-mini"
+										disabled={driveLoading}
+										onclick={() => void loadExternalDrive(0, false, true)}
+										title="Rescan external hard drive"
+									>
+										<StudioIcon name="refresh" size={14} />
+										{driveLoading ? 'Scanning…' : 'Rescan'}
+									</button>
+								{:else}
+									<button
+										type="button"
+										class="btn-mini"
+										onclick={() => void loadCloudLibrary(0, false)}
+									>
+										<StudioIcon name="refresh" size={14} />
+										Refresh
+									</button>
+								{/if}
 							</div>
-						{/if}
 
-						{#if isLocalLibraryView && filtersOpen}
-							<div class="advanced-filters">
-								<div class="filter-row">
+							<div class="filter-row search-bar-row">
+								<input
+									class="search-flex"
+									type="search"
+									aria-label="Search library catalog"
+									bind:value={searchQuery}
+									oninput={scheduleCloudSearch}
+									placeholder={aiSearchMode
+										? 'Describe visuals, lyrics, mood, or AI tool…'
+										: librarySource === 'external_drive'
+											? `Search ${driveVolume?.totalFiles.toLocaleString() ?? ''} drive files…`
+											: 'Search title, creator, DID, tag…'}
+								/>
+								{#if librarySource !== 'external_drive'}
+									<button
+										type="button"
+										class="btn-mini"
+										class:active-filter-btn={aiSearchMode}
+										aria-pressed={aiSearchMode}
+										onclick={() => {
+											aiSearchMode = !aiSearchMode;
+											if (aiSearchMode && searchQuery.trim().length >= 2) {
+												void runAiKnowledgeSearch();
+											} else {
+												aiSearchHits = [];
+											}
+										}}
+										title="Toggle Multimodal AI Search (CLIP visuals + Whisper lyrics + SIGNAL graph)"
+									>
+										<StudioIcon name="sparkles" size={13} />
+										AI
+									</button>
+								{/if}
+								{#if isLocalLibraryView}
+									<button
+										type="button"
+										class="btn-mini"
+										class:active-filter-btn={filtersOpen || activeFilterCount > 0}
+										aria-expanded={filtersOpen}
+										onclick={() => (filtersOpen = !filtersOpen)}
+										title="Toggle advanced catalog filters"
+									>
+										<StudioIcon name="sliders" size={14} />
+										Filters{activeFilterCount > 0 ? ` (${activeFilterCount})` : ''}
+									</button>
+								{:else}
 									<select
-										aria-label="Filter by kind"
+										aria-label="Filter assets"
 										value={kindFilter}
 										onchange={(e) => {
 											kindFilter = e.currentTarget.value as typeof kindFilter;
-											localPage = 0;
+											scheduleCloudSearch();
 										}}
 									>
-										<option value="">All media</option>
-										<option value="clip">Videos</option>
-										<option value="bumper">Bumpers</option>
+										<option value="">All assets</option>
+										<option value="clip">Music videos</option>
+										<option value="bumper">Bumpers &amp; idents</option>
 									</select>
+								{/if}
+							</div>
+
+							{#if librarySource === 'external_drive'}
+								{#if driveVolumes.length > 1}
+									<div class="filter-row">
+										<select
+											aria-label="Select storage volume"
+											value={selectedDriveVolume}
+											onchange={(e) => {
+												selectedDriveVolume = e.currentTarget.value;
+												driveFolder = '';
+												void loadExternalDrive(0, false, false);
+											}}
+										>
+											{#each driveVolumes as vol (vol.id)}
+												<option value={vol.id}>[{vol.kind.toUpperCase()}] {vol.name}</option>
+											{/each}
+										</select>
+									</div>
+								{/if}
+								<div class="filter-row">
 									<select
-										aria-label="Filter by genre"
-										value={genreFilter}
+										aria-label="Filter drive folder"
+										value={driveFolder}
 										onchange={(e) => {
-											genreFilter = e.currentTarget.value;
-											localPage = 0;
+											driveFolder = e.currentTarget.value;
+											void loadExternalDrive(0, false, false);
 										}}
 									>
-										<option value="">All genres</option>
-										{#each availableGenres as genre (genre)}
-											<option value={genre}>{genre}</option>
+										<option value=""
+											>All folders ({driveVolume?.totalFiles.toLocaleString() ?? 0})</option
+										>
+										{#each driveVolume?.folders ?? [] as f (f.name)}
+											<option value={f.name}>{f.name} ({f.count.toLocaleString()})</option>
 										{/each}
 									</select>
 								</div>
-								<div class="filter-row">
-									<select
-										aria-label="Filter by tag"
-										value={tagFilter}
-										onchange={(e) => {
-											tagFilter = e.currentTarget.value;
-											localPage = 0;
-										}}
-									>
-										<option value="">All tags</option>
-										{#each availableTags as tag (tag)}
-											<option value={tag}>{tag}</option>
-										{/each}
-									</select>
-									<select
-										aria-label="Filter by duration"
-										value={durationFilter}
-										onchange={(e) => {
-											durationFilter = e.currentTarget.value as typeof durationFilter;
-											localPage = 0;
-										}}
-									>
-										<option value="">Any length</option>
-										<option value="short">Under 3m</option>
-										<option value="standard">3m – 6m</option>
-										<option value="long">Over 6m</option>
-									</select>
-								</div>
-								<div class="filter-row">
-									<select
-										aria-label="Filter by safety"
-										value={safetyFilter}
-										onchange={(e) => {
-											safetyFilter = e.currentTarget.value as typeof safetyFilter;
-											localPage = 0;
-										}}
-									>
-										<option value="">Any QC</option>
-										<option value="clear">QC clear</option>
-										<option value="attention">Needs review</option>
-									</select>
-									<select
-										aria-label="Filter by review state"
-										value={reviewFilter}
-										onchange={(e) => {
-											reviewFilter = e.currentTarget.value as typeof reviewFilter;
-											localPage = 0;
-										}}
-									>
-										<option value="">Any metadata</option>
-										<option value="gaps">Metadata gaps</option>
-										<option value="sent_back">Sent back</option>
-										<option value="resolved">Reviewed</option>
-									</select>
-								</div>
-								<div class="filter-row">
-									<select
-										aria-label="Sort catalog"
-										value={sortBy}
-										onchange={(e) => {
-											sortBy = e.currentTarget.value as typeof sortBy;
-											localPage = 0;
-										}}
-									>
-										<option value="title">Sort: Title</option>
-										<option value="newest">Sort: Newest uploads first</option>
-										<option value="creator">Sort: Creator</option>
-										<option value="most_played">Sort: Greatest Hits (Most played)</option>
-										<option value="least_played">Sort: Unplayed First</option>
-										<option value="bpm">Sort: Tempo (BPM)</option>
-										<option value="energy">Sort: Energy</option>
-										<option value="shortest">Sort: Shortest</option>
-										<option value="longest">Sort: Longest</option>
-									</select>
-									{#if hasActiveLocalFilters}
-										<button type="button" class="btn-mini" onclick={clearLocalFilters}>
-											Clear all
-										</button>
-									{/if}
-								</div>
-							</div>
-						{:else if isLocalLibraryView && hasActiveLocalFilters}
-							<div class="active-filter-strip">
-								<span>{activeFilterCount > 0 ? `${activeFilterCount} filter(s) active` : 'Search active'}</span>
-								<button type="button" class="btn-mini" onclick={clearLocalFilters}>Clear</button>
-							</div>
-						{/if}
+							{/if}
 
-						{#if isLocalLibraryView}
-							<div class="discovery-pill-row">
-								<button
-									type="button"
-									class="btn-mini"
-									class:active-filter-btn={historyFilter === ''}
-									onclick={() => {
-										historyFilter = '';
-										localPage = 0;
-									}}
-								>
-									All
-								</button>
-								<button
-									type="button"
-									class="btn-mini"
-									class:active-filter-btn={historyFilter === 'bumpers'}
-									onclick={() => {
-										historyFilter = historyFilter === 'bumpers' ? '' : 'bumpers';
-										localPage = 0;
-									}}
-									title="Station bumpers, holiday bumpers, premiere drops, intros & end caps"
-								>
-									Bumpers &amp; Assets
-								</button>
-								<button
-									type="button"
-									class="btn-mini"
-									class:active-filter-btn={historyFilter === 'premieres'}
-									onclick={() => {
-										historyFilter = historyFilter === 'premieres' ? '' : 'premieres';
-										localPage = 0;
-									}}
-									title="Videos tagged as World Premiere in Brand & Label Review"
-								>
-									Premieres
-								</button>
-								<button
-									type="button"
-									class="btn-mini"
-									class:active-filter-btn={historyFilter === 'unplayed'}
-									onclick={() => {
-										historyFilter = historyFilter === 'unplayed' ? '' : 'unplayed';
-										localPage = 0;
-									}}
-									title="Videos that have never aired in a prior Showrunner broadcast"
-								>
-									Unplayed gems
-								</button>
-								<button
-									type="button"
-									class="btn-mini"
-									class:active-filter-btn={historyFilter === 'greatest_hits'}
-									onclick={() => {
-										historyFilter = historyFilter === 'greatest_hits' ? '' : 'greatest_hits';
-										sortBy = historyFilter === 'greatest_hits' ? 'most_played' : 'title';
-										localPage = 0;
-									}}
-									title="Most-played tracks across prior Showrunner broadcasts"
-								>
-									Greatest hits
-								</button>
-								<button
-									type="button"
-									class="btn-mini"
-									class:active-filter-btn={historyFilter === 'favorites'}
-									onclick={() => {
-										historyFilter = historyFilter === 'favorites' ? '' : 'favorites';
-										localPage = 0;
-									}}
-								>
-									Favorites
-								</button>
-								<button
-									type="button"
-									class="btn-mini"
-									class:active-filter-btn={historyFilter === 'seasonal'}
-									onclick={() => {
-										historyFilter = historyFilter === 'seasonal' ? '' : 'seasonal';
-										localPage = 0;
-									}}
-									title="Christmas, holiday, winter, Halloween, summer & seasonal videos"
-								>
-									Seasonal
-								</button>
-								<button
-									type="button"
-									class="btn-mini"
-									disabled={syncingHistory}
-									onclick={() => void handleSyncBroadcastHistory()}
-									title={historySummary || 'Sync prior broadcasts, airings & favorites from your connected Showrunner'}
-								>
-									{syncingHistory ? 'Syncing…' : 'Sync history'}
-								</button>
-							</div>
-						{/if}
-					</div>
+							{#if isLocalLibraryView && filtersOpen}
+								<div class="advanced-filters">
+									<div class="filter-row">
+										<select
+											aria-label="Filter by kind"
+											value={kindFilter}
+											onchange={(e) => {
+												kindFilter = e.currentTarget.value as typeof kindFilter;
+												localPage = 0;
+											}}
+										>
+											<option value="">All media</option>
+											<option value="clip">Videos</option>
+											<option value="bumper">Bumpers</option>
+										</select>
+										<select
+											aria-label="Filter by genre"
+											value={genreFilter}
+											onchange={(e) => {
+												genreFilter = e.currentTarget.value;
+												localPage = 0;
+											}}
+										>
+											<option value="">All genres</option>
+											{#each availableGenres as genre (genre)}
+												<option value={genre}>{genre}</option>
+											{/each}
+										</select>
+									</div>
+									<div class="filter-row">
+										<select
+											aria-label="Filter by tag"
+											value={tagFilter}
+											onchange={(e) => {
+												tagFilter = e.currentTarget.value;
+												localPage = 0;
+											}}
+										>
+											<option value="">All tags</option>
+											{#each availableTags as tag (tag)}
+												<option value={tag}>{tag}</option>
+											{/each}
+										</select>
+										<select
+											aria-label="Filter by duration"
+											value={durationFilter}
+											onchange={(e) => {
+												durationFilter = e.currentTarget.value as typeof durationFilter;
+												localPage = 0;
+											}}
+										>
+											<option value="">Any length</option>
+											<option value="short">Under 3m</option>
+											<option value="standard">3m – 6m</option>
+											<option value="long">Over 6m</option>
+										</select>
+									</div>
+									<div class="filter-row">
+										<select
+											aria-label="Filter by safety"
+											value={safetyFilter}
+											onchange={(e) => {
+												safetyFilter = e.currentTarget.value as typeof safetyFilter;
+												localPage = 0;
+											}}
+										>
+											<option value="">Any QC</option>
+											<option value="clear">QC clear</option>
+											<option value="attention">Needs review</option>
+										</select>
+										<select
+											aria-label="Filter by review state"
+											value={reviewFilter}
+											onchange={(e) => {
+												reviewFilter = e.currentTarget.value as typeof reviewFilter;
+												localPage = 0;
+											}}
+										>
+											<option value="">Any metadata</option>
+											<option value="gaps">Metadata gaps</option>
+											<option value="sent_back">Sent back</option>
+											<option value="resolved">Reviewed</option>
+										</select>
+									</div>
+									<div class="filter-row">
+										<select
+											aria-label="Sort catalog"
+											value={sortBy}
+											onchange={(e) => {
+												sortBy = e.currentTarget.value as typeof sortBy;
+												localPage = 0;
+											}}
+										>
+											<option value="title">Sort: Title</option>
+											<option value="newest">Sort: Newest uploads first</option>
+											<option value="creator">Sort: Creator</option>
+											<option value="most_played">Sort: Greatest Hits (Most played)</option>
+											<option value="least_played">Sort: Unplayed First</option>
+											<option value="bpm">Sort: Tempo (BPM)</option>
+											<option value="energy">Sort: Energy</option>
+											<option value="shortest">Sort: Shortest</option>
+											<option value="longest">Sort: Longest</option>
+										</select>
+										{#if hasActiveLocalFilters}
+											<button type="button" class="btn-mini" onclick={clearLocalFilters}>
+												Clear all
+											</button>
+										{/if}
+									</div>
+								</div>
+							{:else if isLocalLibraryView && hasActiveLocalFilters}
+								<div class="active-filter-strip">
+									<span
+										>{activeFilterCount > 0
+											? `${activeFilterCount} filter(s) active`
+											: 'Search active'}</span
+									>
+									<button type="button" class="btn-mini" onclick={clearLocalFilters}>Clear</button>
+								</div>
+							{/if}
 
-					{#if isLocalLibraryView}
-						<div class="list-meta">
-							<span>Showing {pagedLocalCatalog.length} of {filteredLocalCatalog.length}</span>
-							{#if filteredLocalCatalog.length > LOCAL_PAGE_SIZE}
-								<span class="pager-btns">
+							{#if isLocalLibraryView}
+								<div class="discovery-pill-row">
 									<button
 										type="button"
 										class="btn-mini"
-										disabled={localPage === 0}
-										onclick={() => (localPage -= 1)}
+										class:active-filter-btn={historyFilter === ''}
+										onclick={() => {
+											historyFilter = '';
+											localPage = 0;
+										}}
 									>
-										Prev
+										All
 									</button>
 									<button
 										type="button"
 										class="btn-mini"
-										disabled={(localPage + 1) * LOCAL_PAGE_SIZE >= filteredLocalCatalog.length}
-										onclick={() => (localPage += 1)}
+										class:active-filter-btn={historyFilter === 'bumpers'}
+										onclick={() => {
+											historyFilter = historyFilter === 'bumpers' ? '' : 'bumpers';
+											localPage = 0;
+										}}
+										title="Station bumpers, holiday bumpers, premiere drops, intros & end caps"
 									>
-										Next
+										Bumpers &amp; Assets
 									</button>
-								</span>
+									<button
+										type="button"
+										class="btn-mini"
+										class:active-filter-btn={historyFilter === 'premieres'}
+										onclick={() => {
+											historyFilter = historyFilter === 'premieres' ? '' : 'premieres';
+											localPage = 0;
+										}}
+										title="Videos tagged as World Premiere in Brand & Label Review"
+									>
+										Premieres
+									</button>
+									<button
+										type="button"
+										class="btn-mini"
+										class:active-filter-btn={historyFilter === 'unplayed'}
+										onclick={() => {
+											historyFilter = historyFilter === 'unplayed' ? '' : 'unplayed';
+											localPage = 0;
+										}}
+										title="Videos that have never aired in a prior Showrunner broadcast"
+									>
+										Unplayed gems
+									</button>
+									<button
+										type="button"
+										class="btn-mini"
+										class:active-filter-btn={historyFilter === 'greatest_hits'}
+										onclick={() => {
+											historyFilter = historyFilter === 'greatest_hits' ? '' : 'greatest_hits';
+											sortBy = historyFilter === 'greatest_hits' ? 'most_played' : 'title';
+											localPage = 0;
+										}}
+										title="Most-played tracks across prior Showrunner broadcasts"
+									>
+										Greatest hits
+									</button>
+									<button
+										type="button"
+										class="btn-mini"
+										class:active-filter-btn={historyFilter === 'favorites'}
+										onclick={() => {
+											historyFilter = historyFilter === 'favorites' ? '' : 'favorites';
+											localPage = 0;
+										}}
+									>
+										Favorites
+									</button>
+									<button
+										type="button"
+										class="btn-mini"
+										class:active-filter-btn={historyFilter === 'seasonal'}
+										onclick={() => {
+											historyFilter = historyFilter === 'seasonal' ? '' : 'seasonal';
+											localPage = 0;
+										}}
+										title="Christmas, holiday, winter, Halloween, summer & seasonal videos"
+									>
+										Seasonal
+									</button>
+									<button
+										type="button"
+										class="btn-mini"
+										disabled={syncingHistory}
+										onclick={() => void handleSyncBroadcastHistory()}
+										title={historySummary ||
+											'Sync prior broadcasts, airings & favorites from your connected Showrunner'}
+									>
+										{syncingHistory ? 'Syncing…' : 'Sync history'}
+									</button>
+								</div>
 							{/if}
 						</div>
-						{#if aiSearchMode && searchQuery.trim().length >= 2}
-							<div class="ai-hits-panel" role="region" aria-label="AI Multimodal search results">
-								<div class="ai-hits-head">
-									<span>
-										AI Visual + Lyric + SIGNAL Matches
-										{#if aiSearchElapsedMs !== null}
-											· {aiSearchElapsedMs}ms
-										{/if}
-									</span>
-									{#if aiSearchLoading}
-										<span class="ai-hits-muted">Searching…</span>
-									{:else}
-										<span class="ai-hits-muted">{aiSearchHits.length} hit(s)</span>
-									{/if}
-								</div>
-								{#if !aiSearchLoading && aiSearchHits.length === 0}
-									<p class="ai-hits-muted">No multimodal matches yet — sync Knowledge Graph in SIGNAL or try another phrase.</p>
-								{:else if aiSearchHits.length > 0}
-									<ul class="ai-hits-list">
-										{#each aiSearchHits.slice(0, 8) as hit (hit.itemKey)}
-											{@const localMatch = resolveCatalogItemForGraphHit(hit)}
-											<li class="ai-hit-row" title={hit.matchReasons.join(' · ')}>
-												<div class="ai-hit-main">
-													<strong>{hit.title}</strong>
-													<span class="ai-hit-sub">
-														{hit.creatorName}
-														{#if hit.bpm} · {Math.round(hit.bpm)} BPM{/if}
-														{#if hit.visualTone} · {hit.visualTone.replace(/_/g, ' ')}{/if}
-														{#if hit.scores.visualClip >= 0.2} · CLIP {Math.round(hit.scores.visualClip * 100)}%{/if}
-														{#if hit.scores.semanticVector >= 0.5} · Sem {Math.round(hit.scores.semanticVector * 100)}%{/if}
-													</span>
-													{#if hit.oneLinePitch}
-														<span class="ai-hit-pitch">{hit.oneLinePitch}</span>
-													{/if}
-												</div>
-												<div class="ai-hit-actions">
-													{#if localMatch}
-														<button type="button" class="btn-mini" onclick={() => startAudition(localMatch)}>
-															Play
-														</button>
-														<button
-															type="button"
-															class="btn-mini"
-															onclick={() => {
-																drawerItemId = localMatch.id;
-																drawerConflict = null;
-															}}
-														>
-															Dossier
-														</button>
-														{#if !reviewOnly && activeComp}
-															<button type="button" class="btn-mini" onclick={() => addCueToActive(localMatch)}>
-																+
-															</button>
-														{/if}
-													{:else}
-														<span class="mini-badge muted">Cloud</span>
-													{/if}
-												</div>
-											</li>
-										{/each}
-									</ul>
-								{/if}
-							</div>
-						{/if}
-						<ul class="catalog-list">
-							{#each pagedLocalCatalog as rawItem (rawItem.id)}
-								{@const item = effectiveCatalogById.get(rawItem.id) ?? rawItem}
-								{@const corr = corrections.entries[rawItem.id]}
-								{@const inActive = activeItems.some((c) => c.id === rawItem.id)}
-								{@const otherComps = otherCompUsageByItemId.get(rawItem.id) ?? []}
-								{@const gaps = missingMetadataFields(rawItem, corr)}
-								{@const safety = (item.safetyStatus ?? item.safety ?? 'unknown').toLowerCase()}
-								<li
-									class="catalog-row"
-									class:in-order={inActive}
-									class:auditioning={auditionItem?.id === rawItem.id}
-									data-oaei-target="compiler-catalog-item"
-									data-oaei-item-id={item.id}
-									draggable={!reviewOnly}
-									ondragstart={() => (dragPayload = { kind: 'catalog', itemId: rawItem.id })}
-									ondragend={() => {
-										dragPayload = null;
-										dragOverIndex = null;
-									}}
-								>
-									<button
-										type="button"
-										class="cat-play-body"
-										onclick={() => startAudition(rawItem)}
-										ondblclick={(e) => {
-											e.preventDefault();
-											e.stopPropagation();
-											drawerItemId = rawItem.id;
-										}}
-										oncontextmenu={(e) => {
-											e.preventDefault();
-											e.stopPropagation();
-											drawerItemId = rawItem.id;
-										}}
-									>
-										<span class="cat-title-line">
-											{#if safety === 'clear' || safety === 'needs_review' || safety === 'blocked'}
-												<span
-													class="safety-dot"
-													class:clear={safety === 'clear'}
-													class:warn={safety === 'needs_review'}
-													class:danger={safety === 'blocked'}
-													title={`QC safety: ${safety}`}
-												></span>
-											{/if}
-											<strong title={item.title || item.name}>{item.title || item.name}</strong>
-											<span class="mono-dur">{formatDuration(item.durationSeconds)}</span>
-										</span>
-										<span class="cat-sub-line">
-											<span class="cat-sub-text">
-												{item.creatorName || item.artist || (item.kind === 'bumper' ? 'Bumper' : 'Video')}
-												{#if item.bpm} · {item.bpm} BPM{/if}
-												{#if (item.airingCount ?? 0) > 0} · {item.airingCount}×{/if}
-												{#if formatShortUploadDate(item)} · {formatShortUploadDate(item)}{/if}
-											</span>
-											{#if inActive}
-												<span class="mini-badge ok">In order</span>
-											{:else if otherComps.length > 0}
-												<span
-													class="mini-badge warn"
-													title={`Also used in: ${otherComps.join(', ')}`}
-												>
-													+{otherComps.length} show
-												</span>
-											{:else if isPremiereClip(item)}
-												<span class="mini-badge ok" title="Tagged as World Premiere in Brand & Label Review">★ Premiere</span>
-											{:else if item.neverAired === true && item.kind !== 'bumper'}
-												<span class="mini-badge ok" title="Never aired in prior synced broadcasts">
-													Unplayed
-												</span>
-											{:else if item.isFavorite}
-												<span class="mini-badge ok" title="Showrunner curator favorite">★ Fav</span>
-											{:else if gaps.length > 0}
-												<span class="mini-badge muted" title={`Missing: ${gaps.join(', ')}`}>
-													{gaps.length} gap
-												</span>
-											{/if}
-										</span>
-									</button>
-									<div class="cat-actions">
-										<button
-											type="button"
-											class="btn-icon-ghost cat-reveal-btn"
-											onclick={() => toggleCrate(rawItem.id)}
-											aria-label="Toggle working crate"
-											title="Toggle working crate"
-										>
-											<StudioIcon name={activeCrateIds.includes(rawItem.id) ? 'star-filled' : 'star'} size={13} />
-										</button>
-										<button
-											type="button"
-											class="btn-icon-ghost cat-add-btn"
-											disabled={reviewOnly || !activeComp}
-											onclick={() => addCueToActive(rawItem)}
-											aria-label="Add to order"
-											title="Add to running order"
-										>
-											<StudioIcon name="plus" size={13} />
-										</button>
-									</div>
-								</li>
-							{/each}
-						</ul>
-						{#if catalogItems.length === 0}
-							<p class="hint">
-								No local media cataloged yet. Connect your Showrunner or configure storage locations in
-								Settings to import videos.
-							</p>
-						{/if}
-					{:else if librarySource === 'external_drive'}
-						{#if driveNotice}<p class="cloud-notice" role="status">{driveNotice}</p>{/if}
-						{#if driveLoading && driveItems.length === 0}
-							<p class="hint">Scanning {driveVolume?.name ?? 'external drive'}…</p>
-						{:else if !driveConnected}
-							<p class="hint">
-								Connect an external drive or NAS volume in Settings → Storage Locations and click Rescan.
-							</p>
-						{:else}
+
+						{#if isLocalLibraryView}
 							<div class="list-meta">
-								Showing {driveItems.length} of {driveTotal.toLocaleString()} on {driveVolume?.name ?? 'drive'}
-							</div>
-							{#if aiSearchMode && searchQuery.trim().length >= 2}
-							<div class="ai-hits-panel" role="region" aria-label="AI Multimodal search results">
-								<div class="ai-hits-head">
-									<span>
-										AI Visual + Lyric + SIGNAL Matches
-										{#if aiSearchElapsedMs !== null}
-											· {aiSearchElapsedMs}ms
-										{/if}
+								<span>Showing {pagedLocalCatalog.length} of {filteredLocalCatalog.length}</span>
+								{#if filteredLocalCatalog.length > LOCAL_PAGE_SIZE}
+									<span class="pager-btns">
+										<button
+											type="button"
+											class="btn-mini"
+											disabled={localPage === 0}
+											onclick={() => (localPage -= 1)}
+										>
+											Prev
+										</button>
+										<button
+											type="button"
+											class="btn-mini"
+											disabled={(localPage + 1) * LOCAL_PAGE_SIZE >= filteredLocalCatalog.length}
+											onclick={() => (localPage += 1)}
+										>
+											Next
+										</button>
 									</span>
-									{#if aiSearchLoading}
-										<span class="ai-hits-muted">Searching…</span>
-									{:else}
-										<span class="ai-hits-muted">{aiSearchHits.length} hit(s)</span>
-									{/if}
-								</div>
-								{#if !aiSearchLoading && aiSearchHits.length === 0}
-									<p class="ai-hits-muted">No multimodal matches yet — sync Knowledge Graph in SIGNAL or try another phrase.</p>
-								{:else if aiSearchHits.length > 0}
-									<ul class="ai-hits-list">
-										{#each aiSearchHits.slice(0, 8) as hit (hit.itemKey)}
-											{@const localMatch = resolveCatalogItemForGraphHit(hit)}
-											<li class="ai-hit-row" title={hit.matchReasons.join(' · ')}>
-												<div class="ai-hit-main">
-													<strong>{hit.title}</strong>
-													<span class="ai-hit-sub">
-														{hit.creatorName}
-														{#if hit.bpm} · {Math.round(hit.bpm)} BPM{/if}
-														{#if hit.visualTone} · {hit.visualTone.replace(/_/g, ' ')}{/if}
-														{#if hit.scores.visualClip >= 0.2} · CLIP {Math.round(hit.scores.visualClip * 100)}%{/if}
-														{#if hit.scores.semanticVector >= 0.5} · Sem {Math.round(hit.scores.semanticVector * 100)}%{/if}
-													</span>
-													{#if hit.oneLinePitch}
-														<span class="ai-hit-pitch">{hit.oneLinePitch}</span>
-													{/if}
-												</div>
-												<div class="ai-hit-actions">
-													{#if localMatch}
-														<button type="button" class="btn-mini" onclick={() => startAudition(localMatch)}>
-															Play
-														</button>
-														<button
-															type="button"
-															class="btn-mini"
-															onclick={() => {
-																drawerItemId = localMatch.id;
-																drawerConflict = null;
-															}}
-														>
-															Dossier
-														</button>
-														{#if !reviewOnly && activeComp}
-															<button type="button" class="btn-mini" onclick={() => addCueToActive(localMatch)}>
-																+
-															</button>
-														{/if}
-													{:else}
-														<span class="mini-badge muted">Cloud</span>
-													{/if}
-												</div>
-											</li>
-										{/each}
-									</ul>
 								{/if}
 							</div>
-						{/if}
-						<ul class="catalog-list">
-								{#each driveItems as entry (entry.path)}
-									{@const busyHere = driveAdmittingPath === entry.path}
-									<li
-										class="catalog-row"
-										data-oaei-target="compiler-catalog-item"
-										data-oaei-item-id={entry.admittedId ?? entry.path}
-									>
-										<div class="cat-info">
-											<div class="cat-title-line">
-												<strong title={entry.relPath}>{entry.title}</strong>
-												<span class="mono-dur">{formatBytes(entry.bytes, '')}</span>
-											</div>
-											<div class="cat-sub-line">
-												<span class="cat-sub-text">
-													{entry.kind === 'bumper' ? 'Bumper' : 'Video'} · {entry.artist}
-												</span>
-												<span class="mini-badge muted">{entry.folder}</span>
-												{#if entry.admittedId}
-													<span class="mini-badge ok">ready</span>
-												{/if}
-											</div>
-										</div>
-										<div class="cat-actions">
-											<button
-												type="button"
-												class="btn-mini"
-												disabled={busyHere}
-												onclick={() => void admitAndUseDriveEntry(entry, 'audition')}
-												aria-label="Audition from drive"
-												title="Preview from drive"
-											>
-												<StudioIcon name="play" size={14} />
-											</button>
-											<button
-												type="button"
-												class="btn-mini"
-												disabled={busyHere || !activeComp}
-												onclick={() => void admitAndUseDriveEntry(entry, 'crate')}
-												aria-label="Add drive file to crate"
-												title="Import and add to crate"
-											>
-												<StudioIcon name="star" size={14} />
-											</button>
-											<button
-												type="button"
-												class="btn-mini"
-												disabled={busyHere || reviewOnly || !activeComp}
-												onclick={() => void admitAndUseDriveEntry(entry, 'add')}
-												aria-label="Add drive file to compilation"
-												title="Import and add to compilation"
-											>
-												<StudioIcon name="plus" size={14} />
-											</button>
-										</div>
-									</li>
-								{/each}
-							</ul>
-							{#if driveNextOffset !== null}
-								<button
-									type="button"
-									class="btn-ghost"
-									disabled={driveLoading}
-									onclick={() => void loadExternalDrive(driveNextOffset!, true, false)}
-								>
-									More drive results
-								</button>
+							{#if aiSearchMode && searchQuery.trim().length >= 2}
+								<div class="ai-hits-panel" role="region" aria-label="AI Multimodal search results">
+									<div class="ai-hits-head">
+										<span>
+											AI Visual + Lyric + SIGNAL Matches
+											{#if aiSearchElapsedMs !== null}
+												· {aiSearchElapsedMs}ms
+											{/if}
+										</span>
+										{#if aiSearchLoading}
+											<span class="ai-hits-muted">Searching…</span>
+										{:else}
+											<span class="ai-hits-muted">{aiSearchHits.length} hit(s)</span>
+										{/if}
+									</div>
+									{#if !aiSearchLoading && aiSearchHits.length === 0}
+										<p class="ai-hits-muted">
+											No multimodal matches yet — sync Knowledge Graph in SIGNAL or try another
+											phrase.
+										</p>
+									{:else if aiSearchHits.length > 0}
+										<ul class="ai-hits-list">
+											{#each aiSearchHits.slice(0, 8) as hit (hit.itemKey)}
+												{@const localMatch = resolveCatalogItemForGraphHit(hit)}
+												<li class="ai-hit-row" title={hit.matchReasons.join(' · ')}>
+													<div class="ai-hit-main">
+														<strong>{hit.title}</strong>
+														<span class="ai-hit-sub">
+															{hit.creatorName}
+															{#if hit.bpm}
+																· {Math.round(hit.bpm)} BPM{/if}
+															{#if hit.visualTone}
+																· {hit.visualTone.replace(/_/g, ' ')}{/if}
+															{#if hit.scores.visualClip >= 0.2}
+																· CLIP {Math.round(hit.scores.visualClip * 100)}%{/if}
+															{#if hit.scores.semanticVector >= 0.5}
+																· Sem {Math.round(hit.scores.semanticVector * 100)}%{/if}
+														</span>
+														{#if hit.oneLinePitch}
+															<span class="ai-hit-pitch">{hit.oneLinePitch}</span>
+														{/if}
+													</div>
+													<div class="ai-hit-actions">
+														{#if localMatch}
+															<button
+																type="button"
+																class="btn-mini"
+																onclick={() => startAudition(localMatch)}
+															>
+																Play
+															</button>
+															<button
+																type="button"
+																class="btn-mini"
+																onclick={() => {
+																	drawerItemId = localMatch.id;
+																	drawerConflict = null;
+																}}
+															>
+																Dossier
+															</button>
+															{#if !reviewOnly && activeComp}
+																<button
+																	type="button"
+																	class="btn-mini"
+																	onclick={() => addCueToActive(localMatch)}
+																>
+																	+
+																</button>
+															{/if}
+														{:else}
+															<span class="mini-badge muted">Cloud</span>
+														{/if}
+													</div>
+												</li>
+											{/each}
+										</ul>
+									{/if}
+								</div>
 							{/if}
-						{/if}
-					{:else}
-						{#if cloudNotice}<p class="cloud-notice" role="status">{cloudNotice}</p>{/if}
-						{#if cloudLoading && cloudItems.length === 0}
-							<p class="hint">Searching Showrunner…</p>
-						{:else}
-							<div class="list-meta">{cloudItems.length} of {cloudTotal} Showrunner results</div>
-							{#if aiSearchMode && searchQuery.trim().length >= 2}
-							<div class="ai-hits-panel" role="region" aria-label="AI Multimodal search results">
-								<div class="ai-hits-head">
-									<span>
-										AI Visual + Lyric + SIGNAL Matches
-										{#if aiSearchElapsedMs !== null}
-											· {aiSearchElapsedMs}ms
-										{/if}
-									</span>
-									{#if aiSearchLoading}
-										<span class="ai-hits-muted">Searching…</span>
-									{:else}
-										<span class="ai-hits-muted">{aiSearchHits.length} hit(s)</span>
-									{/if}
-								</div>
-								{#if !aiSearchLoading && aiSearchHits.length === 0}
-									<p class="ai-hits-muted">No multimodal matches yet — sync Knowledge Graph in SIGNAL or try another phrase.</p>
-								{:else if aiSearchHits.length > 0}
-									<ul class="ai-hits-list">
-										{#each aiSearchHits.slice(0, 8) as hit (hit.itemKey)}
-											{@const localMatch = resolveCatalogItemForGraphHit(hit)}
-											<li class="ai-hit-row" title={hit.matchReasons.join(' · ')}>
-												<div class="ai-hit-main">
-													<strong>{hit.title}</strong>
-													<span class="ai-hit-sub">
-														{hit.creatorName}
-														{#if hit.bpm} · {Math.round(hit.bpm)} BPM{/if}
-														{#if hit.visualTone} · {hit.visualTone.replace(/_/g, ' ')}{/if}
-														{#if hit.scores.visualClip >= 0.2} · CLIP {Math.round(hit.scores.visualClip * 100)}%{/if}
-														{#if hit.scores.semanticVector >= 0.5} · Sem {Math.round(hit.scores.semanticVector * 100)}%{/if}
-													</span>
-													{#if hit.oneLinePitch}
-														<span class="ai-hit-pitch">{hit.oneLinePitch}</span>
-													{/if}
-												</div>
-												<div class="ai-hit-actions">
-													{#if localMatch}
-														<button type="button" class="btn-mini" onclick={() => startAudition(localMatch)}>
-															Play
-														</button>
-														<button
-															type="button"
-															class="btn-mini"
-															onclick={() => {
-																drawerItemId = localMatch.id;
-																drawerConflict = null;
-															}}
-														>
-															Dossier
-														</button>
-														{#if !reviewOnly && activeComp}
-															<button type="button" class="btn-mini" onclick={() => addCueToActive(localMatch)}>
-																+
-															</button>
-														{/if}
-													{:else}
-														<span class="mini-badge muted">Cloud</span>
-													{/if}
-												</div>
-											</li>
-										{/each}
-									</ul>
-								{/if}
-							</div>
-						{/if}
-						<ul class="catalog-list">
-								{#each cloudItems as entry (entry.key)}
-									{@const dl = downloadJobs[entry.key]}
-									{@const dlProgress = formatDownloadProgress(dl)}
-									{@const isCached = Boolean(entry.cachedLocally || dl?.phase === 'complete')}
+							<ul class="catalog-list">
+								{#each pagedLocalCatalog as rawItem (rawItem.id)}
+									{@const item = effectiveCatalogById.get(rawItem.id) ?? rawItem}
+									{@const corr = corrections.entries[rawItem.id]}
+									{@const inActive = activeItems.some((c) => c.id === rawItem.id)}
+									{@const otherComps = otherCompUsageByItemId.get(rawItem.id) ?? []}
+									{@const gaps = missingMetadataFields(rawItem, corr)}
+									{@const safety = (item.safetyStatus ?? item.safety ?? 'unknown').toLowerCase()}
 									<li
 										class="catalog-row"
+										class:in-order={inActive}
+										class:auditioning={auditionItem?.id === rawItem.id}
 										data-oaei-target="compiler-catalog-item"
-										data-oaei-item-id={entry.key}
+										data-oaei-item-id={item.id}
 										draggable={!reviewOnly}
-										ondragstart={() => (dragPayload = { kind: 'cloud', cloudKey: entry.key })}
+										ondragstart={() => (dragPayload = { kind: 'catalog', itemId: rawItem.id })}
 										ondragend={() => {
 											dragPayload = null;
 											dragOverIndex = null;
 										}}
 									>
-										<div class="cat-info">
-											<div class="cat-title-line">
-												<strong title={entry.title || entry.name}>{entry.title || entry.name}</strong>
-												<span class="mono-dur">{formatDuration(entry.durationSeconds)}</span>
-											</div>
-											<div class="cat-sub-line">
+										<button
+											type="button"
+											class="cat-play-body"
+											onclick={() => startAudition(rawItem)}
+											ondblclick={(e) => {
+												e.preventDefault();
+												e.stopPropagation();
+												drawerItemId = rawItem.id;
+											}}
+											oncontextmenu={(e) => {
+												e.preventDefault();
+												e.stopPropagation();
+												drawerItemId = rawItem.id;
+											}}
+										>
+											<span class="cat-title-line">
+												{#if safety === 'clear' || safety === 'needs_review' || safety === 'blocked'}
+													<span
+														class="safety-dot"
+														class:clear={safety === 'clear'}
+														class:warn={safety === 'needs_review'}
+														class:danger={safety === 'blocked'}
+														title={`QC safety: ${safety}`}
+													></span>
+												{/if}
+												<strong title={item.title || item.name}>{item.title || item.name}</strong>
+												<span class="mono-dur">{formatDuration(item.durationSeconds)}</span>
+											</span>
+											<span class="cat-sub-line">
 												<span class="cat-sub-text">
-													{humanAssetTypeLabel(entry.assetType, entry.kind)} · {entry.creatorName || 'Showrunner'}
+													{item.creatorName ||
+														item.artist ||
+														(item.kind === 'bumper' ? 'Bumper' : 'Video')}
+													{#if item.bpm}
+														· {item.bpm} BPM{/if}
+													{#if (item.airingCount ?? 0) > 0}
+														· {item.airingCount}×{/if}
+													{#if formatShortUploadDate(item)}
+														· {formatShortUploadDate(item)}{/if}
 												</span>
-												{#if entry.kind === 'bumper'}
-													<span class="mini-badge warn">{humanAssetTypeLabel(entry.assetType, entry.kind)}</span>
+												{#if inActive}
+													<span class="mini-badge ok">In order</span>
+												{:else if otherComps.length > 0}
+													<span
+														class="mini-badge warn"
+														title={`Also used in: ${otherComps.join(', ')}`}
+													>
+														+{otherComps.length} show
+													</span>
+												{:else if isPremiereClip(item)}
+													<span
+														class="mini-badge ok"
+														title="Tagged as World Premiere in Brand & Label Review"
+														>★ Premiere</span
+													>
+												{:else if item.neverAired === true && item.kind !== 'bumper'}
+													<span
+														class="mini-badge ok"
+														title="Never aired in prior synced broadcasts"
+													>
+														Unplayed
+													</span>
+												{:else if item.isFavorite}
+													<span class="mini-badge ok" title="Showrunner curator favorite"
+														>★ Fav</span
+													>
+												{:else if gaps.length > 0}
+													<span class="mini-badge muted" title={`Missing: ${gaps.join(', ')}`}>
+														{gaps.length} gap
+													</span>
 												{/if}
-												{#if dlProgress}
-													<span class="mini-badge ok">{dlProgress}</span>
-												{:else if isCached}
-													<span class="mini-badge ok">cached</span>
-												{/if}
-											</div>
-										</div>
+											</span>
+										</button>
 										<div class="cat-actions">
 											<button
 												type="button"
-												class="btn-mini"
-												onclick={() => void downloadAndOptionalAction(entry, 'audition')}
-												aria-label={isCached ? 'Audition cached media' : 'Download and audition'}
+												class="btn-icon-ghost cat-reveal-btn"
+												onclick={() => toggleCrate(rawItem.id)}
+												aria-label="Toggle working crate"
+												title="Toggle working crate"
 											>
-												<StudioIcon name={isCached ? 'play' : 'download'} size={14} />
+												<StudioIcon
+													name={activeCrateIds.includes(rawItem.id) ? 'star-filled' : 'star'}
+													size={13}
+												/>
 											</button>
 											<button
 												type="button"
-												class="btn-mini"
-												disabled={!activeComp}
-												onclick={() => void downloadAndOptionalAction(entry, 'crate')}
-												aria-label="Download and add to crate"
-											>
-												<StudioIcon name="star" size={14} />
-											</button>
-											<button
-												type="button"
-												class="btn-mini"
+												class="btn-icon-ghost cat-add-btn"
 												disabled={reviewOnly || !activeComp}
-												onclick={() => void downloadAndOptionalAction(entry, 'add')}
-												aria-label="Download and add to compilation"
+												onclick={() => addCueToActive(rawItem)}
+												aria-label="Add to order"
+												title="Add to running order"
 											>
-												<StudioIcon name="plus" size={14} />
+												<StudioIcon name="plus" size={13} />
 											</button>
 										</div>
 									</li>
 								{/each}
 							</ul>
-							{#if cloudNextOffset !== null}
-								<button
-									type="button"
-									class="btn-ghost"
-									disabled={cloudLoading}
-									onclick={() => void loadCloudLibrary(cloudNextOffset!, true)}
-								>
-									More Showrunner results
-								</button>
+							{#if catalogItems.length === 0}
+								<p class="hint">
+									No local media cataloged yet. Connect your Showrunner or configure storage
+									locations in Settings to import videos.
+								</p>
+							{/if}
+						{:else if librarySource === 'external_drive'}
+							{#if driveNotice}<p class="cloud-notice" role="status">{driveNotice}</p>{/if}
+							{#if driveLoading && driveItems.length === 0}
+								<p class="hint">Scanning {driveVolume?.name ?? 'external drive'}…</p>
+							{:else if !driveConnected}
+								<p class="hint">
+									Connect an external drive or NAS volume in Settings → Storage Locations and click
+									Rescan.
+								</p>
+							{:else}
+								<div class="list-meta">
+									Showing {driveItems.length} of {driveTotal.toLocaleString()} on {driveVolume?.name ??
+										'drive'}
+								</div>
+								{#if aiSearchMode && searchQuery.trim().length >= 2}
+									<div
+										class="ai-hits-panel"
+										role="region"
+										aria-label="AI Multimodal search results"
+									>
+										<div class="ai-hits-head">
+											<span>
+												AI Visual + Lyric + SIGNAL Matches
+												{#if aiSearchElapsedMs !== null}
+													· {aiSearchElapsedMs}ms
+												{/if}
+											</span>
+											{#if aiSearchLoading}
+												<span class="ai-hits-muted">Searching…</span>
+											{:else}
+												<span class="ai-hits-muted">{aiSearchHits.length} hit(s)</span>
+											{/if}
+										</div>
+										{#if !aiSearchLoading && aiSearchHits.length === 0}
+											<p class="ai-hits-muted">
+												No multimodal matches yet — sync Knowledge Graph in SIGNAL or try another
+												phrase.
+											</p>
+										{:else if aiSearchHits.length > 0}
+											<ul class="ai-hits-list">
+												{#each aiSearchHits.slice(0, 8) as hit (hit.itemKey)}
+													{@const localMatch = resolveCatalogItemForGraphHit(hit)}
+													<li class="ai-hit-row" title={hit.matchReasons.join(' · ')}>
+														<div class="ai-hit-main">
+															<strong>{hit.title}</strong>
+															<span class="ai-hit-sub">
+																{hit.creatorName}
+																{#if hit.bpm}
+																	· {Math.round(hit.bpm)} BPM{/if}
+																{#if hit.visualTone}
+																	· {hit.visualTone.replace(/_/g, ' ')}{/if}
+																{#if hit.scores.visualClip >= 0.2}
+																	· CLIP {Math.round(hit.scores.visualClip * 100)}%{/if}
+																{#if hit.scores.semanticVector >= 0.5}
+																	· Sem {Math.round(hit.scores.semanticVector * 100)}%{/if}
+															</span>
+															{#if hit.oneLinePitch}
+																<span class="ai-hit-pitch">{hit.oneLinePitch}</span>
+															{/if}
+														</div>
+														<div class="ai-hit-actions">
+															{#if localMatch}
+																<button
+																	type="button"
+																	class="btn-mini"
+																	onclick={() => startAudition(localMatch)}
+																>
+																	Play
+																</button>
+																<button
+																	type="button"
+																	class="btn-mini"
+																	onclick={() => {
+																		drawerItemId = localMatch.id;
+																		drawerConflict = null;
+																	}}
+																>
+																	Dossier
+																</button>
+																{#if !reviewOnly && activeComp}
+																	<button
+																		type="button"
+																		class="btn-mini"
+																		onclick={() => addCueToActive(localMatch)}
+																	>
+																		+
+																	</button>
+																{/if}
+															{:else}
+																<span class="mini-badge muted">Cloud</span>
+															{/if}
+														</div>
+													</li>
+												{/each}
+											</ul>
+										{/if}
+									</div>
+								{/if}
+								<ul class="catalog-list">
+									{#each driveItems as entry (entry.path)}
+										{@const busyHere = driveAdmittingPath === entry.path}
+										<li
+											class="catalog-row"
+											data-oaei-target="compiler-catalog-item"
+											data-oaei-item-id={entry.admittedId ?? entry.path}
+										>
+											<div class="cat-info">
+												<div class="cat-title-line">
+													<strong title={entry.relPath}>{entry.title}</strong>
+													<span class="mono-dur">{formatBytes(entry.bytes, '')}</span>
+												</div>
+												<div class="cat-sub-line">
+													<span class="cat-sub-text">
+														{entry.kind === 'bumper' ? 'Bumper' : 'Video'} · {entry.artist}
+													</span>
+													<span class="mini-badge muted">{entry.folder}</span>
+													{#if entry.admittedId}
+														<span class="mini-badge ok">ready</span>
+													{/if}
+												</div>
+											</div>
+											<div class="cat-actions">
+												<button
+													type="button"
+													class="btn-mini"
+													disabled={busyHere}
+													onclick={() => void admitAndUseDriveEntry(entry, 'audition')}
+													aria-label="Audition from drive"
+													title="Preview from drive"
+												>
+													<StudioIcon name="play" size={14} />
+												</button>
+												<button
+													type="button"
+													class="btn-mini"
+													disabled={busyHere || !activeComp}
+													onclick={() => void admitAndUseDriveEntry(entry, 'crate')}
+													aria-label="Add drive file to crate"
+													title="Import and add to crate"
+												>
+													<StudioIcon name="star" size={14} />
+												</button>
+												<button
+													type="button"
+													class="btn-mini"
+													disabled={busyHere || reviewOnly || !activeComp}
+													onclick={() => void admitAndUseDriveEntry(entry, 'add')}
+													aria-label="Add drive file to compilation"
+													title="Import and add to compilation"
+												>
+													<StudioIcon name="plus" size={14} />
+												</button>
+											</div>
+										</li>
+									{/each}
+								</ul>
+								{#if driveNextOffset !== null}
+									<button
+										type="button"
+										class="btn-ghost"
+										disabled={driveLoading}
+										onclick={() => void loadExternalDrive(driveNextOffset!, true, false)}
+									>
+										More drive results
+									</button>
+								{/if}
+							{/if}
+						{:else}
+							{#if cloudNotice}<p class="cloud-notice" role="status">{cloudNotice}</p>{/if}
+							{#if cloudLoading && cloudItems.length === 0}
+								<p class="hint">Searching Showrunner…</p>
+							{:else}
+								<div class="list-meta">{cloudItems.length} of {cloudTotal} Showrunner results</div>
+								{#if aiSearchMode && searchQuery.trim().length >= 2}
+									<div
+										class="ai-hits-panel"
+										role="region"
+										aria-label="AI Multimodal search results"
+									>
+										<div class="ai-hits-head">
+											<span>
+												AI Visual + Lyric + SIGNAL Matches
+												{#if aiSearchElapsedMs !== null}
+													· {aiSearchElapsedMs}ms
+												{/if}
+											</span>
+											{#if aiSearchLoading}
+												<span class="ai-hits-muted">Searching…</span>
+											{:else}
+												<span class="ai-hits-muted">{aiSearchHits.length} hit(s)</span>
+											{/if}
+										</div>
+										{#if !aiSearchLoading && aiSearchHits.length === 0}
+											<p class="ai-hits-muted">
+												No multimodal matches yet — sync Knowledge Graph in SIGNAL or try another
+												phrase.
+											</p>
+										{:else if aiSearchHits.length > 0}
+											<ul class="ai-hits-list">
+												{#each aiSearchHits.slice(0, 8) as hit (hit.itemKey)}
+													{@const localMatch = resolveCatalogItemForGraphHit(hit)}
+													<li class="ai-hit-row" title={hit.matchReasons.join(' · ')}>
+														<div class="ai-hit-main">
+															<strong>{hit.title}</strong>
+															<span class="ai-hit-sub">
+																{hit.creatorName}
+																{#if hit.bpm}
+																	· {Math.round(hit.bpm)} BPM{/if}
+																{#if hit.visualTone}
+																	· {hit.visualTone.replace(/_/g, ' ')}{/if}
+																{#if hit.scores.visualClip >= 0.2}
+																	· CLIP {Math.round(hit.scores.visualClip * 100)}%{/if}
+																{#if hit.scores.semanticVector >= 0.5}
+																	· Sem {Math.round(hit.scores.semanticVector * 100)}%{/if}
+															</span>
+															{#if hit.oneLinePitch}
+																<span class="ai-hit-pitch">{hit.oneLinePitch}</span>
+															{/if}
+														</div>
+														<div class="ai-hit-actions">
+															{#if localMatch}
+																<button
+																	type="button"
+																	class="btn-mini"
+																	onclick={() => startAudition(localMatch)}
+																>
+																	Play
+																</button>
+																<button
+																	type="button"
+																	class="btn-mini"
+																	onclick={() => {
+																		drawerItemId = localMatch.id;
+																		drawerConflict = null;
+																	}}
+																>
+																	Dossier
+																</button>
+																{#if !reviewOnly && activeComp}
+																	<button
+																		type="button"
+																		class="btn-mini"
+																		onclick={() => addCueToActive(localMatch)}
+																	>
+																		+
+																	</button>
+																{/if}
+															{:else}
+																<span class="mini-badge muted">Cloud</span>
+															{/if}
+														</div>
+													</li>
+												{/each}
+											</ul>
+										{/if}
+									</div>
+								{/if}
+								<ul class="catalog-list">
+									{#each cloudItems as entry (entry.key)}
+										{@const dl = downloadJobs[entry.key]}
+										{@const dlProgress = formatDownloadProgress(dl)}
+										{@const isCached = Boolean(entry.cachedLocally || dl?.phase === 'complete')}
+										<li
+											class="catalog-row"
+											data-oaei-target="compiler-catalog-item"
+											data-oaei-item-id={entry.key}
+											draggable={!reviewOnly}
+											ondragstart={() => (dragPayload = { kind: 'cloud', cloudKey: entry.key })}
+											ondragend={() => {
+												dragPayload = null;
+												dragOverIndex = null;
+											}}
+										>
+											<div class="cat-info">
+												<div class="cat-title-line">
+													<strong title={entry.title || entry.name}
+														>{entry.title || entry.name}</strong
+													>
+													<span class="mono-dur">{formatDuration(entry.durationSeconds)}</span>
+												</div>
+												<div class="cat-sub-line">
+													<span class="cat-sub-text">
+														{humanAssetTypeLabel(entry.assetType, entry.kind)} · {entry.creatorName ||
+															'Showrunner'}
+													</span>
+													{#if entry.kind === 'bumper'}
+														<span class="mini-badge warn"
+															>{humanAssetTypeLabel(entry.assetType, entry.kind)}</span
+														>
+													{/if}
+													{#if dlProgress}
+														<span class="mini-badge ok">{dlProgress}</span>
+													{:else if isCached}
+														<span class="mini-badge ok">cached</span>
+													{/if}
+												</div>
+											</div>
+											<div class="cat-actions">
+												<button
+													type="button"
+													class="btn-mini"
+													onclick={() => void downloadAndOptionalAction(entry, 'audition')}
+													aria-label={isCached ? 'Audition cached media' : 'Download and audition'}
+												>
+													<StudioIcon name={isCached ? 'play' : 'download'} size={14} />
+												</button>
+												<button
+													type="button"
+													class="btn-mini"
+													disabled={!activeComp}
+													onclick={() => void downloadAndOptionalAction(entry, 'crate')}
+													aria-label="Download and add to crate"
+												>
+													<StudioIcon name="star" size={14} />
+												</button>
+												<button
+													type="button"
+													class="btn-mini"
+													disabled={reviewOnly || !activeComp}
+													onclick={() => void downloadAndOptionalAction(entry, 'add')}
+													aria-label="Download and add to compilation"
+												>
+													<StudioIcon name="plus" size={14} />
+												</button>
+											</div>
+										</li>
+									{/each}
+								</ul>
+								{#if cloudNextOffset !== null}
+									<button
+										type="button"
+										class="btn-ghost"
+										disabled={cloudLoading}
+										onclick={() => void loadCloudLibrary(cloudNextOffset!, true)}
+									>
+										More Showrunner results
+									</button>
+								{/if}
 							{/if}
 						{/if}
-					{/if}
-				</section>
-			</aside>
+					</section>
+				</aside>
 			{/if}
 		</div>
 	{/if}
@@ -6060,7 +6683,10 @@
 		const target = catalogById.get(catalogId);
 		if (target) {
 			addCueToActive(target);
-			setStatus(`Added "${target.title || target.name}" to ${activeComp?.id ?? 'active show'}.`, 'ok');
+			setStatus(
+				`Added "${target.title || target.name}" to ${activeComp?.id ?? 'active show'}.`,
+				'ok'
+			);
 		}
 	}}
 	onOpenCodrive={onOpenCodrive
@@ -6073,7 +6699,7 @@
 
 <MetadataCorrectionsDrawer
 	item={drawerItem}
-	correction={drawerItem ? corrections.entries[drawerItem.id] ?? null : null}
+	correction={drawerItem ? (corrections.entries[drawerItem.id] ?? null) : null}
 	conflictLatest={drawerConflict}
 	saving={drawerSaving}
 	readOnly={reviewOnly}
@@ -6271,12 +6897,41 @@
 	}
 	.video-offline-note {
 		margin: 0;
-		padding: 0.45rem 0.65rem;
+		padding: var(--space-2) var(--space-3);
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: var(--space-2);
+		flex-wrap: wrap;
 		font-size: var(--text-xs);
 		color: var(--color-status-warn);
 		background: var(--color-status-warn-soft);
 		border: 1px solid var(--color-status-warn-border);
 		border-radius: var(--radius-sm);
+	}
+	.video-offline-text {
+		flex: 1 1 auto;
+		min-width: 0;
+	}
+	.video-offline-actions {
+		display: flex;
+		align-items: center;
+		gap: var(--space-2);
+		flex-shrink: 0;
+	}
+	.video-offline-btn {
+		padding: var(--space-1) var(--space-2);
+		border-radius: var(--radius-sm);
+		border: 1px solid var(--color-status-warn-border);
+		background: var(--color-surface-raised);
+		color: var(--color-text-primary);
+		font: inherit;
+		font-size: var(--text-caption);
+		font-weight: var(--weight-semibold);
+		cursor: pointer;
+	}
+	.video-offline-btn:hover {
+		background: var(--color-surface-overlay);
 	}
 	.subview-body {
 		flex: 1;
@@ -6482,12 +7137,6 @@
 		.catalog-resize-handle {
 			display: none;
 		}
-		.order-pane {
-			overflow: visible;
-		}
-		.order-pane > .comp-card {
-			overflow: visible;
-		}
 	}
 	@container compiler (max-width: 740px) {
 		.kbd-hint,
@@ -6564,10 +7213,14 @@
 		color: var(--color-text-secondary);
 	}
 	.guided-empty-card {
-		padding: 1.4rem;
+		background:
+			linear-gradient(102deg, var(--color-surface-card) 52%, var(--color-surface-tint-violet)),
+			var(--color-surface-card);
+		border-radius: var(--radius-xl);
+		padding: clamp(1.25rem, 3vw, 2.2rem);
 		gap: 0.85rem;
 	}
-	.guided-head h3 {
+	.guided-head h2 {
 		margin: 0 0 0.35rem;
 		font-size: var(--text-lg);
 		font-weight: var(--weight-semibold);
@@ -6988,6 +7641,29 @@
 		flex: 1;
 		min-height: 0;
 		overflow-y: auto;
+	}
+	@container compiler (max-width: 1180px) {
+		/* Scroll the workspace when the monitor and controls exceed the available
+		   height. Reserve space for two cues instead of collapsing the lists. */
+		.compiler-grid {
+			overflow-y: auto;
+		}
+		.video-frame-box {
+			height: auto;
+		}
+		.order-pane,
+		.catalog-pane {
+			min-height: auto;
+			overflow: visible;
+		}
+		.order-pane > .comp-card,
+		.catalog-pane > .library-card {
+			min-height: min-content;
+		}
+		.cue-list,
+		.catalog-list {
+			flex: 1 0 120px;
+		}
 	}
 	.cue-row-wrap {
 		display: flex;

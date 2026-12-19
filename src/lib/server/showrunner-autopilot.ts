@@ -7,8 +7,11 @@
 // SIGNAL/metadata validation, and renders default collection-standard branded
 // copies so every new submission is immediately ready for curator review.
 
+import { directorManaged } from './director-guard';
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
+import { workingStorageAvailable, STORAGE_OFFLINE } from './working-storage.ts';
+import { didEquivalenceKey } from '../did/ocme-did';
 import {
 	createOrFindTopic,
 	extractSocialHandles,
@@ -16,12 +19,15 @@ import {
 	runTopicResearch
 } from '@nexartis/signal-core';
 import { writeJsonAtomicSync } from './atomic-file';
-import { BUMPER_MAX_DURATION_SECONDS, sha256FileSync } from './branding-inventory';
+import { classifyContentTemplateAndTags } from './branding-classification';
+import { inventoryFileSha256, rememberDownloadHash } from './branding-inventory';
 import {
 	analyzeBrandingReviews,
 	listBrandingReviews,
+	getActiveRebrandProtectedPaths,
 	listRebrandJobs,
 	onRebrandJobCompleted,
+	resolveEffectiveBrandingPreset,
 	saveBrandingReview,
 	startRebrandJob,
 	validateBrandingReviews
@@ -51,7 +57,7 @@ import {
 } from './multi-source-catalog';
 import { getEmbeddedSignalRuntime, resolveSignalProviderEnv } from './signal-runtime';
 import { getShowrunnerBrandedUploadManager } from './showrunner-branded-upload';
-import { getOrCreateShowCompilerEngine } from './show-compiler/engine';
+import { canSweepCompilerOutput, getOrCreateShowCompilerEngine } from './show-compiler/engine';
 import {
 	DEFAULT_AUTO_DELETE_PUBLISHED_WHEELS,
 	DEFAULT_LOCAL_BRANDED_CACHE_LIMIT_GB,
@@ -67,15 +73,9 @@ import {
 	analyzeMediaIntelligence,
 	readCachedMediaIntelligence
 } from './analysis/contextual-intelligence';
-import {
-	batchUpsertEnrichedMetadata,
-	type EnrichedMetadataPatch
-} from './enriched-metadata-store';
+import { batchUpsertEnrichedMetadata, type EnrichedMetadataPatch } from './enriched-metadata-store';
 import { getOrSyncContextualCatalog } from './contextual-catalog';
-import {
-	CatalogIntelligenceStore,
-	catalogIntelligenceDbPath
-} from './catalog-intelligence/store';
+import { CatalogIntelligenceStore, catalogIntelligenceDbPath } from './catalog-intelligence/store';
 import {
 	isDeepCatalogBatchRunning,
 	resolveWhisperCapabilities,
@@ -86,6 +86,24 @@ import {
 	syncUnifiedKnowledgeGraph
 } from './catalog-intelligence/knowledge-graph-bridge';
 import { FailureCooldown, classifyNetworkError } from './resilience';
+
+export function isBrandedTemplateMismatched(item: {
+	brandedPath: string | null;
+	label: { template: string };
+	contentTags?: readonly string[];
+}): boolean {
+	if (!item.brandedPath) return true;
+	const match = item.brandedPath.match(
+		/__(bumper|short-episodic|music-video|collection-standard)\.mp4$/iu
+	);
+	if (!match) return false;
+	const renderedPreset = match[1].toLowerCase();
+	const desiredPreset = resolveEffectiveBrandingPreset({
+		template: item.label.template,
+		contentTags: item.contentTags
+	});
+	return renderedPreset !== desiredPreset;
+}
 
 export interface AutopilotConfig {
 	enabled: boolean;
@@ -104,12 +122,7 @@ export interface AutopilotConfig {
 }
 
 export type AutopilotState =
-	| 'idle'
-	| 'paused'
-	| 'disconnected'
-	| 'polling'
-	| 'processing'
-	| 'error';
+	'idle' | 'paused' | 'disconnected' | 'polling' | 'processing' | 'error';
 
 export type AutopilotStage =
 	| 'idle'
@@ -165,6 +178,7 @@ export interface AutopilotHealthSummary {
 }
 
 export interface AutopilotSnapshot {
+	directorManaged?: boolean;
 	config: AutopilotConfig;
 	state: AutopilotState;
 	currentStage: AutopilotStage;
@@ -211,6 +225,38 @@ const PERMANENT_DOWNLOAD_FAILURE_CODES = new Set([
 	'unsafe_download_redirect'
 ]);
 
+/**
+ * Returns false for probed audio-only or video-streamless files (e.g. lossless WAV/PCM
+ * tracks saved as `.mp4` where `ffprobe` reports `width/height/codec = null`). Prevents
+ * Auto-Pilot from repeatedly invoking the FFmpeg video-overlay pipeline on files with no
+ * `[0:v]` stream.
+ */
+export function hasBrandableVideoStream(item: {
+	width?: number | null;
+	height?: number | null;
+	codec?: string | null;
+	audioCodec?: string | null;
+}): boolean {
+	if (
+		typeof item.width === 'number' &&
+		item.width > 0 &&
+		typeof item.height === 'number' &&
+		item.height > 0
+	) {
+		return true;
+	}
+	if (typeof item.codec === 'string' && item.codec.trim().length > 0) {
+		return true;
+	}
+	if (
+		(typeof item.audioCodec === 'string' && item.audioCodec.trim().length > 0) ||
+		(item.width === null && item.height === null)
+	) {
+		return false;
+	}
+	return true;
+}
+
 function resolveShowCompilerOutDir(runtime: Record<string, unknown> = { ...process.env }): string {
 	const configuredOut = typeof runtime.DJ_SETS_OUT === 'string' ? runtime.DJ_SETS_OUT.trim() : '';
 	return configuredOut
@@ -232,6 +278,7 @@ function clampInt(value: unknown, min: number, max: number, fallback: number): n
 }
 
 function sanitizeConfig(raw: Partial<AutopilotConfig> | null | undefined): AutopilotConfig {
+	const managed = directorManaged();
 	return {
 		enabled: typeof raw?.enabled === 'boolean' ? raw.enabled : DEFAULT_CONFIG.enabled,
 		intervalMinutes: clampInt(raw?.intervalMinutes, 1, 120, DEFAULT_CONFIG.intervalMinutes),
@@ -250,9 +297,14 @@ function sanitizeConfig(raw: Partial<AutopilotConfig> | null | undefined): Autop
 				: DEFAULT_CONFIG.autoKnowledgeGraphSync,
 		autoResearch:
 			typeof raw?.autoResearch === 'boolean' ? raw.autoResearch : DEFAULT_CONFIG.autoResearch,
-		autoBrand: typeof raw?.autoBrand === 'boolean' ? raw.autoBrand : DEFAULT_CONFIG.autoBrand,
-		autoUploadBranded:
-			typeof raw?.autoUploadBranded === 'boolean'
+		autoBrand: managed
+			? false
+			: typeof raw?.autoBrand === 'boolean'
+				? raw.autoBrand
+				: DEFAULT_CONFIG.autoBrand,
+		autoUploadBranded: managed
+			? false
+			: typeof raw?.autoUploadBranded === 'boolean'
 				? raw.autoUploadBranded
 				: DEFAULT_CONFIG.autoUploadBranded,
 		autoDeletePublishedWheels:
@@ -262,14 +314,8 @@ function sanitizeConfig(raw: Partial<AutopilotConfig> | null | undefined): Autop
 		localBrandedCacheLimitGb:
 			raw?.localBrandedCacheLimitGb === 0
 				? 0
-				: clampInt(
-						raw?.localBrandedCacheLimitGb,
-						0,
-						500,
-						DEFAULT_CONFIG.localBrandedCacheLimitGb
-					),
-		defaultPreset:
-			raw?.defaultPreset === 'music-video' ? 'music-video' : 'collection-standard'
+				: clampInt(raw?.localBrandedCacheLimitGb, 0, 500, DEFAULT_CONFIG.localBrandedCacheLimitGb),
+		defaultPreset: raw?.defaultPreset === 'music-video' ? 'music-video' : 'collection-standard'
 	};
 }
 
@@ -350,17 +396,99 @@ export function polishTitle(rawTitle: string, artist: string): string {
 
 function loadConfig(): AutopilotConfig {
 	const path = autopilotConfigPath();
-	if (!existsSync(path)) return { ...DEFAULT_CONFIG };
+	if (!existsSync(path)) return sanitizeConfig(null);
 	try {
 		const parsed = JSON.parse(readFileSync(path, 'utf8')) as Partial<AutopilotConfig>;
 		return sanitizeConfig(parsed);
 	} catch {
-		return { ...DEFAULT_CONFIG };
+		return sanitizeConfig(null);
 	}
 }
 
 function saveConfig(config: AutopilotConfig): void {
 	writeJsonAtomicSync(autopilotConfigPath(), config, 0o600);
+}
+
+const GENERIC_EMAIL_LOCALS = new Set([
+	'info',
+	'press',
+	'admin',
+	'contact',
+	'hello',
+	'support',
+	'music',
+	'media',
+	'team',
+	'studio',
+	'studios',
+	'mail',
+	'noreply',
+	'no-reply',
+	'booking',
+	'bookings',
+	'management',
+	'mgmt'
+]);
+
+/**
+ * Derive non-PII candidate social handles & public context text from Showrunner submission
+ * metadata (e.g. `green.n9j@gmail.com` + `Joe Green` -> `['JoeGreen-n9j', 'green.n9j']`).
+ * Never returns or persists raw email addresses.
+ */
+export function deriveSubmissionResearchContext(input: {
+	artist: string;
+	creatorEmail?: string | null;
+	description?: string | null;
+	genre?: string | null;
+}): { handleHints: string[]; contextText: string } {
+	const handleHints: string[] = [];
+	const seen = new Set<string>();
+	const addHint = (raw: string) => {
+		const clean = raw
+			.trim()
+			.replace(/^@+/, '')
+			.replace(/[^A-Za-z0-9_.-]/g, '');
+		if (clean.length < 4 || clean.length > 36) return;
+		const key = clean.toLowerCase();
+		if (seen.has(key) || GENERIC_EMAIL_LOCALS.has(key)) return;
+		seen.add(key);
+		handleHints.push(clean);
+	};
+
+	const email = String(input.creatorEmail || '').trim();
+	const atIdx = email.indexOf('@');
+	if (atIdx > 2) {
+		const local = email.slice(0, atIdx).trim();
+		const localLower = local.toLowerCase();
+		if (!GENERIC_EMAIL_LOCALS.has(localLower)) {
+			const parts = local.split(/[._+-]+/).filter((p) => p.length >= 2);
+			const artistCompact = String(input.artist || '')
+				.normalize('NFKD')
+				.replace(/[\u0300-\u036f]/g, '')
+				.replace(/[^A-Za-z0-9]/g, '');
+			if (parts.length >= 2 && artistCompact.length >= 4) {
+				const tail = parts[parts.length - 1];
+				if (tail.length >= 2 && tail.length <= 8 && /[a-z0-9]/i.test(tail)) {
+					addHint(`${artistCompact}-${tail}`);
+				}
+			}
+			if (/^[A-Za-z][A-Za-z0-9_.-]{4,30}$/.test(local)) {
+				addHint(local);
+				const compactLocal = local.replace(/[._-]+/g, '');
+				if (compactLocal.length >= 5) addHint(compactLocal);
+			}
+		}
+	}
+
+	const contextParts = [
+		input.genre ? `Genre: ${input.genre}` : '',
+		input.description ? String(input.description).trim().slice(0, 600) : ''
+	].filter(Boolean);
+
+	return {
+		handleHints: handleHints.slice(0, 4),
+		contextText: contextParts.join('\n')
+	};
 }
 
 export class ShowrunnerAutopilot {
@@ -423,12 +551,14 @@ export class ShowrunnerAutopilot {
 		videosUploadedToLibrary: 0
 	};
 	private recentEvents: AutopilotEvent[] = [];
+	private errorCount = 0;
 
 	markKnowledgeGraphDirty(): void {
 		this.kgSyncDirty = true;
 	}
 
 	private record(kind: AutopilotEvent['kind'], message: string): void {
+		if (kind === 'error') this.errorCount += 1;
 		this.recentEvents.unshift({ at: new Date().toISOString(), kind, message });
 		if (this.recentEvents.length > 24) this.recentEvents.length = 24;
 	}
@@ -438,12 +568,13 @@ export class ShowrunnerAutopilot {
 			clearInterval(this.timer);
 			this.timer = null;
 		}
-		if (!this.config.enabled) {
+		if (!this.config.enabled || process.env.MEDIA_STUDIO_DISABLE_AUTOPILOT === '1') {
 			this.nextPollAt = null;
 			if (!this.running) this.state = 'paused';
 			return;
 		}
 		const intervalMs = this.config.intervalMinutes * 60_000;
+		if (!this.running && this.state === 'paused') this.state = 'idle';
 		this.nextPollAt = new Date(Date.now() + intervalMs).toISOString();
 		this.timer = setInterval(() => {
 			void this.pollNow('scheduled');
@@ -458,6 +589,9 @@ export class ShowrunnerAutopilot {
 		this.scheduleTimer();
 		if (!this.unsubDownloads) {
 			this.unsubDownloads = getShowrunnerDownloadManager().onJobCompleted((job) => {
+				if (job.localPath && job.sha256) {
+					rememberDownloadHash(job.localPath, job.bytesDownloaded, job.sha256);
+				}
 				// Harvest creator social handles even for manual downloads when remote polling is paused
 				if (job.description?.trim()) {
 					const extracted = rankSocialHandles(extractSocialHandles(job.description));
@@ -500,24 +634,35 @@ export class ShowrunnerAutopilot {
 		if (!this.unsubRebrands) {
 			this.unsubRebrands = onRebrandJobCompleted((job) => {
 				if (job.status === 'completed' || job.status === 'completed_with_errors') {
-					if ((job.completed ?? job.itemCount ?? 0) > 0) {
+					const succeeded =
+						job.completed ?? (job.status === 'completed' ? (job.itemCount ?? 0) : 0);
+					if (succeeded > 0) {
+						this.stats.videosBranded += succeeded;
 						this.markKnowledgeGraphDirty();
 					}
 					this.record(
 						'brand',
 						job.status === 'completed_with_errors'
 							? `Rebrand job ${job.id} finished with partial errors (${job.completed ?? 0} ok, ${job.failed ?? 0} failed) — chaining intelligence & upload.`
-							: `Rebrand job ${job.id} completed (${job.completed ?? job.itemCount} video(s)) — chaining intelligence & upload.`
+							: `Rebrand job ${job.id} completed (${succeeded} video(s)) — chaining intelligence & upload.`
+					);
+					// Only re-drain intake when at least one video succeeded; prevents an infinite
+					// 2-second FFmpeg spin loop when every queued item permanently fails.
+					if (succeeded > 0) {
+						if (this.downloadDebounceTimer) clearTimeout(this.downloadDebounceTimer);
+						this.downloadDebounceTimer = setTimeout(() => {
+							this.downloadDebounceTimer = null;
+							void this.processIntakeOnly();
+						}, 2_000);
+						this.downloadDebounceTimer.unref?.();
+					}
+				} else if (job.status === 'failed') {
+					this.record(
+						'error',
+						`Rebrand job ${job.id} failed (${job.error ?? 'unknown error'}) — will wait for next scheduled poll.`
 					);
 				}
-				// Drain any intake that arrived while rebranding + run Step D intelligence on new branded files
-				if (this.downloadDebounceTimer) clearTimeout(this.downloadDebounceTimer);
-				this.downloadDebounceTimer = setTimeout(() => {
-					this.downloadDebounceTimer = null;
-					void this.processIntakeOnly();
-				}, 2_000);
-				this.downloadDebounceTimer.unref?.();
-				if (this.config.autoUploadBranded) {
+				if (this.config.autoUploadBranded && job.status !== 'failed') {
 					this.scheduleBrandedUploadSync(3_000);
 				}
 			});
@@ -528,11 +673,8 @@ export class ShowrunnerAutopilot {
 					this.stats.videosUploadedToLibrary += job.counts.uploaded;
 					this.markKnowledgeGraphDirty();
 				}
-				try {
-					this.runDiskSweep(false);
-				} catch {
-					// Non-fatal
-				}
+				// Upload events can arrive after cancellation or a failed catalog poll.
+				// Leave automatic cleanup to the next successful scheduled pass.
 				if (this.pendingBrandedUploadRescan) {
 					this.pendingBrandedUploadRescan = false;
 					if (this.config.enabled && this.config.autoUploadBranded) {
@@ -541,13 +683,8 @@ export class ShowrunnerAutopilot {
 				}
 			});
 		}
-		if (this.config.enabled) {
-			// Run an initial non-blocking check shortly after desktop boot
-			const bootDelay = setTimeout(() => {
-				void this.pollNow('boot');
-			}, 8_000);
-			bootDelay.unref?.();
-		}
+		// Opening the desktop should not start a second, untracked poll. An enabled
+		// profile waits for its configured interval, which stop() can cancel.
 	}
 
 	stop(): void {
@@ -587,20 +724,9 @@ export class ShowrunnerAutopilot {
 		for (const p of getShowrunnerBrandedUploadManager().getActiveUploadPaths()) {
 			paths.add(p);
 		}
-		for (const job of listRebrandJobs()) {
-			if (job.status !== 'running' || !job.manifestPath || !existsSync(job.manifestPath)) continue;
-			try {
-				const manifest = JSON.parse(readFileSync(job.manifestPath, 'utf8')) as {
-					items?: Array<{ sourcePath?: string; outputPath?: string }>;
-				};
-				for (const item of manifest.items ?? []) {
-					if (item.sourcePath) paths.add(item.sourcePath);
-					if (item.outputPath) paths.add(item.outputPath);
-				}
-			} catch {
-				// Best-effort manifest inspection
-			}
-		}
+		// Use full local manifests. Projected job rows deliberately hide absolute paths.
+		// Abort the sweep if an active manifest cannot be verified.
+		for (const path of getActiveRebrandProtectedPaths()) paths.add(path);
 		return [...paths];
 	}
 
@@ -608,15 +734,18 @@ export class ShowrunnerAutopilot {
 		const runtime = { ...process.env } as Record<string, unknown>;
 		const intakeRoot = resolveDesktopIntakeRoot();
 		const outDir = resolveShowCompilerOutDir(runtime);
+		const preview = dryRun || process.env.MEDIA_STUDIO_DISABLE_AUTOPILOT === '1';
+		if (!preview && !canSweepCompilerOutput(outDir)) throw new Error('compiler_cleanup_deferred');
 		const result = runDiskHygieneSweep({
 			intakeRoot,
 			outDir,
 			autoDeletePublishedWheels: this.config.autoDeletePublishedWheels,
 			localBrandedCacheLimitGb: this.config.localBrandedCacheLimitGb,
 			protectedPaths: this.collectActiveProtectedPaths(),
-			dryRun
+			stillSafe: () => canSweepCompilerOutput(outDir) && this.collectActiveProtectedPaths().length === 0,
+			dryRun: preview
 		});
-		if (!dryRun && result.freedBytes > 0) {
+		if (!result.dryRun && result.freedBytes > 0) {
 			const freedGb = (result.freedBytes / 1_073_741_824).toFixed(2);
 			this.record(
 				'config',
@@ -662,7 +791,8 @@ export class ShowrunnerAutopilot {
 				const data = (await res.json().catch(() => ({}))) as { synced?: number; added?: number };
 				const added = typeof data.added === 'number' ? data.added : null;
 				const synced = typeof data.synced === 'number' ? data.synced : 0;
-				const changed = added !== null ? added > 0 : synced > 0 && synced !== this.lastSyncedApprovedCount;
+				const changed =
+					added !== null ? added > 0 : synced > 0 && synced !== this.lastSyncedApprovedCount;
 				this.lastSyncedApprovedCount = synced;
 				if (changed) {
 					this.record(
@@ -670,9 +800,11 @@ export class ShowrunnerAutopilot {
 						`Auto-synced ${added ?? synced} approved branded video(s) into Show Compiler Library.`
 					);
 				}
+			} else {
+				this.record('error', 'Show Compiler sync failed. Cleanup deferred.');
 			}
 		} catch {
-			// Best-effort sync; retries on next approval or poll
+			this.record('error', 'Show Compiler sync unavailable. Cleanup deferred.');
 		}
 	}
 
@@ -709,8 +841,16 @@ export class ShowrunnerAutopilot {
 				}>;
 			};
 			for (const entry of parsed.items ?? []) {
-				if (entry.contentDid) dids.add(entry.contentDid);
-				if (entry.mediaDid) dids.add(entry.mediaDid);
+				if (entry.contentDid) {
+					dids.add(entry.contentDid);
+					const eq = didEquivalenceKey(entry.contentDid);
+					if (eq) dids.add(eq);
+				}
+				if (entry.mediaDid) {
+					dids.add(entry.mediaDid);
+					const eq = didEquivalenceKey(entry.mediaDid);
+					if (eq) dids.add(eq);
+				}
 				const k = normalizeTitleCreatorKey(entry.title, entry.creatorName);
 				if (k) titleCreatorKeys.add(k);
 			}
@@ -730,7 +870,10 @@ export class ShowrunnerAutopilot {
 				this.pendingBrandedUploadRescan = true;
 				return;
 			}
-			const summary = await uploader.inspectSyncSummary({ ...process.env } as Record<string, unknown>);
+			const summary = await uploader.inspectSyncSummary({ ...process.env } as Record<
+				string,
+				unknown
+			>);
 			if (summary.error) {
 				this.record('error', `Branded library sync check failed: ${summary.error}`);
 				return;
@@ -752,7 +895,16 @@ export class ShowrunnerAutopilot {
 		}
 	}
 
+	private async storageBlocked(): Promise<boolean> {
+		if (await workingStorageAvailable()) return false;
+		this.state = 'disconnected';
+		this.lastError = STORAGE_OFFLINE;
+		return true;
+	}
+
 	async processIntakeOnly(options?: { safeCodriveOnly?: boolean }): Promise<AutopilotSnapshot> {
+		if (process.env.MEDIA_STUDIO_DISABLE_AUTOPILOT === '1') return this.getSnapshot();
+		if (await this.storageBlocked()) return this.getSnapshot();
 		if (this.running) {
 			this.pendingIntakePass = true;
 			if (options?.safeCodriveOnly) {
@@ -806,10 +958,13 @@ export class ShowrunnerAutopilot {
 		return this.getSnapshot();
 	}
 
-	private computeHealthSummary(runtimeEnv: Record<string, unknown> = { ...process.env }): AutopilotHealthSummary {
+	private computeHealthSummary(
+		runtimeEnv: Record<string, unknown> = { ...process.env }
+	): AutopilotHealthSummary {
 		const dlSnap = getShowrunnerDownloadManager().getSnapshot();
 		const downloads = {
-			active: dlSnap.jobs.filter((j) => j.status === 'downloading' || j.status === 'verifying').length,
+			active: dlSnap.jobs.filter((j) => j.status === 'downloading' || j.status === 'verifying')
+				.length,
 			queued: dlSnap.jobs.filter((j) => j.status === 'queued').length,
 			failed: dlSnap.jobs.filter((j) => j.status === 'failed').length
 		};
@@ -886,6 +1041,7 @@ export class ShowrunnerAutopilot {
 	getSnapshot(): AutopilotSnapshot {
 		return {
 			config: { ...this.config },
+			directorManaged: directorManaged(),
 			state: this.state,
 			currentStage: this.currentStage,
 			running: this.running,
@@ -902,9 +1058,15 @@ export class ShowrunnerAutopilot {
 		trigger: 'manual' | 'scheduled' | 'boot' = 'manual',
 		options?: { safeCodriveOnly?: boolean }
 	): Promise<AutopilotSnapshot> {
+		if (
+			process.env.MEDIA_STUDIO_DISABLE_AUTOPILOT === '1' ||
+			(trigger !== 'manual' && !this.config.enabled)
+		) return this.getSnapshot();
+		if (await this.storageBlocked()) return this.getSnapshot();
 		if (this.running) {
 			// Never silently drop a scheduled/manual poll while heavy maintenance is running
-			this.pendingPollTrigger = trigger === 'manual' ? 'manual' : (this.pendingPollTrigger ?? trigger);
+			this.pendingPollTrigger =
+				trigger === 'manual' ? 'manual' : (this.pendingPollTrigger ?? trigger);
 			return this.getSnapshot();
 		}
 		const safeCodriveOnly = options?.safeCodriveOnly === true;
@@ -912,6 +1074,7 @@ export class ShowrunnerAutopilot {
 		this.state = 'polling';
 		this.currentStage = 'polling';
 		this.lastError = null;
+		const errorsBeforePoll = this.errorCount;
 
 		try {
 			const session = readStoredDesktopSession();
@@ -951,7 +1114,13 @@ export class ShowrunnerAutopilot {
 					// Never re-enter already branded or derived branded assets into the review queue
 					if (isAlreadyBrandedSubmission(item)) return false;
 					if (ALREADY_RENDERED_RE.test(item.title)) return false;
-					if (brandedLibraryIndex.dids.has(item.contentDid)) return false;
+					const itemEquivDid = didEquivalenceKey(item.contentDid);
+					if (
+						brandedLibraryIndex.dids.has(item.contentDid) ||
+						(itemEquivDid && brandedLibraryIndex.dids.has(itemEquivDid))
+					) {
+						return false;
+					}
 					const titleKey = normalizeTitleCreatorKey(item.title, item.creatorName);
 					if (titleKey && brandedLibraryIndex.titleCreatorKeys.has(titleKey)) return false;
 					// Enforce tag filtering only when the source explicitly configures non-empty tags
@@ -987,27 +1156,32 @@ export class ShowrunnerAutopilot {
 						job.status === 'cancelled' ||
 						isPermanentFailure
 					) {
-						knownDids.add(job.contentDid);
+						const equivDid = didEquivalenceKey(job.contentDid);
+						if (equivDid) knownDids.add(equivDid);
 						const k = normalizeTitleCreatorKey(job.title, job.creatorName);
 						if (k) knownTitleCreatorKeys.add(k);
 					}
 				}
 				const inventory = listBrandingReviews({ ...process.env } as Record<string, unknown>);
 				for (const item of inventory.items) {
-					if (item.contentDid) knownDids.add(item.contentDid);
+					if (item.contentDid) knownDids.add(didEquivalenceKey(item.contentDid));
 					const inferredDid = extractContentDidFromFileName(item.fileName);
-					if (inferredDid) knownDids.add(inferredDid);
+					if (inferredDid) knownDids.add(didEquivalenceKey(inferredDid));
 					const k = normalizeTitleCreatorKey(item.label.title, item.label.artist);
 					if (k) knownTitleCreatorKeys.add(k);
 				}
 				// Respect evicted cloud-uploaded content so disk cleanup never triggers re-downloads
 				const evictedLedger = readEvictedIntakeLedger(resolveDesktopIntakeRoot());
-				for (const did of evictedLedger.contentDids) knownDids.add(did);
+				for (const did of evictedLedger.contentDids) {
+					const equivDid = didEquivalenceKey(did);
+					if (equivDid) knownDids.add(equivDid);
+				}
 				for (const key of evictedLedger.titleCreatorKeys) knownTitleCreatorKeys.add(key);
 
 				const seenUnseenKeys = new Set<string>();
 				const unseen = pending.filter((item) => {
-					if (knownDids.has(item.contentDid)) return false;
+					const equivDid = didEquivalenceKey(item.contentDid);
+					if (equivDid && knownDids.has(equivDid)) return false;
 					const k = normalizeTitleCreatorKey(item.title, item.creatorName);
 					if (k && (knownTitleCreatorKeys.has(k) || seenUnseenKeys.has(k))) return false;
 					if (k) seenUnseenKeys.add(k);
@@ -1058,6 +1232,7 @@ export class ShowrunnerAutopilot {
 							creatorName: item.creatorName,
 							creatorEmail: item.creatorEmail,
 							creatorDid: item.creatorDid,
+							keywords: item.tags,
 							genre: item.genre,
 							sourceType: item.sourceType,
 							sourceBaseUrl: item.sourceBaseUrl,
@@ -1094,13 +1269,21 @@ export class ShowrunnerAutopilot {
 				await this.uploadApprovedBrandedLibrary();
 			}
 
-			// 4. Steady-state disk hygiene sweep (protects active uploads & rebrand jobs automatically)
-			if (!safeCodriveOnly) {
+			// Automatic cleanup has one trigger. Any error during this poll, even a
+			// partial source outage, leaves the files for a future healthy pass.
+			if (
+				trigger === 'scheduled' &&
+				this.config.enabled &&
+				!safeCodriveOnly &&
+				!remotePollError &&
+				!this.lastError &&
+				this.errorCount === errorsBeforePoll
+			) {
 				this.currentStage = 'sweeping';
 				try {
 					this.runDiskSweep(false);
 				} catch {
-					// Non-fatal
+					this.record('error', 'Disk cleanup deferred. Could not verify protected files.');
 				}
 			}
 
@@ -1133,378 +1316,446 @@ export class ShowrunnerAutopilot {
 		const safeCodriveOnly = options?.safeCodriveOnly === true;
 		const runtimeEnv: Record<string, unknown> = { ...process.env };
 		const current = listBrandingReviews(runtimeEnv);
-		const real = current.items.filter((item) => !item.isTest && !item.probeError && item.byteLength > 0);
+		const real = current.items.filter(
+			(item) => !item.isTest && !item.probeError && item.byteLength > 0
+		);
 		let researchedTotalThisTick = 0;
 
 		if (real.length > 0) {
-		// Step A: Local ONNX + ffprobe QC analysis on any unanalyzed videos (capped at 4/tick to stay responsive)
-		if (this.config.autoAnalyzeQc) {
-			this.currentStage = 'qc';
-			const unanalyzed = real.filter((item) => !item.analysis).slice(0, 4);
-			if (unanalyzed.length > 0) {
-				const res = await analyzeBrandingReviews(
-					runtimeEnv,
-					unanalyzed.map((item) => item.sourceSha256)
-				);
-				if (res.analyzedCount > 0) {
-					this.stats.videosAnalyzed += res.analyzedCount;
-					this.record('qc', `Completed QC & ONNX safety scan on ${res.analyzedCount} video(s).`);
-				}
-			}
-		}
-
-		// Step B: Sync existing SIGNAL dossier handles into Creator Attribution Registry
-		// and run bounded Research Monster (max 2 creators/tick) ONLY for genuinely unresearched creators
-		if (this.config.autoResearch && isEmbeddedSignalMode()) {
-			this.currentStage = 'research';
-			try {
-				await syncAttributionsFromSignalDb();
-			} catch {
-				// Best-effort sync before running new topic research
-			}
-			const generic = new Set(['aimvs creator', 'aimvs', 'unknown', 'unknown artist', 'creator']);
-			const runtime = await getEmbeddedSignalRuntime();
-			const providerEnv = await resolveSignalProviderEnv();
-			const existingDocs = await runtime.db
-				.prepare(`SELECT doc_slug, subject_key FROM research_documents`)
-				.all<{ doc_slug: string; subject_key: string }>()
-				.catch(() => ({ results: [] as Array<{ doc_slug: string; subject_key: string }> }));
-			const researchedSubjectKeys = new Set<string>();
-			for (const d of existingDocs.results) {
-				const norm = normalizeSubjectKey(d.subject_key || d.doc_slug);
-				if (norm) researchedSubjectKeys.add(norm);
-			}
-			const seenSubjects = new Set<string>();
-			let researchedThisPass = 0;
-			let moreResearchPending = false;
-
-			// Prioritize unbranded videos first so their creator dossiers & handles are ready before auto-brand
-			const prioritized = [...real].sort((a, b) => Number(Boolean(a.brandedPath)) - Number(Boolean(b.brandedPath)));
-			for (const item of prioritized) {
-				const artist = item.label.artist.trim();
-				if (!artist || generic.has(artist.toLowerCase())) continue;
-				const key = normalizeSubjectKey(artist) || artist.toLowerCase();
-				if (seenSubjects.has(key)) continue;
-				seenSubjects.add(key);
-				if (researchedSubjectKeys.has(key)) continue; // Already has a SIGNAL research document
-				if (this.researchCooldown.isCoolingDown(key)) continue;
-
-				if (researchedThisPass >= 2) {
-					moreResearchPending = true;
-					break;
-				}
-
-				try {
-					const { topic } = await createOrFindTopic(runtime.db, {
-						subject: artist,
-						topicKind: 'new-creator',
-						featuredWork: item.label.title,
-						seedHandles: item.label.handle ? [item.label.handle] : [],
-						seedUrls: [],
-						notes: `Auto-queued by Showrunner Auto-Pilot from intake file ${item.fileName}.`
-					});
-					if (topic.sourceDocSlug) {
-						researchedSubjectKeys.add(key);
-						continue;
-					}
-					const updatedMs = Date.parse(topic.updatedAt || '');
-					if (
-						topic.status === 'needs_operator' &&
-						Number.isFinite(updatedMs) &&
-						Date.now() - updatedMs < 12 * 3600_000
-					) {
-						this.researchCooldown.recordFailure(key, 'permanent', 'awaiting_operator_sources');
-						continue;
-					}
-
-					const detail = await runTopicResearch(runtime.db, topic.id, {
-						workspaceRoot: runtime.workspaceRoot,
-						exaApiKey: providerEnv.exaApiKey ?? resolveExaApiKey(),
-						providerEnv,
-						actor: 'showrunner-autopilot',
-						deadlineMs: 45_000
-					});
-					if (!detail.sourceDocSlug || detail.status === 'needs_operator') {
-						this.researchCooldown.recordFailure(key, 'permanent', 'needs_operator');
-					} else {
-						this.researchCooldown.recordSuccess(key);
-					}
-					researchedThisPass += 1;
-					researchedTotalThisTick += 1;
-					this.kgSyncDirty = true;
-					this.stats.creatorsResearched += 1;
-
-					// Feed newly discovered handle into the Creator Attribution Registry & review item
-					const discoveredHandle = detail.extractedHandles[0];
-					if (discoveredHandle) {
-						upsertCreatorAttribution({
-							displayName: artist,
-							handle: discoveredHandle.handle,
-							platform: discoveredHandle.platform,
-							allHandles: detail.extractedHandles,
-							verificationSource: 'signal',
-							overwriteCurator: false
-						});
-						// Never overwrite a human curator's saved label/title/template/decision
-						const humanSaved =
-							item.saved && Boolean(item.reviewerName?.trim()) && item.reviewerName !== 'Auto-Pilot';
-						if (!item.label.handle && !humanSaved) {
-							try {
-								saveBrandingReview(runtimeEnv, {
-									sourceSha256: item.sourceSha256,
-									sourcePath: item.filePath,
-									title: polishTitle(item.label.title, artist),
-									artist,
-									handle: discoveredHandle.handle,
-									platform: discoveredHandle.platform,
-									template:
-										item.durationSeconds !== null &&
-										item.durationSeconds > 0 &&
-										item.durationSeconds < BUMPER_MAX_DURATION_SECONDS
-											? 'bumper'
-											: item.label.template || this.config.defaultPreset,
-									decision: item.decision,
-									note: item.note,
-									reviewerName: 'Auto-Pilot',
-									expectedUpdatedAt: item.updatedAt
-								});
-							} catch {
-								// Skip if concurrently modified
-							}
-						}
-					}
-				} catch (err) {
-					const info = classifyNetworkError(err);
-					this.researchCooldown.recordFailure(key, info.disposition, info.message);
-				}
-			}
-			if (researchedThisPass > 0) {
-				clearResearchValidationCache();
-				this.record(
-					'research',
-					`SIGNAL Research Monster compiled ${researchedThisPass} creator dossier(s).`
-				);
-			}
-			if (moreResearchPending && !this.continuationTimer) {
-				this.continuationTimer = setTimeout(() => {
-					this.continuationTimer = null;
-					void this.processIntakeOnly(safeCodriveOnly ? { safeCodriveOnly: true } : undefined);
-				}, 15_000);
-				this.continuationTimer.unref?.();
-			}
-		}
-
-		// Step B2 & Step C: Auto-validate and render unbranded previews when enabled and no rebrand job is running
-		let itemsForIntelligence = current.items;
-		const jobs = listRebrandJobs();
-		const hasRunningRebrand = jobs.some((job) => job.status === 'running');
-		if (!safeCodriveOnly && this.config.autoBrand && !hasRunningRebrand) {
-			const refreshed = listBrandingReviews(runtimeEnv);
-			itemsForIntelligence = refreshed.items;
-			const unbranded = refreshed.items.filter(
-				(item) => !item.isTest && !item.probeError && !item.brandedPath && item.decision !== 'held'
-			);
-			if (unbranded.length > 0) {
-				const needValidate = unbranded.filter(
-					(item) => !['verified', 'needs_review'].includes(item.researchStatus)
-				);
-				if (needValidate.length > 0) {
-					await validateBrandingReviews(
+			// Step A: Local ONNX + ffprobe QC analysis on any unanalyzed videos (capped at 4/tick to stay responsive)
+			if (this.config.autoAnalyzeQc) {
+				this.currentStage = 'qc';
+				const unanalyzed = real.filter((item) => !item.analysis).slice(0, 4);
+				if (unanalyzed.length > 0) {
+					const res = await analyzeBrandingReviews(
 						runtimeEnv,
-						needValidate.map((item) => item.sourceSha256)
+						unanalyzed.map((item) => item.sourceSha256)
 					);
-				}
-
-				const afterVal = listBrandingReviews(runtimeEnv);
-				itemsForIntelligence = afterVal.items;
-				const readyToBrandShas: string[] = [];
-				let firstSaveError: string | null = null;
-				let skippedSaveCount = 0;
-				for (const item of afterVal.items) {
-					if (item.isTest || item.probeError || item.brandedPath || item.decision === 'held') continue;
-					if (!['verified', 'needs_review'].includes(item.researchStatus)) continue;
-
-					// Respect human curator saves: never rewrite a human-saved title, artist, template, or decision.
-					// Note: validateBrandingReviews persists research_status with empty reviewerName + pending decision,
-					// which is NOT a human save.
-					const humanSaved =
-						item.saved && Boolean(item.reviewerName?.trim()) && item.reviewerName !== 'Auto-Pilot';
-					if (humanSaved) {
-						if (item.decision === 'approved') {
-							readyToBrandShas.push(item.sourceSha256);
-						}
-						continue;
+					if (res.analyzedCount > 0) {
+						this.stats.videosAnalyzed += res.analyzedCount;
+						this.record('qc', `Completed QC & ONNX safety scan on ${res.analyzedCount} video(s).`);
 					}
+				}
+			}
 
-					const artist = polishArtist(item.label.artist) || 'AIMVS Creator';
-					const title = polishTitle(item.label.title, artist);
-					const fromRegistry = lookupCreatorAttribution({
-						artist,
-						creatorDid: item.creatorDid || undefined
-					});
-					const fromResearch =
-						!item.label.handle && item.research?.excerpt
-							? extractSocialHandleFromBody(item.research.excerpt)
-							: null;
-					const handle =
-						item.label.handle ||
-						fromRegistry?.primaryHandle ||
-						fromResearch?.handle ||
-						'';
-					const handlePlatformMatch = handle.match(/^(X|IG|YT|TikTok|Suno|Udio):/u);
-					const platform =
-						handlePlatformMatch?.[1] ||
-						fromRegistry?.primaryPlatform ||
-						fromResearch?.platform ||
-						item.label.platform ||
-						'X';
+			// Step B: Sync existing SIGNAL dossier handles into Creator Attribution Registry
+			// and run bounded Research Monster (max 2 creators/tick) ONLY for genuinely unresearched creators
+			if (this.config.autoResearch && isEmbeddedSignalMode()) {
+				this.currentStage = 'research';
+				try {
+					await syncAttributionsFromSignalDb();
+				} catch {
+					// Best-effort sync before running new topic research
+				}
+				const generic = new Set(['aimvs creator', 'aimvs', 'unknown', 'unknown artist', 'creator']);
+				const runtime = await getEmbeddedSignalRuntime();
+				const providerEnv = await resolveSignalProviderEnv();
+				const existingDocs = await runtime.db
+					.prepare(`SELECT doc_slug, subject_key FROM research_documents`)
+					.all<{ doc_slug: string; subject_key: string }>()
+					.catch(() => ({ results: [] as Array<{ doc_slug: string; subject_key: string }> }));
+				const researchedSubjectKeys = new Set<string>();
+				for (const d of existingDocs.results) {
+					const norm = normalizeSubjectKey(d.subject_key || d.doc_slug);
+					if (norm) researchedSubjectKeys.add(norm);
+				}
+				const seenSubjects = new Set<string>();
+				let researchedThisPass = 0;
+				let moreResearchPending = false;
 
-					// Hard Attribution & Operator Approval Gates:
-					// 1. NEVER brand a video without a creator social handle — hold in `needs_correction`.
-					// 2. NEVER auto-approve (`approved`) without human operator sign-off — render branded
-					//    previews with `decision: 'pending'` so the operator inspects & clicks Approve.
-					const hasHandle = Boolean(handle.trim());
-					const decision = hasHandle ? 'pending' : 'needs_correction';
-					const template =
-						item.durationSeconds !== null &&
-						item.durationSeconds > 0 &&
-						item.durationSeconds < BUMPER_MAX_DURATION_SECONDS
-							? 'bumper'
-							: this.config.defaultPreset;
-					const note =
-						item.note ||
-						(hasHandle
-							? 'Auto-branded preview ready for operator approval.'
-							: 'Blocked from branding — missing creator social handle. Add verified handle before rendering.');
+				const downloadJobs = getShowrunnerDownloadManager().getSnapshot().jobs ?? [];
+				const findSubmissionForArtist = (artistName: string, creatorDid?: string | null) => {
+					const normArtist = normalizeSubjectKey(artistName);
+					return downloadJobs.find(
+						(j) =>
+							(creatorDid &&
+								j.creatorDid &&
+								(j.creatorDid === creatorDid ||
+									didEquivalenceKey(j.creatorDid) === didEquivalenceKey(creatorDid))) ||
+							(normArtist && normalizeSubjectKey(j.creatorName || '') === normArtist)
+					);
+				};
 
-					// Avoid bumping updated_at on every poll when an item is already held in `needs_correction`
-					// with identical metadata, which would otherwise trigger 409 stale-edit conflicts for operators.
-					if (
-						!hasHandle &&
-						item.saved &&
-						item.decision === 'needs_correction' &&
-						item.label.title === title &&
-						item.label.artist === artist &&
-						item.label.handle === handle &&
-						item.label.template === template &&
-						item.note === note
-					) {
-						continue;
+				// Prioritize unbranded videos first so their creator dossiers & handles are ready before auto-brand
+				const prioritized = [...real].sort(
+					(a, b) => Number(Boolean(a.brandedPath)) - Number(Boolean(b.brandedPath))
+				);
+				for (const item of prioritized) {
+					const artist = item.label.artist.trim();
+					if (!artist || generic.has(artist.toLowerCase())) continue;
+					const key = normalizeSubjectKey(artist) || artist.toLowerCase();
+					if (seenSubjects.has(key)) continue;
+					seenSubjects.add(key);
+					if (researchedSubjectKeys.has(key)) continue; // Already has a SIGNAL research document
+					if (this.researchCooldown.isCoolingDown(key)) continue;
+
+					if (researchedThisPass >= 2) {
+						moreResearchPending = true;
+						break;
 					}
 
 					try {
-						saveBrandingReview(runtimeEnv, {
-							sourceSha256: item.sourceSha256,
-							sourcePath: item.filePath,
-							title,
+						const matchingJob = findSubmissionForArtist(artist, item.creatorDid);
+						const subCtx = deriveSubmissionResearchContext({
 							artist,
-							handle,
-							platform,
-							template,
-							decision,
-							note,
-							reviewerName: 'Auto-Pilot',
-							expectedUpdatedAt: item.updatedAt
+							creatorEmail: matchingJob?.creatorEmail,
+							description: matchingJob?.description,
+							genre: matchingJob?.genre
 						});
-						if (hasHandle) {
-							readyToBrandShas.push(item.sourceSha256);
+						const { topic } = await createOrFindTopic(runtime.db, {
+							subject: artist,
+							topicKind: 'new-creator',
+							featuredWork: item.label.title,
+							seedHandles: item.label.handle ? [item.label.handle] : [],
+							seedUrls: [],
+							notes: [
+								`Auto-queued by Showrunner Auto-Pilot from intake file ${item.fileName}.`,
+								subCtx.contextText ? `Submission Context: ${subCtx.contextText}` : ''
+							]
+								.filter(Boolean)
+								.join('\n')
+						});
+						if (topic.sourceDocSlug) {
+							researchedSubjectKeys.add(key);
+							continue;
 						}
-					} catch (error) {
-						skippedSaveCount += 1;
-						if (!firstSaveError) {
-							firstSaveError = error instanceof Error ? error.message : String(error);
+						const updatedMs = Date.parse(topic.updatedAt || '');
+						if (
+							topic.status === 'needs_operator' &&
+							Number.isFinite(updatedMs) &&
+							Date.now() - updatedMs < 6 * 3600_000
+						) {
+							this.researchCooldown.recordFailure(key, 'transient', 'awaiting_operator_sources');
+							continue;
 						}
+
+						const detail = await runTopicResearch(runtime.db, topic.id, {
+							workspaceRoot: runtime.workspaceRoot,
+							exaApiKey: providerEnv.exaApiKey ?? resolveExaApiKey(),
+							providerEnv,
+							handleHints: subCtx.handleHints,
+							contextText: subCtx.contextText,
+							genre: matchingJob?.genre,
+							creatorDid: item.creatorDid,
+							actor: 'showrunner-autopilot',
+							deadlineMs: 45_000
+						});
+						if (!detail.sourceDocSlug || detail.status === 'needs_operator') {
+							this.researchCooldown.recordFailure(key, 'transient', 'needs_operator');
+						} else {
+							this.researchCooldown.recordSuccess(key);
+						}
+						researchedThisPass += 1;
+						researchedTotalThisTick += 1;
+						this.kgSyncDirty = true;
+						this.stats.creatorsResearched += 1;
+
+						// Feed newly discovered handle into the Creator Attribution Registry & review item
+						const discoveredHandle = detail.extractedHandles[0];
+						if (discoveredHandle) {
+							upsertCreatorAttribution({
+								displayName: artist,
+								handle: discoveredHandle.handle,
+								platform: discoveredHandle.platform,
+								allHandles: detail.extractedHandles,
+								verificationSource: 'signal',
+								overwriteCurator: false
+							});
+							// Never overwrite a human curator's saved label/title/template/decision
+							const humanSaved =
+								item.saved &&
+								Boolean(item.reviewerName?.trim()) &&
+								item.reviewerName !== 'Auto-Pilot';
+							if (!item.label.handle && !humanSaved) {
+								const title = polishTitle(item.label.title, artist);
+								const classified = classifyContentTemplateAndTags({
+									title,
+									fileName: item.fileName,
+									durationSeconds: item.durationSeconds,
+									genre: item.genre,
+									description: item.description,
+									keywords: item.keywords,
+									existingTemplate: item.label.template,
+									existingContentTags: item.contentTags,
+									defaultPreset: this.config.defaultPreset
+								});
+								try {
+									saveBrandingReview(runtimeEnv, {
+										sourceSha256: item.sourceSha256,
+										sourcePath: item.filePath,
+										title,
+										artist,
+										handle: discoveredHandle.handle,
+										platform: discoveredHandle.platform,
+										template: classified.template,
+										contentTags: classified.contentTags,
+										decision: item.decision,
+										note: item.note,
+										reviewerName: 'Auto-Pilot',
+										expectedUpdatedAt: item.updatedAt
+									});
+								} catch {
+									// Skip if concurrently modified
+								}
+							}
+						}
+					} catch (err) {
+						const info = classifyNetworkError(err);
+						this.researchCooldown.recordFailure(key, info.disposition, info.message);
 					}
 				}
-
-				if (firstSaveError && readyToBrandShas.length === 0) {
+				if (researchedThisPass > 0) {
+					clearResearchValidationCache();
 					this.record(
-						'error',
-						`Auto-brand label approval skipped ${skippedSaveCount} video(s): ${firstSaveError}`
+						'research',
+						`SIGNAL Research Monster compiled ${researchedThisPass} creator dossier(s).`
 					);
 				}
+				if (moreResearchPending && !this.continuationTimer) {
+					this.continuationTimer = setTimeout(() => {
+						this.continuationTimer = null;
+						void this.processIntakeOnly(safeCodriveOnly ? { safeCodriveOnly: true } : undefined);
+					}, 15_000);
+					this.continuationTimer.unref?.();
+				}
+			}
 
-				if (readyToBrandShas.length > 0) {
-					const job = startRebrandJob(runtimeEnv, readyToBrandShas, {
-						includePending: true
-					});
-					this.stats.videosBranded += readyToBrandShas.length;
-					this.record(
-						'brand',
-						`Started auto-branding preview job ${job.id} for ${readyToBrandShas.length} video(s) (${this.config.defaultPreset}) — awaiting operator approval.`
-					);
-				}
-			}
-		}
-
-		// Step D: Deep audio + visual cinematography pass (v2) on up to 6 unanalyzed local videos
-		// per poll, cumulatively enriching the Living Enriched Metadata Library.
-		if (this.config.autoAnalyzeQc) {
-			const artifactRoot = resolveArtifactRoot(runtimeEnv);
-			const djSetsOutDir =
-				typeof runtimeEnv.DJ_SETS_OUT === 'string' && runtimeEnv.DJ_SETS_OUT.trim()
-					? resolve(runtimeEnv.DJ_SETS_OUT.trim())
-					: join(artifactRoot, 'dj-sets-drafts-v2');
-			let analyzedIntelCount = 0;
-			let moreIntelPending = false;
-			const enrichmentPatches: EnrichedMetadataPatch[] = [];
-			for (const item of itemsForIntelligence) {
-				if (item.isTest || item.probeError || item.decision === 'held') continue;
-				const filePath = item.brandedPath || item.filePath;
-				if (!filePath || !existsSync(filePath)) continue;
-				let targetSha: string;
-				try {
-					targetSha = item.brandedPath ? sha256FileSync(filePath) : item.sourceSha256;
-				} catch {
-					continue;
-				}
-				if (this.intelCooldown.isCoolingDown(targetSha)) continue;
-				const existingIntel = await readCachedMediaIntelligence(artifactRoot, targetSha);
-				if (existingIntel && (existingIntel.visualAnalysisVersion ?? 0) >= 2) continue;
-				if (analyzedIntelCount >= 6) {
-					moreIntelPending = true;
-					break;
-				}
-				try {
-					const intel = await analyzeMediaIntelligence({
-						filePath,
-						sha256: targetSha,
-						durationSeconds: item.durationSeconds ?? 180,
-						artifactRoot,
-						deepVisual: true,
-						metadataText: `${item.label.title} ${item.label.artist} ${item.note ?? ''}`
-					});
-					enrichmentPatches.push({
-						sha256: targetSha,
-						contentDid: item.contentDid ?? null,
-						title: item.label.title || item.fileName,
-						creatorName: item.label.artist || 'Unknown creator',
-						intelligence: intel
-					});
-					this.intelCooldown.recordSuccess(targetSha);
-					analyzedIntelCount += 1;
-				} catch (err) {
-					const info = classifyNetworkError(err);
-					this.intelCooldown.recordFailure(targetSha, info.disposition, info.message);
-				}
-			}
-			if (enrichmentPatches.length > 0) {
-				await batchUpsertEnrichedMetadata(djSetsOutDir, enrichmentPatches).catch(() => {});
-			}
-			if (analyzedIntelCount > 0) {
-				this.record(
-					'qc',
-					`Computed deep audio + visual cinematography intelligence (v2) & enriched metadata library for ${analyzedIntelCount} video(s).`
+			// Step B2 & Step C: Auto-validate and render unbranded previews when enabled and no rebrand job is running
+			let itemsForIntelligence = current.items;
+			const jobs = listRebrandJobs();
+			const hasRunningRebrand = jobs.some((job) => job.status === 'running');
+			if (!safeCodriveOnly && this.config.autoBrand && !hasRunningRebrand) {
+				const refreshed = listBrandingReviews(runtimeEnv);
+				itemsForIntelligence = refreshed.items;
+				const unbranded = refreshed.items.filter(
+					(item) =>
+						!item.isTest &&
+						!item.probeError &&
+						hasBrandableVideoStream(item) &&
+						isBrandedTemplateMismatched(item) &&
+						item.decision !== 'held'
 				);
+				if (unbranded.length > 0) {
+					const needValidate = unbranded.filter(
+						(item) => !['verified', 'needs_review'].includes(item.researchStatus)
+					);
+					if (needValidate.length > 0) {
+						await validateBrandingReviews(
+							runtimeEnv,
+							needValidate.map((item) => item.sourceSha256)
+						);
+					}
+
+					const afterVal = listBrandingReviews(runtimeEnv);
+					itemsForIntelligence = afterVal.items;
+					const readyToBrandShas: string[] = [];
+					let firstSaveError: string | null = null;
+					let skippedSaveCount = 0;
+					for (const item of afterVal.items) {
+						if (
+							item.isTest ||
+							item.probeError ||
+							!hasBrandableVideoStream(item) ||
+							!isBrandedTemplateMismatched(item) ||
+							item.decision === 'held'
+						) {
+							continue;
+						}
+						if (!['verified', 'needs_review'].includes(item.researchStatus)) continue;
+
+						// Respect human curator saves: never rewrite a human-saved title, artist, template, or decision.
+						// Note: validateBrandingReviews persists research_status with empty reviewerName + pending decision,
+						// which is NOT a human save.
+						const humanSaved =
+							item.saved &&
+							Boolean(item.reviewerName?.trim()) &&
+							item.reviewerName !== 'Auto-Pilot';
+						if (humanSaved) {
+							if (
+								item.decision === 'approved' ||
+								((item.decision === 'pending' || item.decision === 'needs_correction') &&
+									Boolean(item.label.handle?.trim()))
+							) {
+								readyToBrandShas.push(item.sourceSha256);
+							}
+							continue;
+						}
+
+						const artist = polishArtist(item.label.artist) || 'AIMVS Creator';
+						const title = polishTitle(item.label.title, artist);
+						const fromRegistry = lookupCreatorAttribution({
+							artist,
+							creatorDid: item.creatorDid || undefined
+						});
+						const fromResearch =
+							!item.label.handle && item.research?.excerpt
+								? extractSocialHandleFromBody(item.research.excerpt)
+								: null;
+						const handle =
+							item.label.handle || fromRegistry?.primaryHandle || fromResearch?.handle || '';
+						const handlePlatformMatch = handle.match(/^(X|IG|YT|TikTok|Suno|Udio):/u);
+						const platform =
+							handlePlatformMatch?.[1] ||
+							fromRegistry?.primaryPlatform ||
+							fromResearch?.platform ||
+							item.label.platform ||
+							'X';
+
+						// Hard Attribution & Operator Approval Gates:
+						// 1. NEVER brand a video without a creator social handle — hold in `needs_correction`.
+						// 2. NEVER auto-approve (`approved`) without human operator sign-off — render branded
+						//    previews with `decision: 'pending'` so the operator inspects & clicks Approve.
+						const hasHandle = Boolean(handle.trim());
+						const decision = hasHandle ? 'pending' : 'needs_correction';
+						const classified = classifyContentTemplateAndTags({
+							title,
+							fileName: item.fileName,
+							durationSeconds: item.durationSeconds,
+							genre: item.genre,
+							description: item.description,
+							keywords: item.keywords,
+							existingTemplate: item.label.template,
+							existingContentTags: item.contentTags,
+							defaultPreset: this.config.defaultPreset
+						});
+						const template = classified.template;
+						const contentTags = classified.contentTags;
+						const note =
+							item.note ||
+							(hasHandle
+								? 'Auto-branded preview ready for operator approval.'
+								: 'Blocked from branding — missing creator social handle. Add verified handle before rendering.');
+
+						// Avoid bumping updated_at on every poll when an item is already held in `needs_correction`
+						// with identical metadata, which would otherwise trigger 409 stale-edit conflicts for operators.
+						if (
+							!hasHandle &&
+							item.saved &&
+							item.decision === 'needs_correction' &&
+							item.label.title === title &&
+							item.label.artist === artist &&
+							item.label.handle === handle &&
+							item.label.template === template &&
+							JSON.stringify(item.contentTags) === JSON.stringify(contentTags) &&
+							item.note === note
+						) {
+							continue;
+						}
+
+						try {
+							saveBrandingReview(runtimeEnv, {
+								sourceSha256: item.sourceSha256,
+								sourcePath: item.filePath,
+								title,
+								artist,
+								handle,
+								platform,
+								template,
+								contentTags,
+								decision,
+								note,
+								reviewerName: 'Auto-Pilot',
+								expectedUpdatedAt: item.updatedAt
+							});
+							if (hasHandle) {
+								readyToBrandShas.push(item.sourceSha256);
+							}
+						} catch (error) {
+							skippedSaveCount += 1;
+							if (!firstSaveError) {
+								firstSaveError = error instanceof Error ? error.message : String(error);
+							}
+						}
+					}
+
+					if (firstSaveError && readyToBrandShas.length === 0) {
+						this.record(
+							'error',
+							`Auto-brand label approval skipped ${skippedSaveCount} video(s): ${firstSaveError}`
+						);
+					}
+
+					if (readyToBrandShas.length > 0) {
+						const job = startRebrandJob(runtimeEnv, readyToBrandShas, {
+							includePending: true,
+							includeNeedsCorrection: true
+						});
+						this.record(
+							'brand',
+							`Started auto-branding preview job ${job.id} for ${readyToBrandShas.length} video(s) (${this.config.defaultPreset}) — awaiting operator approval.`
+						);
+					}
+				}
 			}
-			if (moreIntelPending && !this.continuationTimer) {
-				this.continuationTimer = setTimeout(() => {
-					this.continuationTimer = null;
-					void this.processIntakeOnly(safeCodriveOnly ? { safeCodriveOnly: true } : undefined);
-				}, 15_000);
-				this.continuationTimer.unref?.();
+
+			// Step D: Deep audio + visual cinematography pass (v2) on up to 6 unanalyzed local videos
+			// per poll, cumulatively enriching the Living Enriched Metadata Library.
+			if (this.config.autoAnalyzeQc) {
+				const artifactRoot = resolveArtifactRoot(runtimeEnv);
+				const djSetsOutDir =
+					typeof runtimeEnv.DJ_SETS_OUT === 'string' && runtimeEnv.DJ_SETS_OUT.trim()
+						? resolve(runtimeEnv.DJ_SETS_OUT.trim())
+						: join(artifactRoot, 'dj-sets-drafts-v2');
+				let analyzedIntelCount = 0;
+				let moreIntelPending = false;
+				const enrichmentPatches: EnrichedMetadataPatch[] = [];
+				for (const item of itemsForIntelligence) {
+					if (item.isTest || item.probeError || item.decision === 'held') continue;
+					const filePath = item.brandedPath || item.filePath;
+					if (!filePath || !existsSync(filePath)) continue;
+					let targetSha: string;
+					try {
+						targetSha = item.brandedPath ? await inventoryFileSha256(filePath) : item.sourceSha256;
+					} catch {
+						continue;
+					}
+					if (this.intelCooldown.isCoolingDown(targetSha)) continue;
+					const existingIntel = await readCachedMediaIntelligence(artifactRoot, targetSha);
+					if (existingIntel && (existingIntel.visualAnalysisVersion ?? 0) >= 2) continue;
+					if (analyzedIntelCount >= 6) {
+						moreIntelPending = true;
+						break;
+					}
+					try {
+						const intel = await analyzeMediaIntelligence({
+							filePath,
+							sha256: targetSha,
+							durationSeconds: item.durationSeconds ?? 180,
+							artifactRoot,
+							deepVisual: true,
+							metadataText: `${item.label.title} ${item.label.artist} ${item.note ?? ''}`
+						});
+						enrichmentPatches.push({
+							sha256: targetSha,
+							contentDid: item.contentDid ?? null,
+							title: item.label.title || item.fileName,
+							creatorName: item.label.artist || 'Unknown creator',
+							intelligence: intel
+						});
+						this.intelCooldown.recordSuccess(targetSha);
+						analyzedIntelCount += 1;
+					} catch (err) {
+						const info = classifyNetworkError(err);
+						this.intelCooldown.recordFailure(targetSha, info.disposition, info.message);
+					}
+				}
+				if (enrichmentPatches.length > 0) {
+					await batchUpsertEnrichedMetadata(djSetsOutDir, enrichmentPatches).catch(() => {});
+				}
+				if (analyzedIntelCount > 0) {
+					this.record(
+						'qc',
+						`Computed deep audio + visual cinematography intelligence (v2) & enriched metadata library for ${analyzedIntelCount} video(s).`
+					);
+				}
+				if (moreIntelPending && !this.continuationTimer) {
+					this.continuationTimer = setTimeout(() => {
+						this.continuationTimer = null;
+						void this.processIntakeOnly(safeCodriveOnly ? { safeCodriveOnly: true } : undefined);
+					}, 15_000);
+					this.continuationTimer.unref?.();
+				}
 			}
-		}
 		} // end if (real.length > 0)
 
 		// Catalog-wide always-on intelligence (runs even when local intake queue is empty!):
@@ -1563,7 +1814,11 @@ export class ShowrunnerAutopilot {
 						}
 						for (const failItem of deepRes.failed) {
 							const info = classifyNetworkError(new Error(failItem.error));
-							this.deepCatalogCooldown.recordFailure(failItem.itemKey, info.disposition, failItem.error);
+							this.deepCatalogCooldown.recordFailure(
+								failItem.itemKey,
+								info.disposition,
+								failItem.error
+							);
 						}
 						if (deepRes.succeededCount > 0) {
 							this.stats.deepCatalogAnalyzed += deepRes.succeededCount;
@@ -1602,6 +1857,7 @@ export class ShowrunnerAutopilot {
 				};
 				const remainingResearchBudget = Math.max(0, 2 - researchedTotalThisTick);
 				if (remainingResearchBudget > 0) {
+					const downloadJobs = getShowrunnerDownloadManager().getSnapshot().jobs ?? [];
 					const candidates = gapRes.gaps
 						.filter(
 							(g) =>
@@ -1609,47 +1865,151 @@ export class ShowrunnerAutopilot {
 								!this.researchCooldown.isCoolingDown(g.normalizedKey)
 						)
 						.slice(0, remainingResearchBudget);
-					if (candidates.length > 0) {
-						const providerEnv = await resolveSignalProviderEnv();
-						let initiated = 0;
-						for (const gap of candidates) {
-							try {
-								const { topic } = await createOrFindTopic(runtime.db, {
-									subject: gap.creatorName,
-									topicKind: 'new-creator',
-									featuredWork: gap.sampleTitles[0] ?? '',
-									seedHandles: gap.handles,
-									seedUrls: [],
-									notes: `Auto-initiated by Showrunner Auto-Pilot for new catalog creator (${gap.rationale})`
+					const providerEnv = candidates.length > 0 ? await resolveSignalProviderEnv() : null;
+					let initiated = 0;
+					for (const gap of candidates) {
+						try {
+							const matchingJob = downloadJobs.find(
+								(j) => normalizeSubjectKey(j.creatorName || '') === gap.normalizedKey
+							);
+							const subCtx = deriveSubmissionResearchContext({
+								artist: gap.creatorName,
+								creatorEmail: matchingJob?.creatorEmail,
+								description: matchingJob?.description,
+								genre: matchingJob?.genre
+							});
+							const { topic } = await createOrFindTopic(runtime.db, {
+								subject: gap.creatorName,
+								topicKind: 'new-creator',
+								featuredWork: gap.sampleTitles[0] ?? '',
+								seedHandles: gap.handles,
+								seedUrls: [],
+								notes: [
+									`Auto-initiated by Showrunner Auto-Pilot for new catalog creator (${gap.rationale})`,
+									subCtx.contextText ? `Submission Context: ${subCtx.contextText}` : ''
+								]
+									.filter(Boolean)
+									.join('\n')
+							});
+							const detail = await runTopicResearch(runtime.db, topic.id, {
+								workspaceRoot: runtime.workspaceRoot,
+								exaApiKey: providerEnv?.exaApiKey ?? resolveExaApiKey(),
+								providerEnv: providerEnv ?? undefined,
+								handleHints: subCtx.handleHints,
+								contextText: subCtx.contextText,
+								genre: matchingJob?.genre,
+								actor: 'showrunner-autopilot',
+								deadlineMs: 45_000
+							});
+							if (detail.extractedHandles[0]) {
+								upsertCreatorAttribution({
+									displayName: gap.creatorName,
+									handle: detail.extractedHandles[0].handle,
+									platform: detail.extractedHandles[0].platform,
+									allHandles: detail.extractedHandles,
+									verificationSource: 'signal',
+									overwriteCurator: false
 								});
-								await runTopicResearch(runtime.db, topic.id, {
-									workspaceRoot: runtime.workspaceRoot,
-									exaApiKey: providerEnv.exaApiKey ?? resolveExaApiKey(),
-									providerEnv,
-									actor: 'showrunner-autopilot',
-									deadlineMs: 45_000
-								});
-								this.researchCooldown.recordSuccess(gap.normalizedKey);
-								initiated += 1;
-								this.stats.creatorsResearched += 1;
-								this.stats.signalGapsInitiated += 1;
-								this.kgSyncDirty = true;
-							} catch (err) {
-								const info = classifyNetworkError(err);
-								this.researchCooldown.recordFailure(
-									gap.normalizedKey,
-									info.disposition,
-									info.message
-								);
 							}
-						}
-						if (initiated > 0) {
-							clearResearchValidationCache();
-							this.record(
-								'research',
-								`Initiated SIGNAL research for ${initiated} newly discovered catalog creator(s).`
+							this.researchCooldown.recordSuccess(gap.normalizedKey);
+							initiated += 1;
+							this.stats.creatorsResearched += 1;
+							this.stats.signalGapsInitiated += 1;
+							this.kgSyncDirty = true;
+						} catch (err) {
+							const info = classifyNetworkError(err);
+							this.researchCooldown.recordFailure(
+								gap.normalizedKey,
+								info.disposition,
+								info.message
 							);
 						}
+					}
+
+					// Self-heal backlog: if budget remains, retry up to remainingBudget `needs_operator`
+					// topics lacking a compiled dossier that haven't been tried in the last 6 hours.
+					const retryBudget = Math.max(0, remainingResearchBudget - initiated);
+					if (retryBudget > 0) {
+						const cutoffIso = new Date(Date.now() - 6 * 3600_000).toISOString();
+						const staleRows = await runtime.db
+							.prepare(
+								`SELECT id, subject, featured_work
+								 FROM research_topics
+								 WHERE status = 'needs_operator'
+								   AND (source_doc_slug IS NULL OR source_doc_slug = '')
+								   AND updated_at < ?
+								 ORDER BY updated_at ASC
+								 LIMIT ?`
+							)
+							.bind(cutoffIso, retryBudget * 2)
+							.all<{ id: string; subject: string; featured_work: string }>()
+							.catch(() => ({
+								results: [] as Array<{ id: string; subject: string; featured_work: string }>
+							}));
+
+						const staleCandidates = staleRows.results
+							.filter((row) => {
+								const k = normalizeSubjectKey(row.subject);
+								return Boolean(k) && !this.researchCooldown.isCoolingDown(k);
+							})
+							.slice(0, retryBudget);
+
+						if (staleCandidates.length > 0) {
+							const retryEnv = providerEnv ?? (await resolveSignalProviderEnv());
+							for (const row of staleCandidates) {
+								const key = normalizeSubjectKey(row.subject);
+								try {
+									const matchingJob = downloadJobs.find(
+										(j) => normalizeSubjectKey(j.creatorName || '') === key
+									);
+									const subCtx = deriveSubmissionResearchContext({
+										artist: row.subject,
+										creatorEmail: matchingJob?.creatorEmail,
+										description: matchingJob?.description,
+										genre: matchingJob?.genre
+									});
+									const detail = await runTopicResearch(runtime.db, row.id, {
+										workspaceRoot: runtime.workspaceRoot,
+										exaApiKey: retryEnv.exaApiKey ?? resolveExaApiKey(),
+										providerEnv: retryEnv,
+										handleHints: subCtx.handleHints,
+										contextText: subCtx.contextText,
+										genre: matchingJob?.genre,
+										actor: 'showrunner-autopilot',
+										deadlineMs: 45_000
+									});
+									if (detail.extractedHandles[0]) {
+										upsertCreatorAttribution({
+											displayName: row.subject,
+											handle: detail.extractedHandles[0].handle,
+											platform: detail.extractedHandles[0].platform,
+											allHandles: detail.extractedHandles,
+											verificationSource: 'signal',
+											overwriteCurator: false
+										});
+									}
+									if (detail.sourceDocSlug) {
+										this.researchCooldown.recordSuccess(key);
+										initiated += 1;
+										this.stats.creatorsResearched += 1;
+										this.kgSyncDirty = true;
+									} else {
+										this.researchCooldown.recordFailure(key, 'transient', 'needs_operator');
+									}
+								} catch (err) {
+									const info = classifyNetworkError(err);
+									this.researchCooldown.recordFailure(key, info.disposition, info.message);
+								}
+							}
+						}
+					}
+
+					if (initiated > 0) {
+						clearResearchValidationCache();
+						this.record(
+							'research',
+							`Initiated SIGNAL research for ${initiated} newly discovered catalog creator(s).`
+						);
 					}
 				}
 			} catch {
@@ -1671,8 +2031,7 @@ export class ShowrunnerAutopilot {
 							const emb = store.getEmbeddingStats();
 							if (
 								cov.totalItems > 0 &&
-								(emb.textNeuralCount < cov.totalItems ||
-									emb.visualClipCount < cov.withContactSheet)
+								(emb.textNeuralCount < cov.totalItems || emb.visualClipCount < cov.withContactSheet)
 							) {
 								needsSync = true;
 							}

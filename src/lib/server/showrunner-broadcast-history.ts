@@ -20,11 +20,16 @@ import { existsSync } from 'node:fs';
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { dirname, join } from 'node:path';
+import { areWebvhDidsEquivalent, didEquivalenceKey } from '../did/ocme-did';
+import { resolveCompanionChannelOrigin } from '../showrunner/canonical-hosts';
 import {
+	absorbDesktopSetCookieRotation,
 	buildDesktopAuthHeaders,
 	ensureFreshDesktopSession,
-	readStoredDesktopSession
+	readStoredDesktopSession,
+	refreshDesktopShowrunnerTokens
 } from './local-showrunner-session';
+import { ClassifiedError, classifyHttpStatus, withRetry } from './resilience';
 
 type DesktopSession = NonNullable<ReturnType<typeof readStoredDesktopSession>>;
 
@@ -247,43 +252,13 @@ export interface FetchBroadcastHistoryOptions {
 	fetchImpl?: typeof fetch;
 }
 
-const CHANNEL_2_ACTION_SPORTS_SHOWRUNNERS = new Set([
-	'surfingvideos.link',
-	'redrocksrule.link',
-	'popfilms.link',
-	'mythosengine.link'
-]);
-
-const CHANNEL_3_SOLUNARIA_SHOWRUNNERS = new Set(['spacetimeengine.link']);
-
-const CHANNEL_6_DESERT_SHACK_SHOWRUNNERS = new Set(['captainbrak.link']);
-
 /**
  * Resolves the default companion broadcaster channel origin for known OCME network
  * showrunners when neither `options.channelOrigin` nor `SHOWRUNNER_CHANNEL_ORIGIN`
  * is explicitly configured.
  */
 export function resolveDefaultChannelOrigin(showrunnerBaseUrl: string): string {
-	const trimmed = showrunnerBaseUrl.trim();
-	if (!trimmed) return '';
-	try {
-		const host = new URL(trimmed).hostname.toLowerCase();
-		if (host === 'musicvideoshow.ai' || host.endsWith('.musicvideoshow.ai')) {
-			return 'https://musicvideochannel.ai';
-		}
-		if (CHANNEL_2_ACTION_SPORTS_SHOWRUNNERS.has(host)) {
-			return 'https://ensenadabeach.link';
-		}
-		if (CHANNEL_3_SOLUNARIA_SHOWRUNNERS.has(host)) {
-			return 'https://solunaria.link';
-		}
-		if (CHANNEL_6_DESERT_SHACK_SHOWRUNNERS.has(host)) {
-			return 'https://desertshack.link';
-		}
-	} catch {
-		return '';
-	}
-	return '';
+	return resolveCompanionChannelOrigin(showrunnerBaseUrl);
 }
 
 /**
@@ -338,12 +313,78 @@ export async function getBroadcastHistory(
 		};
 	}
 
-	const refreshed = await ensureFreshDesktopSession({ session: stored });
-	const activeSession = refreshed.ok ? refreshed.session : stored;
-	const baseUrl = (activeSession.showrunnerBaseUrl ?? '').replace(/\/+$/u, '');
-	const headers = buildDesktopAuthHeaders(activeSession);
 	const fetcher = options.fetchImpl ?? fetch;
+	const refreshed = await ensureFreshDesktopSession({ session: stored, fetchFn: fetcher });
 	const warnings: string[] = [];
+	if (!refreshed.ok) {
+		const warnMsg =
+			refreshed.message || 'Showrunner session expired. Reconnect in Settings to refresh broadcast history.';
+		if (cached) {
+			return {
+				...cached,
+				source: 'cache',
+				warnings: [...cached.warnings, warnMsg]
+			};
+		}
+		return {
+			schema: BROADCAST_HISTORY_SCHEMA,
+			fetchedAt: new Date().toISOString(),
+			showrunnerBaseUrl: (stored.showrunnerBaseUrl ?? '').replace(/\/+$/u, ''),
+			source: 'offline',
+			warnings: [warnMsg],
+			totals: {
+				episodes: 0,
+				publishedEpisodes: 0,
+				uniqueTrackedContentDids: 0,
+				totalVerifiedAirings: 0,
+				favorites: 0
+			},
+			favorites: [],
+			episodes: [],
+			byContentDid: {}
+		};
+	}
+	let activeSession = refreshed.session;
+	const baseUrl = (activeSession.showrunnerBaseUrl ?? '').replace(/\/+$/u, '');
+	const fetchShowrunnerGet = async (url: string): Promise<Response> => {
+		let refreshedOn401 = false;
+		return withRetry(
+			async () => {
+				let res = await fetcher(url, {
+					headers: buildDesktopAuthHeaders(activeSession),
+					redirect: 'error',
+					signal: AbortSignal.timeout(15_000)
+				});
+				activeSession = absorbDesktopSetCookieRotation(res, activeSession);
+				if (res.status === 401 && !refreshedOn401) {
+					refreshedOn401 = true;
+					await res.body?.cancel().catch(() => undefined);
+					const next = await refreshDesktopShowrunnerTokens({
+						session: activeSession,
+						fetchFn: fetcher
+					});
+					if (next.ok) {
+						activeSession = next.session;
+						res = await fetcher(url, {
+							headers: buildDesktopAuthHeaders(activeSession),
+							redirect: 'error',
+							signal: AbortSignal.timeout(15_000)
+						});
+						activeSession = absorbDesktopSetCookieRotation(res, activeSession);
+					}
+				}
+				if (!res.ok) {
+					const info = classifyHttpStatus(res.status, res.headers.get('retry-after'), url);
+					if (info.disposition === 'transient') {
+						await res.body?.cancel().catch(() => undefined);
+						throw new ClassifiedError(info);
+					}
+				}
+				return res;
+			},
+			{ maxAttempts: 3, baseDelayMs: 600, maxDelayMs: 5_000 }
+		);
+	};
 
 	// 1. Fetch Showrunner playlists + favorites (plus external broadcast channel when configured,
 	// or the known companion broadcaster for Channel 1 / Channel 2 showrunners).
@@ -358,19 +399,19 @@ export async function getBroadcastHistory(
 	let weeklyScheduleSlots: Array<Record<string, unknown>> = [];
 
 	const [playlistsRes, favoritesRes, channelBroadcastsRes, weeklyScheduleRes] = await Promise.all([
-		fetcher(`${baseUrl}/api/showrunner/playlists?includeAll=true`, { headers }).catch((err) => {
+		fetchShowrunnerGet(`${baseUrl}/api/showrunner/playlists?includeAll=true`).catch((err) => {
 			warnings.push(`Playlists fetch failed: ${err instanceof Error ? err.message : String(err)}`);
 			return null;
 		}),
-		fetcher(`${baseUrl}/api/showrunner/favorites`, { headers }).catch((err) => {
+		fetchShowrunnerGet(`${baseUrl}/api/showrunner/favorites`).catch((err) => {
 			warnings.push(`Favorites fetch failed: ${err instanceof Error ? err.message : String(err)}`);
 			return null;
 		}),
 		channelOrigin
-			? fetcher(`${channelOrigin}/api/broadcasts`).catch(() => null)
+			? fetcher(`${channelOrigin}/api/broadcasts`, { signal: AbortSignal.timeout(15_000) }).catch(() => null)
 			: Promise.resolve(null),
 		channelOrigin
-			? fetcher(`${channelOrigin}/api/broadcasts/schedule/weekly`).catch(() => null)
+			? fetcher(`${channelOrigin}/api/broadcasts/schedule/weekly`, { signal: AbortSignal.timeout(15_000) }).catch(() => null)
 			: Promise.resolve(null)
 	]);
 
@@ -435,9 +476,8 @@ export async function getBroadcastHistory(
 	const airingResults = await runPool(playlistsWithDid, AIRING_FETCH_CONCURRENCY, async (pl): Promise<AiringResult> => {
 		const id = String(pl.id);
 		try {
-			const res = await fetcher(
-				`${baseUrl}/api/showrunner/playlists/${encodeURIComponent(id)}/airings?limit=100`,
-				{ headers }
+			const res = await fetchShowrunnerGet(
+				`${baseUrl}/api/showrunner/playlists/${encodeURIComponent(id)}/airings?limit=100`
 			);
 			if (!res.ok) {
 				return { playlistId: id, airingCount: 0, neverAired: true, firstAiredAt: null, lastAiredAt: null, records: [] };
@@ -476,7 +516,7 @@ export async function getBroadcastHistory(
 
 	// 3. Aggregate episodes & per-contentDid stats
 	const nowMs = Date.now();
-	const favoriteSet = new Set(favorites);
+	const favoriteSet = new Set(favorites.map((d) => didEquivalenceKey(d)).filter(Boolean));
 	const episodes: HistoricalEpisodeRecord[] = [];
 	const statsMap = new Map<
 		string,
@@ -494,7 +534,8 @@ export async function getBroadcastHistory(
 	>();
 
 	const touchContent = (did: string, title = '', creatorName = '') => {
-		let entry = statsMap.get(did);
+		const key = didEquivalenceKey(did) || did;
+		let entry = statsMap.get(key);
 		if (!entry) {
 			entry = {
 				contentDid: did,
@@ -507,9 +548,9 @@ export async function getBroadcastHistory(
 				lastAiredAt: null,
 				seasonalTags: new Set()
 			};
-			statsMap.set(did, entry);
+			statsMap.set(key, entry);
 		} else {
-			if (title && (entry.title === did.slice(-16) || !entry.title)) entry.title = title;
+			if (title && (entry.title === entry.contentDid.slice(-16) || !entry.title)) entry.title = title;
 			if (creatorName && entry.creatorName === 'Unknown') entry.creatorName = creatorName;
 		}
 		return entry;
@@ -559,16 +600,25 @@ export async function getBroadcastHistory(
 			tracks
 		});
 
-		const perTrackRecordCounts = new Map<string, { count: number; first: string | null; last: string | null }>();
+		const perTrackRecordCounts = new Map<
+			string,
+			{ rawDid: string; count: number; first: string | null; last: string | null }
+		>();
 		if (airing?.records) {
 			for (const rec of airing.records) {
-				const existing = perTrackRecordCounts.get(rec.contentDid) ?? { count: 0, first: null, last: null };
+				const recKey = didEquivalenceKey(rec.contentDid) || rec.contentDid;
+				const existing = perTrackRecordCounts.get(recKey) ?? {
+					rawDid: rec.contentDid,
+					count: 0,
+					first: null,
+					last: null
+				};
 				existing.count += 1;
 				if (rec.airedAt) {
 					if (!existing.first || rec.airedAt < existing.first) existing.first = rec.airedAt;
 					if (!existing.last || rec.airedAt > existing.last) existing.last = rec.airedAt;
 				}
-				perTrackRecordCounts.set(rec.contentDid, existing);
+				perTrackRecordCounts.set(recKey, existing);
 			}
 		}
 
@@ -579,7 +629,7 @@ export async function getBroadcastHistory(
 			for (const s of episodeFacets.seasons) entry.seasonalTags.add(s);
 			for (const s of extractContextualFacets(track.title).seasons) entry.seasonalTags.add(s);
 
-			const exact = perTrackRecordCounts.get(track.contentDid);
+			const exact = perTrackRecordCounts.get(didEquivalenceKey(track.contentDid) || track.contentDid);
 			if (exact) {
 				entry.airingCount += exact.count;
 				updateDateBounds(entry, exact.first);
@@ -596,9 +646,9 @@ export async function getBroadcastHistory(
 		}
 
 		// Also capture any play_records contentDids not listed in the schedule JSON
-		for (const [did, exact] of perTrackRecordCounts.entries()) {
-			if (!tracks.some((t) => t.contentDid === did)) {
-				const entry = touchContent(did);
+		for (const [recKey, exact] of perTrackRecordCounts.entries()) {
+			if (!tracks.some((t) => (didEquivalenceKey(t.contentDid) || t.contentDid) === recKey)) {
+				const entry = touchContent(exact.rawDid);
 				entry.playlistIds.add(id);
 				entry.episodeTitles.add(title);
 				entry.airingCount += exact.count;
@@ -614,10 +664,18 @@ export async function getBroadcastHistory(
 	for (const slot of weeklyScheduleSlots) {
 		const bId = String(slot.broadcastDid ?? slot.broadcastId ?? '').trim();
 		const pDid = String(slot.playlistDid ?? slot.playlistId ?? '').trim();
-		if (bId) weeklySlotsByBroadcastId.set(bId, (weeklySlotsByBroadcastId.get(bId) ?? 0) + 1);
-		if (pDid) weeklySlotsByPlaylistDid.set(pDid, (weeklySlotsByPlaylistDid.get(pDid) ?? 0) + 1);
+		if (bId) {
+			const bKey = didEquivalenceKey(bId) || bId;
+			weeklySlotsByBroadcastId.set(bKey, (weeklySlotsByBroadcastId.get(bKey) ?? 0) + 1);
+		}
+		if (pDid) {
+			const pKey = didEquivalenceKey(pDid) || pDid;
+			weeklySlotsByPlaylistDid.set(pKey, (weeklySlotsByPlaylistDid.get(pKey) ?? 0) + 1);
+		}
 	}
-	const knownEpisodePlaylistDids = new Set(episodes.map((e) => e.playlistDid).filter(Boolean));
+	const knownEpisodePlaylistDids = new Set(
+		episodes.map((e) => (e.playlistDid ? didEquivalenceKey(e.playlistDid) : '')).filter(Boolean)
+	);
 	for (const bc of channelBroadcasts) {
 		const bId = String(bc.broadcastDid ?? bc.id ?? '').trim();
 		const title = String(bc.name ?? bc.title ?? '').trim() || bId;
@@ -628,12 +686,23 @@ export async function getBroadcastHistory(
 				: typeof items[0]?.playlistId === 'string'
 					? String(items[0].playlistId).trim()
 					: null;
+		const bKey = bId ? didEquivalenceKey(bId) || bId : '';
+		const pKey = pDid ? didEquivalenceKey(pDid) || pDid : '';
 		const slotHits =
-			(bId ? (weeklySlotsByBroadcastId.get(bId) ?? 0) : 0) ||
-			(pDid ? (weeklySlotsByPlaylistDid.get(pDid) ?? 0) : 0);
-		const frozen = Array.isArray(bc.frozenLineup)
+			(bKey ? (weeklySlotsByBroadcastId.get(bKey) ?? 0) : 0) ||
+			(pKey ? (weeklySlotsByPlaylistDid.get(pKey) ?? 0) : 0);
+		// Registry / Broadcaster GET /api/broadcasts stores frozenLineup under bc.items[i].frozenLineup;
+		// accept top-level bc.frozenLineup only when present and non-empty.
+		const topFrozen = Array.isArray(bc.frozenLineup)
 			? (bc.frozenLineup as Array<Record<string, unknown>>)
 			: [];
+		const nestedFrozen = items.flatMap((it) =>
+			Array.isArray(it.frozenLineup) ? (it.frozenLineup as Array<Record<string, unknown>>) : []
+		);
+		const frozen = topFrozen.length > 0 ? topFrozen : nestedFrozen;
+		const alreadyTrackedPlaylist = Boolean(
+			pDid && knownEpisodePlaylistDids.has(didEquivalenceKey(pDid))
+		);
 		const epFacets = extractContextualFacets(title);
 		const parsedFrozenTracks: HistoricalTrackEntry[] = [];
 		for (let idx = 0; idx < frozen.length; idx += 1) {
@@ -652,7 +721,7 @@ export async function getBroadcastHistory(
 				...(typeof row.xHandle === 'string' && row.xHandle.trim() ? { handle: row.xHandle.trim() } : {})
 			});
 			const entry = touchContent(did, trTitle, trCreator);
-			if (bId) entry.playlistIds.add(`channel:${bId}`);
+			if (bId && !alreadyTrackedPlaylist) entry.playlistIds.add(`channel:${bId}`);
 			entry.episodeTitles.add(title);
 			for (const s of epFacets.seasons) entry.seasonalTags.add(s);
 			for (const s of extractContextualFacets(trTitle).seasons) entry.seasonalTags.add(s);
@@ -660,7 +729,10 @@ export async function getBroadcastHistory(
 				entry.airingCount += slotHits;
 			}
 		}
-		if (parsedFrozenTracks.length > 0 && (!pDid || !knownEpisodePlaylistDids.has(pDid))) {
+		if (
+			parsedFrozenTracks.length > 0 &&
+			(!pDid || !knownEpisodePlaylistDids.has(didEquivalenceKey(pDid)))
+		) {
 			episodes.push({
 				id: bId || `channel-${episodes.length + 1}`,
 				title,
@@ -687,9 +759,10 @@ export async function getBroadcastHistory(
 	}
 
 	const byContentDid: Record<string, ContentBroadcastStats> = {};
-	for (const [did, entry] of statsMap.entries()) {
-		byContentDid[did] = {
-			contentDid: did,
+	for (const [key, entry] of statsMap.entries()) {
+		const rawDid = entry.contentDid;
+		byContentDid[rawDid] = {
+			contentDid: rawDid,
 			title: entry.title,
 			creatorName: entry.creatorName,
 			airingCount: entry.airingCount,
@@ -698,7 +771,7 @@ export async function getBroadcastHistory(
 			lastAiredAt: entry.lastAiredAt,
 			daysSinceLastAired: daysSince(entry.lastAiredAt, nowMs),
 			neverAired: entry.airingCount === 0 && entry.playlistIds.size === 0,
-			isFavorite: favoriteSet.has(did),
+			isFavorite: favoriteSet.has(key),
 			episodeIds: [...entry.playlistIds],
 			episodeTitles: [...entry.episodeTitles],
 			seasonalTags: [...entry.seasonalTags].sort()
@@ -783,7 +856,15 @@ export function buildBroadcastDiscoveryReport(
 	const localByDid = new Map<string, CatalogItemLike>();
 	const localClips = catalogItems.filter((item) => item.kind !== 'bumper');
 	for (const item of localClips) {
-		if (item.contentDid) localByDid.set(item.contentDid, item);
+		if (item.contentDid) localByDid.set(didEquivalenceKey(item.contentDid), item);
+	}
+
+	const histByEquivKey = new Map<string, ContentBroadcastStats>();
+	for (const [rawDid, hist] of Object.entries(snapshot.byContentDid)) {
+		const key = didEquivalenceKey(rawDid);
+		if (key && !histByEquivKey.has(key)) {
+			histByEquivKey.set(key, hist);
+		}
 	}
 
 	const candidates: EnrichedHistoryCandidate[] = [];
@@ -791,8 +872,9 @@ export function buildBroadcastDiscoveryReport(
 
 	for (const item of localClips) {
 		const did = item.contentDid ?? null;
-		const hist = did ? snapshot.byContentDid[did] : undefined;
-		if (did) coveredDids.add(did);
+		const equivKey = did ? didEquivalenceKey(did) : '';
+		const hist = did ? (snapshot.byContentDid[did] ?? histByEquivKey.get(equivKey)) : undefined;
+		if (equivKey) coveredDids.add(equivKey);
 		const facets = extractContextualFacets(
 			`${item.title ?? item.name ?? ''} ${item.description ?? ''} ${item.genre ?? ''} ${(item.tags ?? []).join(' ')}`
 		);
@@ -817,7 +899,9 @@ export function buildBroadcastDiscoveryReport(
 
 	// Include historical tracks from Showrunner not yet cached locally
 	for (const [did, hist] of Object.entries(snapshot.byContentDid)) {
-		if (coveredDids.has(did)) continue;
+		const equivKey = didEquivalenceKey(did);
+		if (equivKey && coveredDids.has(equivKey)) continue;
+		if (localClips.some((c) => areWebvhDidsEquivalent(c.contentDid, did))) continue;
 		candidates.push({
 			id: null,
 			contentDid: did,

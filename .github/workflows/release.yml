@@ -22,6 +22,8 @@ permissions:
 jobs:
   verify:
     name: Pre-Release Validation & Compliance
+    outputs:
+      defer_macos: ${{ steps.plan.outputs.defer_macos }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -42,6 +44,12 @@ jobs:
       - name: Install FFmpeg
         run: sudo apt-get update && sudo apt-get install -y ffmpeg
 
+      - name: Resolve desktop release platforms
+        id: plan
+        run: |
+          # Only 1.1.0 ships in two stages. Later releases require the signed Mac build again.
+          node -e "console.log('defer_macos=' + (require('./package.json').version === '1.1.0'))" >> "$GITHUB_OUTPUT"
+
       - name: Verify release tag matches package.json version
         if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.tag != '')
         env:
@@ -50,7 +58,7 @@ jobs:
           set -euo pipefail
           TAG_VER="${RELEASE_TAG#v}"
           PKG_VER="$(node -p "require('./package.json').version")"
-          if [[ "${TAG_VER}" != "${PKG_VER}" ]]; then
+          if [[ "${RELEASE_TAG}" != "v${PKG_VER}" ]]; then
             echo "Error: Release tag ${RELEASE_TAG} (${TAG_VER}) does not match package.json version (${PKG_VER})" >&2
             exit 1
           fi
@@ -162,6 +170,7 @@ jobs:
           if-no-files-found: error
 
   macos-dmg:
+    if: needs.verify.outputs.defer_macos != 'true'
     name: macOS Apple Silicon (.dmg)
     needs: [verify]
     runs-on: macos-15
@@ -233,6 +242,10 @@ jobs:
       - name: Package self-contained Windows 11 bundle
         run: pnpm run package:windows
 
+      - name: Verify the packaged Windows launcher
+        shell: pwsh
+        run: ./packaging/windows/verify-bundle.ps1
+
       - name: Upload Windows bundle artifacts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -246,8 +259,14 @@ jobs:
 
   publish-release:
     name: Publish GitHub Release
-    needs: [source-zip, linux-bundle, macos-dmg, windows-bundle]
-    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.tag != '')
+    needs: [verify, source-zip, linux-bundle, macos-dmg, windows-bundle]
+    if: >-
+      !cancelled() && needs.verify.result == 'success' &&
+      needs.source-zip.result == 'success' && needs.linux-bundle.result == 'success' &&
+      needs.windows-bundle.result == 'success' &&
+      (needs.macos-dmg.result == 'success' ||
+        (needs.verify.outputs.defer_macos == 'true' && needs.macos-dmg.result == 'skipped')) &&
+      (startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.tag != ''))
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -264,6 +283,7 @@ jobs:
 
       - name: Generate dual-arch PKGBUILD, compute SHA256SUMS.txt, and assemble release notes
         env:
+          DEFER_MACOS: ${{ needs.verify.outputs.defer_macos }}
           RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
         run: |
           set -euo pipefail
@@ -271,17 +291,27 @@ jobs:
           PKGVER_ARCH="${PKGVER//-/.}"
           REPO_URL="https://github.com/Nexartis/showrunner-media-studio"
 
-          for required in \
-            showrunner-media-studio-source.zip \
-            showrunner-media-studio-linux-arm64.tar.gz \
-            showrunner-media-studio-linux-x64.tar.gz \
-            showrunner-media-studio-macos-arm64.dmg \
-            showrunner-media-studio-win32-x64.zip; do
-            if [[ ! -f "release-assets/${required}" ]]; then
-              echo "Error: Missing expected release asset release-assets/${required}" >&2
-              exit 1
+          (
+            cd release-assets
+            suffixes=(source.zip linux-arm64.tar.gz linux-x64.tar.gz win32-x64.zip)
+            if [[ "$DEFER_MACOS" == true ]]; then
+              if compgen -G '*.dmg*' > /dev/null; then
+                echo "A macOS installer was included before signing review" >&2
+                exit 1
+              fi
+            else
+              suffixes+=(macos-arm64.dmg)
             fi
-          done
+            for suffix in "${suffixes[@]}"; do
+              stable="showrunner-media-studio-$suffix"
+              versioned="showrunner-media-studio-$PKGVER-$suffix"
+              test -s "$stable"
+              cmp "$stable" "$versioned"
+              for archive in "$stable" "$versioned"; do
+                sha256sum "$archive" | diff -u "$archive.sha256" -
+              done
+            done
+          )
 
           ARM64_SHA=$(sha256sum release-assets/showrunner-media-studio-linux-arm64.tar.gz | awk '{print $1}')
           X64_SHA=$(sha256sum release-assets/showrunner-media-studio-linux-x64.tar.gz | awk '{print $1}')
@@ -329,33 +359,40 @@ jobs:
               | xargs sha256sum > SHA256SUMS.txt
           )
 
-          cat > release-notes.md <<'NOTES'
-          ## AIMVS Showrunner Media Studio
-
-          Free, MIT-licensed cross-platform broadcast & media studio for **macOS (Apple Silicon)**, **Linux / Omarchy (ARM64 & x86_64)**, and **Windows 11** — built for **Showrunner Cubi v2** with 1-click AEAD pairing, Showrunner intake & download monitoring, FFmpeg show branding, playlist/show-wheel compilation, and MCP automation.
+          awk -v version="[$PKGVER]" '
+            /^## / { if (emit) exit; emit = ($2 == version); next }
+            emit { print }
+          ' CHANGELOG.md > release-notes.md
+          if [[ "$DEFER_MACOS" == true ]]; then
+            echo '**macOS** · The Apple Silicon installer will follow after Developer ID signing and Apple notarization.' >> release-notes.md
+          else
+            echo '**macOS** · Open `showrunner-media-studio-macos-arm64.dmg` and drag Studio to Applications.' >> release-notes.md
+          fi
+          cat >> release-notes.md <<'NOTES'
 
           ### Direct Downloads
 
           | Platform | Download | Notes |
           |---|---|---|
-          | **macOS (Apple Silicon)** | `showrunner-media-studio-macos-arm64.dmg` | Drag **Showrunner Media Studio** into `/Applications` |
           | **Windows 11 (x64)** | `showrunner-media-studio-win32-x64.zip` | Unzip & run `Showrunner-Media-Studio.cmd` or `.\install.ps1` (portable `node.exe` included) |
           | **Linux / Omarchy (ARM64)** | `showrunner-media-studio-linux-arm64.tar.gz` | Self-contained bundle (portable Node.js included — no Node/pnpm needed) |
           | **Linux / Omarchy (x86_64)** | `showrunner-media-studio-linux-x64.tar.gz` | Self-contained bundle (portable Node.js included — no Node/pnpm needed) |
           | **Arch Linux / Omarchy** | `PKGBUILD` | Build locally with `makepkg -si` |
           | **Complete Source Code** | `showrunner-media-studio-source.zip` | Reproducible MIT-audited source snapshot |
-          | **Checksums** | `SHA256SUMS.txt` | Verify with `sha256sum -c SHA256SUMS.txt` |
+          | **Checksums** | `SHA256SUMS.txt` | Verify with `sha256sum --ignore-missing -c SHA256SUMS.txt` |
 
           ### Quick Install
 
-          **Linux / Omarchy:**
+          Install FFmpeg and FFprobe for video processing. Linux also needs GTK 3 and WebKitGTK 4.1.
+
+          **Linux / Omarchy**
           ```bash
           tar -xzf showrunner-media-studio-linux-arm64.tar.gz   # or linux-x64
           cd Showrunner-MediaStudio-*-linux-*
           ./install.sh --site-url https://your-showrunner-domain.example
           ```
 
-          **Windows 11 (PowerShell):**
+          **Windows 11 (PowerShell)**
           ```powershell
           Expand-Archive showrunner-media-studio-win32-x64.zip -DestinationPath .\showrunner-media-studio
           cd .\showrunner-media-studio\showrunner-media-studio-*
@@ -366,12 +403,7 @@ jobs:
       - name: Attest build provenance for release bundles
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v3.0.0
         with:
-          subject-path: |
-            release-assets/showrunner-media-studio-source.zip
-            release-assets/showrunner-media-studio-linux-arm64.tar.gz
-            release-assets/showrunner-media-studio-linux-x64.tar.gz
-            release-assets/showrunner-media-studio-macos-arm64.dmg
-            release-assets/showrunner-media-studio-win32-x64.zip
+          subject-path: 'release-assets/*'
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
@@ -379,9 +411,10 @@ jobs:
           RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
         with:
           tag_name: ${{ env.RELEASE_TAG }}
+          target_commitish: ${{ github.sha }}
           name: AIMVS Showrunner Media Studio ${{ env.RELEASE_TAG }}
           body_path: release-notes.md
-          generate_release_notes: true
+          generate_release_notes: false
           files: release-assets/*
-          overwrite_files: true
+          overwrite_files: false
           fail_on_unmatched_files: true

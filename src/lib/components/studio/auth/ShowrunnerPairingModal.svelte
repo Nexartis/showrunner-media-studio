@@ -1,6 +1,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 <script lang="ts">
 	import { openModal } from './modal';
+	import { isCanonicalShowrunnerHost } from '../../../showrunner/canonical-hosts';
 	import type { DesktopShowrunnerConnection } from './DesktopShowrunnerConnectModal.svelte';
 
 	export interface PendingShowrunnerPairing {
@@ -21,31 +22,6 @@
 	let errorMessage = $state('');
 	let customDomainConfirmed = $state(false);
 	let lastPairKey = '';
-
-	function isCanonicalShowrunnerHost(rawUrl: string): boolean {
-		try {
-			const parsed = new URL(rawUrl);
-			const host = parsed.hostname.toLowerCase();
-			if (host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]') {
-				return parsed.protocol === 'http:' || parsed.protocol === 'https:';
-			}
-			if (parsed.protocol !== 'https:') return false;
-			return (
-				host === 'musicvideoshow.ai' ||
-				host.endsWith('.musicvideoshow.ai') ||
-				host === 'surfingvideos.link' ||
-				host === 'redrocksrule.link' ||
-				host === 'popfilms.link' ||
-				host === 'mythosengine.link' ||
-				host === 'spacetimeengine.link' ||
-				host === 'captainbrak.link' ||
-				host.endsWith('.showrunner.link') ||
-				host.endsWith('.theric.link')
-			);
-		} catch {
-			return false;
-		}
-	}
 
 	const isCanonical = $derived(pending ? isCanonicalShowrunnerHost(pending.siteUrl) : true);
 	const canApprove = $derived(Boolean(pending) && !busy && (isCanonical || customDomainConfirmed));

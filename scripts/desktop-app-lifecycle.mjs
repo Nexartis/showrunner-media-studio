@@ -41,7 +41,7 @@ export function assertAppStopped(app, inventory = listProcesses) {
 /** @param {string} app
  * @param {{inventory?:()=>AppProcess[], signal?:(pid:number, signal:NodeJS.Signals)=>void, timeoutMs?:number}} [options] */
 export async function stopAppBundle(app, options = {}) {
-	const { inventory = listProcesses, signal = process.kill, timeoutMs = 5000 } = options;
+	const { inventory = listProcesses, signal = process.kill, timeoutMs = 15000 } = options;
 	const owned = bundleProcesses(app, inventory());
 	for (const target of owned) {
 		// Recheck the exact PID/executable/parent immediately before signalling.
@@ -129,14 +129,27 @@ export function replaceAppBundle(staged, destination, options = {}) {
 		!readdirSync(join(source, 'Contents/MacOS')).length
 	)
 		throw new Error('desktop_bundle_incomplete: Missing app metadata or executable');
-	if (existsSync(target)) requireBundle(target);
+	const targetStat = lstatSync(target, { throwIfNoEntry: false });
+	if (targetStat) requireBundle(target);
 	assertAppStopped(target, inventory);
-	const backup = existsSync(target) ? `${target}.backup-${Date.now()}-${randomUUID()}` : null;
+	const backup = targetStat ? `${target}.backup-${Date.now()}-${randomUUID()}` : null;
 	if (backup) rename(target, backup);
 	try {
 		rename(source, target);
 	} catch (error) {
-		if (backup && !existsSync(target)) rename(backup, target);
+		if (backup && !lstatSync(target, { throwIfNoEntry: false })) {
+			try {
+				rename(backup, target);
+			} catch (rollbackError) {
+				const rollbackMsg =
+					rollbackError instanceof Error ? rollbackError.message : String(rollbackError);
+				const primaryMsg = error instanceof Error ? error.message : String(error);
+				throw new Error(
+					`desktop_bundle_replace_rollback_failed: ${primaryMsg} (rollback failed: ${rollbackMsg}; prior bundle preserved at ${backup})`,
+					{ cause: rollbackError }
+				);
+			}
+		}
 		throw error;
 	}
 	const prunedBackups =

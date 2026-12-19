@@ -10,7 +10,8 @@
 // Nothing here invents a studio: it either finds the shipped runtime or reports
 // `bundled_runtime_absent` and the launchpad keeps its honest "waiting" face.
 import { dirname, join } from "node:path";
-import { probeHttpOrigin } from "./attach.ts";
+import { parseWorkingStorage, workingStorageEnv, WORKING_STORAGE_FILE } from "../../src/lib/server/working-storage-plan.ts";
+import { probeHttpOrigin, requireFreshStudio } from "./attach.ts";
 
 export const BUNDLED_STUDIO_PORT = 5191;
 const RUNTIME_DIR_NAME = "StudioRuntime";
@@ -155,10 +156,15 @@ export interface BundledRuntimeHandle {
  */
 export async function startBundledStudio(
 	plan: BundledRuntimePlan,
-	timeoutMs = 45_000
+	timeoutMs = 45_000,
+	workspaceRoot?: string
 ): Promise<BundledRuntimeHandle | null> {
 	const origin = `http://127.0.0.1:${plan.port}`;
-	if (await probeHttpOrigin(origin, 1000)) {
+	const isolated = Deno.env.get("MEDIA_STUDIO_DISABLE_AUTOPILOT") === "1";
+	const launchNonce = isolated ? crypto.randomUUID() : undefined;
+	if (isolated) {
+		await requireFreshStudio(origin, workspaceRoot);
+	} else if (await probeHttpOrigin(origin, 1000)) {
 		// Something already answers on the runtime port; attach to it, never spawn
 		// a second server on the same port. Poll health lightly so a crashed
 		// external runtime still unwinds the desktop gateway lock cleanly.
@@ -198,12 +204,25 @@ export async function startBundledStudio(
 	const intakeDir = join(plan.dataDir, "intake");
 	const artifactsDir = join(plan.dataDir, "artifacts");
 	const modelsDir = join(plan.dataDir, "models");
+	let workingEnv: Record<string, string> | null = null;
+	try {
+		const raw = Deno.readTextFileSync(join(plan.dataDir, WORKING_STORAGE_FILE));
+		workingEnv = workingStorageEnv(plan.dataDir, parseWorkingStorage(raw));
+	} catch (error) {
+		// Only a workstation without a preference may default to its internal disk.
+		if (!(error instanceof Deno.errors.NotFound)) throw error;
+	}
 	try {
 		Deno.mkdirSync(plan.dataDir, { recursive: true });
-		Deno.mkdirSync(intakeDir, { recursive: true });
-		Deno.mkdirSync(artifactsDir, { recursive: true });
+		if (!workingEnv) {
+			Deno.mkdirSync(intakeDir, { recursive: true });
+			Deno.mkdirSync(artifactsDir, { recursive: true });
+		}
 		Deno.mkdirSync(modelsDir, { recursive: true });
-	} catch {
+	} catch (error) {
+		console.error(
+			`[showrunner-desktop] bundled_runtime_dir_init_failed: ${error instanceof Error ? error.message : String(error)}`
+		);
 		return null;
 	}
 	const ffmpeg = resolveFfmpegPaths(Deno.build.os);
@@ -214,6 +233,10 @@ export async function startBundledStudio(
 		.join(pathSep);
 
 	const optionalEnv: Record<string, string> = {};
+	if (launchNonce) {
+		optionalEnv.MEDIA_STUDIO_DISABLE_AUTOPILOT = "1";
+		optionalEnv.MEDIA_STUDIO_SIDECAR_NONCE = launchNonce;
+	}
 	for (const key of [
 		"SHOWRUNNER_BASE_URL",
 		"SHOWRUNNER_STORAGE_STATE",
@@ -281,7 +304,8 @@ export async function startBundledStudio(
 				MEDIA_STUDIO_FONT_DIR: join(plan.runtimeRoot, "static", "fonts"),
 				MEDIA_STUDIO_FFMPEG_PATH: ffmpeg.ffmpeg,
 				MEDIA_STUDIO_FFPROBE_PATH: ffmpeg.ffprobe,
-				...optionalEnv
+				...optionalEnv,
+				...workingEnv
 			},
 			stdout: "inherit",
 			stderr: "inherit"
@@ -293,14 +317,32 @@ export async function startBundledStudio(
 		return null;
 	}
 
+	const exitState: { status: Deno.CommandStatus | null } = { status: null };
+	const exitPromise = child.status
+		.then((status) => {
+			exitState.status = status;
+			return status;
+		})
+		.catch(() => {
+			const fallback: Deno.CommandStatus = { success: false, code: 1, signal: null };
+			exitState.status = fallback;
+			return fallback;
+		});
+
 	const started = Date.now();
 	while (Date.now() - started < timeoutMs) {
-		if (await probeHttpOrigin(origin, 1000)) {
+		if (exitState.status) {
+			console.error(
+				`[showrunner-desktop] bundled_runtime_exited_early: code=${exitState.status.code} signal=${exitState.status.signal ?? "none"}`
+			);
+			return null;
+		}
+		if (await probeHttpOrigin(origin, 1000, launchNonce)) {
 			return {
 				origin,
 				port: plan.port,
 				dataDir: plan.dataDir,
-				exited: child.status.then((s) => (s.success ? 0 : s.code ?? 1)).catch(() => null),
+				exited: exitPromise.then((s) => (s ? (s.success ? 0 : s.code ?? 1) : null)).catch(() => null),
 				stop() {
 					try {
 						child.kill("SIGTERM");

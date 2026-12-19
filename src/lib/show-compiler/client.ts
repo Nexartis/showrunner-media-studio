@@ -406,6 +406,20 @@ export interface CompilationBroadcastRecord {
 	completedAt: string | null;
 }
 
+/**
+ * Handoffs require an exact plan digest. A matching local render can also
+ * display a legacy failure message, never an unverified publication.
+ */
+export function isBroadcastRecordCurrent(
+	record: CompilationBroadcastRecord | null | undefined,
+	compDigest: string | null | undefined,
+	options?: { matchesRender?: boolean }
+): record is CompilationBroadcastRecord {
+	if (!record || !compDigest?.trim()) return false;
+	if (record.planDigest) return record.planDigest === compDigest;
+	return record.phase === 'failed' && options?.matchesRender === true;
+}
+
 export interface ShowrunnerPlaylistResult {
 	ok: boolean;
 	compId: string;
@@ -489,6 +503,9 @@ export const showCompilerApi = {
 			channels: BroadcastChannelSummary[];
 			defaultChannelId: string | null;
 			showrunnerBaseUrl: string | null;
+			status?: number;
+			code?: string;
+			needsReconnect?: boolean;
 			error?: string;
 		}>('broadcast/channels'),
 	fetchBroadcastStatus: (opts?: { compId?: string; poll?: boolean }) => {
@@ -505,6 +522,7 @@ export const showCompilerApi = {
 		channelId?: string | null;
 		channelName?: string | null;
 		publishToBroadcaster?: boolean;
+		syncBrandedLibrary?: boolean;
 		description?: string;
 	}) =>
 		apiJson<{
@@ -512,6 +530,7 @@ export const showCompilerApi = {
 			record?: CompilationBroadcastRecord;
 			package?: DeliveryPackageResult;
 			error?: string;
+			needsReconnect?: boolean;
 			message?: string;
 		}>('broadcast/publish', {
 			method: 'POST',
@@ -519,7 +538,13 @@ export const showCompilerApi = {
 			body: JSON.stringify(payload)
 		}),
 	attachBroadcastChannel: (payload: { compId: string; channelId: string; channelName?: string | null }) =>
-		apiJson<{ ok: boolean; record?: CompilationBroadcastRecord; error?: string; message?: string }>(
+		apiJson<{
+			ok: boolean;
+			record?: CompilationBroadcastRecord;
+			error?: string;
+			needsReconnect?: boolean;
+			message?: string;
+		}>(
 			'broadcast/attach-channel',
 			{
 				method: 'POST',
@@ -673,6 +698,8 @@ export const showCompilerApi = {
 			log?: string;
 			error?: string;
 			message?: string;
+			comps?: string[];
+			refreshedDigests?: Record<string, string>;
 		}>('render', {
 			method: 'POST',
 			headers: { 'content-type': 'application/json' },
@@ -699,7 +726,12 @@ export const showCompilerApi = {
 		),
 	showrunnerCsvUrl: (compId: string, revision: number, digest: string) =>
 		`${SHOW_COMPILER_API_BASE}/showrunner-playlist?compId=${encodeURIComponent(compId)}&revision=${revision}&digest=${encodeURIComponent(digest)}&format=csv`,
-	prepareDeliveryPackage: (payload: { compId: string; revision: number; expectedDigest?: string }) =>
+	prepareDeliveryPackage: (payload: {
+		compId: string;
+		revision: number;
+		expectedDigest?: string;
+		syncBrandedLibrary?: boolean;
+	}) =>
 		apiJson<DeliveryPackageResult & { error?: string; message?: string }>('delivery-package', {
 			method: 'POST',
 			headers: { 'content-type': 'application/json' },
@@ -845,6 +877,37 @@ export const showCompilerApi = {
 	mediaUrlForPath: (filePath: string) =>
 		`${SHOW_COMPILER_API_BASE}/media?path=${encodeURIComponent(filePath)}`
 };
+
+export function stageLocalDelivery(payload: { compId: string; revision: number; expectedDigest?: string }) {
+	return showCompilerApi.prepareDeliveryPackage({ ...payload, syncBrandedLibrary: false });
+}
+
+export function deliveryChannelStatus(
+	record: Pick<CompilationBroadcastRecord, 'phase' | 'channelAttachStatus' | 'channelId'> | null,
+	channels: BroadcastChannelSummary[],
+	selectedId: string
+) {
+	const isLive = Boolean(
+		record?.phase === 'published_to_broadcaster' &&
+			record.channelAttachStatus === 'published' &&
+			record.channelId?.trim()
+	);
+	return {
+		isLive,
+		needsAttachment: record?.phase === 'ready_for_broadcast' ||
+			(record?.phase === 'published_to_broadcaster' && !isLive),
+		channel: channels.find((ch) => ch.id?.trim() && ch.id === selectedId) ?? null
+	};
+}
+
+export function masterReviewStatus(
+	comp: Pick<CompPlanSummary, 'matchesRender' | 'broadcastMaster'>,
+	bothApproved: boolean
+) {
+	if (!comp.matchesRender) return { current: false, label: 'Draft' };
+	if (!comp.broadcastMaster?.profileCurrent) return { current: false, label: 'Needs master' };
+	return { current: true, label: bothApproved ? 'Dual QC approved' : 'Ready for sign-off' };
+}
 
 export function formatDuration(seconds: number | null | undefined): string {
 	if (typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds < 0) return '--:--';

@@ -1,6 +1,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 <script lang="ts">
 	import { onMount } from 'svelte';
+	import { releaseMediaOnDestroy } from '$lib/studio/media-cleanup';
 	import { mediaStreamUrl, type DjMixMediaAsset } from '$lib/components/studio/dj-mix-editor';
 	let assets = $state<DjMixMediaAsset[]>([]);
 	let assetId = $state('');
@@ -185,6 +186,7 @@
 		</form>
 		<section class="preview" aria-label="Source and rendered clip">
 			{#if result}<video
+					use:releaseMediaOnDestroy
 					src={mediaStreamUrl(result.asset.filePath)}
 					poster={selected ? mediaStreamUrl(selected.filePath) : undefined}
 					controls><track kind="captions" /></video
@@ -192,7 +194,7 @@
 				<p>
 					{result.frames} frames at {result.fps} fps · {result.durationSeconds.toFixed(2)} seconds
 				</p>
-				<p>Saved to the media bin with editorial motion provenance.</p>
+				<p>Saved to the media bin with its source and motion settings.</p>
 			{:else if selected}<img src={mediaStreamUrl(selected.filePath)} alt={selected.label} />
 			{:else}<p>
 					{loading ? 'Loading media bin…' : 'Import an image in the DJ mix workspace to begin.'}

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -71,10 +71,10 @@ describe('Co-Drive Self-Evolution & Delivery Plane', () => {
 			studio_dev_search_code: 'read',
 			studio_dev_read_file: 'read',
 			studio_dev_diff: 'read',
-			studio_dev_checkout_workspace: 'codrive_safe',
-			studio_dev_apply_patch: 'codrive_safe',
-			studio_dev_verify: 'codrive_safe',
-			studio_dev_commit: 'codrive_safe',
+			studio_dev_checkout_workspace: 'operator_confirm',
+			studio_dev_apply_patch: 'operator_confirm',
+			studio_dev_verify: 'operator_confirm',
+			studio_dev_commit: 'operator_confirm',
 			studio_dev_open_pr: 'operator_confirm',
 			studio_dev_install_update: 'operator_confirm',
 			studio_dev_rollback_update: 'operator_confirm'
@@ -94,7 +94,15 @@ describe('Co-Drive Self-Evolution & Delivery Plane', () => {
 		expect(() => resolveContainedRepoPath(repo, '../outside.txt')).toThrow(SelfEvolutionError);
 		expect(() => resolveContainedRepoPath(repo, '.env.local')).toThrow(SelfEvolutionError);
 		expect(() => resolveContainedRepoPath(repo, '.git/config')).toThrow(SelfEvolutionError);
+		expect(() => resolveContainedRepoPath(repo, 'node_modules/pkg/index.js')).toThrow(SelfEvolutionError);
 		expect(() => resolveContainedRepoPath(repo, 'showrunner-connection.json')).toThrow(SelfEvolutionError);
+		const outside = makeTempDir('self-dev-outside-');
+		writeFileSync(join(outside, 'secret.txt'), 'nope');
+		symlinkSync(outside, join(repo, 'linked-dir'), 'dir');
+		expect(() => resolveContainedRepoPath(repo, 'linked-dir/secret.txt')).toThrow(SelfEvolutionError);
+		expect(() => resolveContainedRepoPath(repo, 'linked-dir/new-file.txt')).toThrow(SelfEvolutionError);
+		symlinkSync(join(outside, 'missing.txt'), join(repo, 'dangling-link'));
+		expect(() => resolveContainedRepoPath(repo, 'dangling-link')).toThrow(SelfEvolutionError);
 		expect(resolveContainedRepoPath(repo, 'src/hello.ts').relPath).toBe('src/hello.ts');
 	});
 
@@ -103,6 +111,13 @@ describe('Co-Drive Self-Evolution & Delivery Plane', () => {
 		const st0 = await getSelfDevStatus(env);
 		expect(st0.activeBranch).toBe('dev');
 		expect(st0.worktrees).toHaveLength(0);
+
+		await expect(checkoutSelfDevWorkspace({ slug: 'bad-flag', baseRef: '--orphan' }, env)).rejects.toMatchObject({
+			code: 'invalid_base_ref'
+		});
+		await expect(checkoutSelfDevWorkspace({ slug: 'bad-range', baseRef: 'HEAD..dev' }, env)).rejects.toMatchObject({
+			code: 'invalid_base_ref'
+		});
 
 		const wt = await checkoutSelfDevWorkspace({ slug: 'improve-greeting' }, env);
 		expect(wt.reused).toBe(false);
@@ -225,8 +240,30 @@ describe('Co-Drive Self-Evolution & Delivery Plane', () => {
 			expect(isStudioRepoAvailable({})).toBe(false);
 			expect(resolveSigningWorkspaceRoot(emptyDir, {})).toBeNull();
 
-			const res = await selfDevRouteGet({} as never);
+			const remoteRes = await selfDevRouteGet({
+				url: new URL('https://studio.musicvideoshow.ai/api/local/agent-os/self-dev'),
+				request: new Request('https://studio.musicvideoshow.ai/api/local/agent-os/self-dev', {
+					headers: { host: 'studio.musicvideoshow.ai' }
+				}),
+				locals: {},
+				platform: { env: { MEDIA_STUDIO_RUNTIME: 'cloudflare' } }
+			} as never);
+			expect(remoteRes.status).toBe(503);
+
+			const res = await selfDevRouteGet({
+				url: new URL('http://127.0.0.1:5191/api/local/agent-os/self-dev'),
+				request: new Request('http://127.0.0.1:5191/api/local/agent-os/self-dev', {
+					headers: { host: '127.0.0.1:5191' }
+				}),
+				locals: {
+					user: { isAuthenticated: true, id: 'local-sidecar-operator', roles: ['operator'] },
+					tenantRef: 'local-showrunner',
+					platformServices: { localControlPlane: {} }
+				},
+				platform: { env: { MEDIA_STUDIO_RUNTIME: 'local' } }
+			} as never);
 			expect(res.status).toBe(200);
+			expect(res.headers.get('cache-control')).toBe('no-store');
 			expect(await res.json()).toEqual({
 				ok: true,
 				available: false,

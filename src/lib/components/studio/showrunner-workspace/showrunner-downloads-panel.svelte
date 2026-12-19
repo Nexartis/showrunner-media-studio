@@ -104,9 +104,7 @@
 			{/if}
 
 			{#if isTransferring && onCancel}
-				<button type="button" class="btn-danger" onclick={() => onCancel()}>
-					Cancel Active
-				</button>
+				<button type="button" class="btn-danger" onclick={() => onCancel()}> Cancel Active </button>
 			{/if}
 
 			{#if onOpenFolder}
@@ -196,9 +194,11 @@
 	{#if jobs.length === 0}
 		<div class="empty-state" role="status">
 			{#if connected}
-				<strong>No downloads running yet.</strong>
+				<strong>Your queue is empty.</strong>
 				<p>
-					Start downloading all submissions from <strong>{showrunnerName ?? 'your Showrunner'}</strong>
+					Start downloading all submissions from <strong
+						>{showrunnerName ?? 'your Showrunner'}</strong
+					>
 					or pick individual videos from the Submissions tab.
 				</p>
 				{#if onDownloadAll && availableSubmissionCount > 0}
@@ -208,10 +208,7 @@
 				{/if}
 			{:else}
 				<strong>Not connected to a Showrunner.</strong>
-				<p>
-					Sign in with Sentinel and pick your Showrunner to pull incoming videos and watch live
-					transfer progress here.
-				</p>
+				<p>Sign in and choose a Showrunner to see incoming videos and track transfers.</p>
 				{#if onConnect}
 					<button type="button" class="btn-primary" onclick={onConnect}>
 						Connect Showrunner
@@ -256,7 +253,10 @@
 							{:else if job.status === 'cancelled'}
 								<span class="status-pill">Cancelled</span>
 							{:else if job.errorCode === 'ocmeco_showrunner_grant_required'}
-								<span class="status-pill warn" title="Permanent permission gate — share to Showrunner on ocmeco.org">
+								<span
+									class="status-pill warn"
+									title="Permanent permission gate — share to Showrunner on ocmeco.org"
+								>
 									Share Grant Needed
 								</span>
 							{:else if job.errorCode === 'showrunner_auth_required'}
@@ -268,20 +268,12 @@
 							{/if}
 
 							{#if (job.status === 'downloading' || job.status === 'queued') && onCancel}
-								<button
-									type="button"
-									class="btn-row"
-									onclick={() => onCancel(job.id)}
-								>
+								<button type="button" class="btn-row" onclick={() => onCancel(job.id)}>
 									Cancel
 								</button>
 							{/if}
 							{#if (job.status === 'failed' || job.status === 'cancelled') && onRetry}
-								<button
-									type="button"
-									class="btn-row primary"
-									onclick={() => onRetry(job.id)}
-								>
+								<button type="button" class="btn-row primary" onclick={() => onRetry(job.id)}>
 									Retry
 								</button>
 							{/if}
@@ -295,11 +287,7 @@
 								</button>
 							{/if}
 							{#if job.status === 'completed' && onOpenBrandReview}
-								<button
-									type="button"
-									class="btn-row primary"
-									onclick={onOpenBrandReview}
-								>
+								<button type="button" class="btn-row primary" onclick={onOpenBrandReview}>
 									Brand & Label
 								</button>
 							{/if}

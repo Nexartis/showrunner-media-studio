@@ -238,12 +238,14 @@ export async function acquireDesktopInstanceLock(options: {
   port: number;
   checkout: string;
   pid?: number;
+  requireFresh?: boolean;
   isAlive?: (pid: number) => boolean;
   liveness?: (pid: number) => ProcessLiveness;
   portInUse?: (port: number) => Promise<boolean>;
   instanceResponding?: (port: number) => Promise<boolean>;
 }): Promise<DesktopInstanceVerdict> {
-  const lock = await readDesktopLock(options.lockPath);
+  // An isolated launch cannot adopt, signal, or reclaim an existing owner.
+  const lock = options.requireFresh ? null : await readDesktopLock(options.lockPath);
   const portInUse = options.portInUse ?? probePortInUse;
   const instanceResponding = options.instanceResponding ??
     probeDesktopInstanceHealth;
@@ -255,7 +257,7 @@ export async function acquireDesktopInstanceLock(options: {
   const healthPort = Number.isSafeInteger(lock?.port) && (lock?.port ?? 0) > 0
     ? (lock!.port as number)
     : options.port;
-  const identityConfirmed = await instanceResponding(healthPort);
+  const identityConfirmed = !options.requireFresh && await instanceResponding(healthPort);
   if (identityConfirmed) {
     return { status: "existing", pid: lock?.pid, port: healthPort };
   }
@@ -288,6 +290,13 @@ export async function acquireDesktopInstanceLock(options: {
   };
   const dir = dirname(options.lockPath);
   await Deno.mkdir(dir, { recursive: true, mode: 0o700 });
+  if (options.requireFresh) {
+    // Exclusive create also rejects unreadable or malformed prior lock files.
+    await Deno.writeTextFile(options.lockPath, `${JSON.stringify(state, null, 2)}\n`, {
+      mode: 0o600, createNew: true,
+    });
+    return { status: "acquired" };
+  }
   const temp = `${options.lockPath}.${state.pid}.tmp`;
   await Deno.writeTextFile(temp, `${JSON.stringify(state, null, 2)}\n`, {
     mode: 0o600,
@@ -749,14 +758,15 @@ export function createDesktopHandler(
       return Response.redirect(studioOrigin, 302);
     }
 
-    // 2c. Static Assets direct service when workspaceRoot is available
-    if (
-      options.workspaceRoot &&
-      (url.pathname.startsWith("/assets/") ||
-        url.pathname === "/favicon.png" ||
-        url.pathname === "/apple-touch-icon.png" ||
-        url.pathname === "/favicon.svg")
-    ) {
+    // 2c. Small static icon assets served directly when workspaceRoot is available;
+    // larger media/assets (e.g. .mp4/.jpg) proxy through Studio for MIME & 206 range support.
+    const directStaticIcons = new Set([
+      "/favicon.png",
+      "/favicon.svg",
+      "/apple-touch-icon.png",
+      "/assets/channel-logo.png",
+    ]);
+    if (options.workspaceRoot && directStaticIcons.has(url.pathname)) {
       try {
         const filePath = join(options.workspaceRoot, "static", url.pathname);
         const fileData = await Deno.readFile(filePath);
@@ -768,6 +778,7 @@ export function createDesktopHandler(
         return new Response(fileData, {
           headers: {
             "content-type": contentType,
+            "x-content-type-options": "nosniff",
             "cache-control": "public, max-age=3600",
           },
         });
@@ -838,9 +849,15 @@ export function createDesktopHandler(
       if (referer) {
         try {
           const rewritten = new URL(referer);
-          rewritten.protocol = originUrl.protocol;
-          rewritten.host = originUrl.host;
-          headers.set("referer", rewritten.toString());
+          const allowedReferer = rewritten.origin === studioOrigin ||
+            loopbackOriginForPort(rewritten, desktopPort, url.port);
+          if (allowedReferer) {
+            rewritten.protocol = originUrl.protocol;
+            rewritten.host = originUrl.host;
+            headers.set("referer", rewritten.toString());
+          } else {
+            headers.delete("referer");
+          }
         } catch {
           headers.delete("referer");
         }
@@ -900,11 +917,18 @@ export function createDesktopHandler(
         resHeaders.delete("content-encoding");
         resHeaders.delete("content-length");
       }
-      resHeaders.set(
-        "content-security-policy",
-        "default-src 'self' 'unsafe-inline' 'unsafe-eval' blob: data:; frame-ancestors 'self' vscode-webview: http://127.0.0.1:* http://localhost:*; img-src 'self' blob: data:; media-src 'self' blob: data:; connect-src 'self' http://127.0.0.1:* http://localhost:* ws://127.0.0.1:* ws://localhost:*",
-      );
-      resHeaders.set("x-frame-options", "SAMEORIGIN");
+      const upstreamCsp = resHeaders.get("content-security-policy");
+      const hasStrictFrameAncestors = upstreamCsp !== null &&
+        /\bframe-ancestors\s+'none'(?:\s*;|\s*$)/iu.test(upstreamCsp);
+      if (!hasStrictFrameAncestors) {
+        resHeaders.set(
+          "content-security-policy",
+          "default-src 'self' 'unsafe-inline' 'unsafe-eval' blob: data:; frame-ancestors 'self' vscode-webview: http://127.0.0.1:* http://localhost:*; img-src 'self' blob: data:; media-src 'self' blob: data:; connect-src 'self' http://127.0.0.1:* http://localhost:* ws://127.0.0.1:* ws://localhost:*",
+        );
+      }
+      if (resHeaders.get("x-frame-options")?.trim().toUpperCase() !== "DENY") {
+        resHeaders.set("x-frame-options", "SAMEORIGIN");
+      }
       return new Response(proxyRes.body, {
         status: proxyRes.status,
         statusText: proxyRes.statusText,

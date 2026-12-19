@@ -1,6 +1,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 <!-- Copyright (c) 2026 Nexartis, LLC. All rights reserved. -->
 <script lang="ts">
+	import { STATION_CONFIG, STATION_DISPLAY_NAME, type StationKey } from '$lib/agent/quick-actions';
 	import { onDestroy, tick } from 'svelte';
 	import StudioIcon from '$lib/components/ui/StudioIcon.svelte';
 	import type {
@@ -59,79 +60,6 @@
 	}: Props = $props();
 
 	type OaeiDepth = 'L1' | 'L2' | 'L3';
-	type StationKey = 'inbox' | 'branding' | 'compiler' | 'master' | 'signal' | 'settings';
-
-	interface QuickAction {
-		label: string;
-		text: string;
-	}
-
-	const STATION_DISPLAY_NAME: Record<StationKey, string> = {
-		inbox: 'Inbox & Sync',
-		branding: 'Brand & Label',
-		compiler: 'Show Compiler',
-		master: 'Master & Deliver',
-		signal: 'SIGNAL',
-		settings: 'Settings'
-	};
-
-	const STATION_CONFIG: Record<StationKey, { placeholder: string; actions: QuickAction[] }> = {
-		inbox: {
-			placeholder: 'Poll Showrunner, check downloads, or triage inbox…',
-			actions: [
-				{ label: 'Poll Showrunner', text: 'Poll Showrunner' },
-				{ label: 'Check downloads', text: 'Check downloads' },
-				{ label: 'Missing handles', text: 'Check missing handles' },
-				{ label: 'Open Brand & Label', text: 'Open Brand & Label' }
-			]
-		},
-		branding: {
-			placeholder: 'Check outro, research handle, run QC, or re-brand…',
-			actions: [
-				{ label: 'Check outro', text: 'Check outro' },
-				{ label: 'Run QC', text: 'Run QC' },
-				{ label: 'Find handle', text: 'Research creator handle for this clip' },
-				{ label: 'Re-brand clip', text: 'Re-brand this clip' }
-			]
-		},
-		compiler: {
-			placeholder: 'Draft a V4 show, analyze flow, or control playback…',
-			actions: [
-				{ label: 'Draft V4 from concept', text: 'Draft a V4 show from concept' },
-				{ label: 'Analyze show flow', text: 'Analyze show flow and pacing' },
-				{ label: 'Suggest transitions', text: 'Suggest transitions for this show' },
-				{ label: 'What do you see?', text: 'What do you see?' }
-			]
-		},
-		master: {
-			placeholder: 'Check broadcast readiness, HLS status, or jump stations…',
-			actions: [
-				{ label: 'Broadcast status', text: 'Check broadcast readiness and HLS status' },
-				{ label: 'Night overview', text: 'Show night overview' },
-				{ label: 'Open Compiler', text: 'Open Show Compiler' },
-				{ label: 'Open SIGNAL', text: 'Open SIGNAL' }
-			]
-		},
-		signal: {
-			placeholder: 'Research cast, inspect ontology, sync handles, or open Flipper…',
-			actions: [
-				{ label: 'SIGNAL overview', text: 'Inspect SIGNAL overview' },
-				{ label: 'Entity ontology', text: 'Inspect SIGNAL entity ontology' },
-				{ label: 'Sync handles → Brand', text: 'Sync verified SIGNAL handles to Brand Review' },
-				{ label: 'Open Flipper', text: 'Open SIGNAL Flipper' }
-			]
-		},
-		settings: {
-			placeholder: 'Inspect system health, MCP status, or switch stations…',
-			actions: [
-				{ label: 'System health', text: 'Inspect system health and MCP status' },
-				{ label: 'Poll Showrunner', text: 'Poll Showrunner' },
-				{ label: 'Missing handles', text: 'Check missing handles' },
-				{ label: 'Open Compiler', text: 'Open Show Compiler' }
-			]
-		}
-	};
-
 	let depth = $state<OaeiDepth>('L1');
 	let draft = $state('');
 	let sending = $state(false);
@@ -300,6 +228,7 @@
 
 	const backendBadgeLabel = $derived.by(() => {
 		if (!backend) return 'Backend';
+		if (backend.provider === 'nexartis') return 'Nexartis AI Gateway';
 		if (backend.provider === 'gemini') {
 			return backend.ready ? `Gemini · ${backend.geminiModel.replace('gemini-', '')}` : 'Gemini (no key)';
 		}
@@ -392,7 +321,9 @@
 			: showActiveTurnBanner
 				? 'Co-Drive is thinking'
 				: isAiConnected
-					? 'AI assistant connected'
+					? backend?.provider === 'nexartis' && isLlmBrainActive
+						? 'Nexartis AI Gateway configured'
+						: 'AI assistant connected'
 					: 'Not connected — choose an AI assistant'
 	);
 
@@ -680,7 +611,9 @@
 				<div class="rail-title-text">
 					<div class="rail-title">Co-Drive</div>
 					<div class="rail-sub">
-						{#if isLlmBrainActive}
+						{#if backend?.provider === 'nexartis' && isLlmBrainActive}
+							Nexartis AI Gateway · Text{#if externalAgents.length > 0} + {externalAgents[0].label}{/if}
+						{:else if isLlmBrainActive}
 							Connected · {backendBadgeLabel}{#if externalAgents.length > 0} + {externalAgents[0].label}{/if}
 						{:else if externalAgents.length > 0}
 							Connected · {externalAgents.map((a) => a.label).join(', ')}
@@ -857,6 +790,7 @@
 							backendFeedback = null;
 						}}
 					>
+						<option value="nexartis">Nexartis AI Gateway (Default)</option>
 						<option value="gemini">Google Gemini (Direct)</option>
 						<option value="openrouter">OpenRouter (Multi-Model)</option>
 						<option value="local">Local Director (Fast Commands)</option>
@@ -957,7 +891,7 @@
 							type="button"
 							class="backend-btn"
 							data-testid="codrive-backend-test"
-							disabled={backendTesting || backendSaving}
+							disabled={backendTesting || backendSaving || providerDraft !== backend?.provider}
 							onclick={() => void runBackendTest()}
 						>
 							{backendTesting ? 'Testing…' : 'Test'}
@@ -1104,16 +1038,19 @@
 				{#if !isAiConnected}
 					<div class="onboarding-card" data-testid="codrive-onboarding-card">
 						<div class="onboarding-head">
-							<h3>Connect your AI assistant</h3>
+							<h2>Connect your AI assistant</h2>
 							<p>
-								Sign in with 1 click, link your desktop agent, or choose a model provider to
-								co-drive shows together.
+								Nexartis AI Gateway is the default for Co-Drive. Quick actions run locally.
 							</p>
 						</div>
 
+						{#if onOpenConnectAgent}
+							<button type="button" class="onboard-primary-btn" data-testid="codrive-quick-nexartis"
+								onclick={() => onOpenConnectAgent('brain', 'nexartis')}>Set up Nexartis AI Gateway</button>
+						{/if}
 						<!-- Path 1: 1-Click OAuth Sign-In -->
 						<div class="onboarding-section">
-							<span class="onboarding-kicker">Fastest · 1-Click Sign-In</span>
+							<span class="onboarding-kicker">Other providers · 1-Click Sign-In</span>
 							<button
 								type="button"
 								class="onboard-primary-btn"
@@ -1255,7 +1192,11 @@
 					<div class="empty-chat">
 						<p>Ready to help on <strong>{STATION_DISPLAY_NAME[activeStationKey]}</strong>.</p>
 						<p class="empty-hint">
-							Ask me to draft a show, review clips, fix labels, suggest transitions, or run QC.
+							{#if backend?.provider === 'nexartis'}
+								Ask Nexartis for show ideas or editorial advice. Use the quick actions below to control Studio.
+							{:else}
+								Ask me to draft a show, review clips, fix labels, suggest transitions, or run QC.
+							{/if}
 						</p>
 					</div>
 				{/if}
@@ -1591,6 +1532,7 @@
 
 	.rail-controls {
 		display: flex;
+		flex-wrap: wrap;
 		align-items: center;
 		justify-content: space-between;
 		gap: 8px;
@@ -2368,7 +2310,7 @@
 		background: var(--color-surface-card);
 	}
 
-	.onboarding-head h3 {
+	.onboarding-head h2 {
 		margin: 0 0 4px;
 		font-size: var(--text-sm);
 		font-weight: var(--weight-semibold);

@@ -6,6 +6,10 @@ const candidateOrigins = [
 	process.env.MEDIA_STUDIO_ORIGIN,
 	process.env.MEDIA_STUDIO_PORT ? `http://127.0.0.1:${process.env.MEDIA_STUDIO_PORT}` : null,
 	process.env.MEDIA_STUDIO_PORT ? `http://localhost:${process.env.MEDIA_STUDIO_PORT}` : null,
+	'http://127.0.0.1:5191',
+	'http://localhost:5191',
+	'http://127.0.0.1:5180',
+	'http://localhost:5180',
 	'http://localhost:5173',
 	'http://127.0.0.1:5173',
 	'http://localhost:5176',
@@ -40,9 +44,13 @@ for (const origin of candidateOrigins) {
 			signal: AbortSignal.timeout(1500)
 		});
 		if (res.ok) {
-			healthResponse = res;
-			healthBody = await res.json();
-			break;
+			const parsed = await res.json().catch(() => null);
+			const svc = parsed?.data?.service;
+			if (svc === 'musicvideoshow-media-studio' || svc === 'showrunner-media-studio') {
+				healthResponse = res;
+				healthBody = parsed;
+				break;
+			}
 		}
 	} catch (err) {
 		healthError = err;
@@ -58,6 +66,23 @@ if (healthResponse && healthBody) {
 		healthBody?.data?.service ? `service=${healthBody.data.service}` : 'service_identity_missing'
 	]);
 	checks.push(['local runtime', healthBody?.data?.runtime === 'local']);
+	// A working API can still serve a broken SvelteKit page. Probe the same origin.
+	try {
+		const page = await fetch(new URL('/', healthResponse.url), {
+			headers: { accept: 'text/html' },
+			redirect: 'error',
+			signal: AbortSignal.timeout(15_000)
+		});
+		const html = /^text\/html(?:;|$)/i.test(page.headers.get('content-type') ?? '');
+		checks.push([
+			'Studio page',
+			page.status === 200 && html,
+			`HTTP ${page.status}${html ? '' : ' (expected HTML)'}`
+		]);
+		await page.body?.cancel();
+	} catch (err) {
+		checks.push(['Studio page', false, err instanceof Error ? err.message : String(err)]);
+	}
 } else {
 	checks.push([
 		'loopback health',

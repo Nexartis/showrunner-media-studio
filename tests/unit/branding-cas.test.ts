@@ -104,3 +104,14 @@ describe('branding review compare-and-set', () => {
 		expect(preserved.isPremiere).toBe(true);
 	});
 });
+
+it('stores the explicit platform when an old label has a different default', () => {
+	const { runtime, input } = fields();
+	const row = saveBrandingReview(runtime, {
+		...input,
+		handle: 'X: @example',
+		platform: 'YT',
+		expectedUpdatedAt: null
+	});
+	expect(row.platform).toBe('X');
+});

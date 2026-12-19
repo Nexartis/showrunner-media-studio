@@ -6,7 +6,7 @@ We welcome pull requests, bug reports, packaging improvements, and new broadcast
 ## Local Development (Zero Cloud Secrets Required)
 
 1. Fork and clone the repository.
-2. Check prerequisites: **Node.js `>= 22.17`**, **pnpm `10+`**, **FFmpeg / FFprobe** (with `drawtext` support for branding overlays), and optional **Deno `v2.x`** for desktop shell builds/tests.
+2. Check prerequisites: **Node.js `>= 22.19.0`**, **pnpm `10+`**, **FFmpeg / FFprobe** (with `drawtext` support for branding overlays), and optional **Deno `v2.x`** for desktop shell builds/tests.
 3. Install dependencies from the public npm registry:
    ```bash
    pnpm install

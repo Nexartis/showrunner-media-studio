@@ -48,7 +48,108 @@ function fixture(prefix = 'handoff-') {
 	};
 }
 
+function publicationFixture() {
+	const { handoff, root, wheel } = fixture();
+	return {
+		root,
+		wheel,
+		handoff: {
+			...handoff,
+			compilation: { artifact: { ...handoff.compilation.artifact, totalDurationSeconds: 30.5 } },
+			wheelUpload: { ...handoff.wheelUpload, localPath: wheel, durationSeconds: 30 },
+			publish: {
+				operation: 'broadcast.publish_playlist',
+				body: { playlistId: '<from saveCompilation response>', channelId: 'channel-dev' },
+				idempotencyKey: 'aimvs-wheel-abc123-publish'
+			}
+		}
+	};
+}
+
+const broadcastDid = 'did:webvh:dev.ocmeregistry.com:broadcast:fixture';
+const playlistId = 'did:webvh:dev.ocmeregistry.com:playlist:fixture';
+
+function receipt() {
+	return {
+		structuredContent: {
+			status: 200,
+			data: {
+				success: true,
+				deferred: false,
+				data: {
+					playlistId,
+					channelId: 'channel-dev',
+					broadcast: { id: broadcastDid, broadcastDid, channelId: 'channel-dev' }
+				}
+			}
+		}
+	};
+}
+
 describe('OCME playlist handoff validation', () => {
+	it('accepts the upload path and duration carried by the new handoff and verifies the exact MCP receipt', () => {
+		const { handoff, root } = publicationFixture();
+		expect(validateHandoff(handoff, { uploadRoots: [root] }).valid).toBe(true);
+		expect(validateHandoff(handoff, {
+			uploadRoots: [root], playlistId, publicationReceipt: receipt()
+		})).toEqual({ valid: true, errors: [], warnings: [] });
+	});
+
+	it('refuses conflicting upload aliases and an altered duration', () => {
+		const { handoff, root, wheel } = publicationFixture();
+		handoff.wheelUpload.localPath = join(root, 'alias.mp4');
+		symlinkSync(wheel, handoff.wheelUpload.localPath);
+		handoff.wheelUpload.durationSeconds = 31;
+		expect(validateHandoff(handoff, { uploadRoots: [root] }).errors).toEqual(
+			expect.arrayContaining(['wheel_path_alias_mismatch', 'wheel_duration_invalid'])
+		);
+	});
+
+	it('refuses inline publication, a deployment-managed override, and execution flags', () => {
+		const { handoff, root } = publicationFixture();
+		handoff.saveCompilation.publishToBroadcaster = true;
+		const override = { ...handoff.publish, body: { ...handoff.publish.body, broadcasterDid: 'legacy' } };
+		expect(validateHandoff({ ...handoff, publish: override }, { uploadRoots: [root] }).errors).toEqual(
+			expect.arrayContaining(['inline_publish_unsupported', 'publish_descriptor_invalid'])
+		);
+		expect(validateHandoff({ ...handoff, publish: { ...handoff.publish, confirm: true, dryRun: false } }, {
+			uploadRoots: [root]
+		}).errors).toContain('publish_descriptor_invalid');
+	});
+
+	it('refuses deferred, wrong-scope, and missing canonical publication receipts', () => {
+		const { handoff, root } = publicationFixture();
+		const options = { uploadRoots: [root], playlistId };
+		const badReceipts = [
+			receipt(),
+			receipt(),
+			receipt(),
+			receipt()
+		];
+		badReceipts[0].structuredContent.data.deferred = true;
+		badReceipts[1].structuredContent.data.data.playlistId = 'wrong-playlist';
+		badReceipts[2].structuredContent.data.data.channelId = 'wrong-channel';
+		badReceipts[3].structuredContent.data.data.broadcast.broadcastDid = 'not-a-did';
+		for (const publicationReceipt of [...badReceipts, { structuredContent: { status: 200 } }]) {
+			expect(validateHandoff(handoff, { ...options, publicationReceipt }).errors)
+				.toContain('publication_receipt_invalid');
+		}
+	});
+
+	it('checks a saved MCP receipt through the CLI without a live session', () => {
+		const { handoff, root } = publicationFixture();
+		const handoffPath = join(root, 'handoff.json');
+		const receiptPath = join(root, 'receipt.json');
+		writeFileSync(handoffPath, JSON.stringify(handoff));
+		writeFileSync(receiptPath, JSON.stringify(receipt()));
+		const script = fileURLToPath(new URL('../../scripts/playlist-handoff.mjs', import.meta.url));
+		const run = spawnSync(process.execPath, [
+			script, '--handoff', handoffPath, '--publication-receipt', receiptPath, '--playlist-id', playlistId, '--json'
+		], { encoding: 'utf8', env: { ...process.env, SHOWRUNNER_UPLOAD_ROOTS: root } });
+		expect(run.status).toBe(0);
+		expect(JSON.parse(run.stdout).valid).toBe(true);
+	});
+
 	it('accepts an ordered, approved handoff with an existing wheel', () => {
 		const { handoff, root } = fixture();
 		expect(validateHandoff(handoff, { uploadRoots: [root] })).toEqual({

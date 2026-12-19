@@ -249,3 +249,50 @@ test('curator sees the empty-intake guidance instead of a blank canvas', async (
 	await page.goto('/?station=branding');
 	await expect(page.getByText(/No incoming videos were found/)).toBeVisible();
 });
+
+test('filters distinguish open corrections, missing renders and excluded media', async ({
+	page
+}) => {
+	const rows = [
+		item({ decision: 'needs_correction', brandedPath: '_branded/One.mp4' }),
+		item({}, 1)
+	];
+	await page.route('**/api/branding/review', (route) =>
+		route.fulfill({
+			json: {
+				ok: true,
+				items: rows,
+				summary: { ...summary(rows), needsCorrection: 1 },
+				excluded: { audioOnly: 5, previewOnly: 1 }
+			}
+		})
+	);
+	await page.goto('/?station=branding');
+	const filters = page.getByRole('group', { name: 'Filter queue' });
+	await expect(page.getByText(/5 audio only · 1 preview only/)).toBeVisible();
+	await filters.getByRole('button', { name: /Corrections/ }).click();
+	await expect(page.getByLabel('One.mp4 title')).toHaveValue('Gold Hour');
+	await expect(page.getByText('Showing 1 of 2')).toBeVisible();
+	await filters.getByRole('button', { name: /Awaiting render/ }).click();
+	await expect(page.getByLabel('Two.mp4 title')).toHaveValue('In The Hours Between');
+	await expect(page.getByText('Showing 1 of 2')).toBeVisible();
+});
+
+test('invalid render selectors cannot expand to the whole approved library', async ({
+	baseURL,
+	request
+}) => {
+	for (const data of [
+		{ sourceShas: [] },
+		{ includePending: true },
+		{ sourceShas: ['bad'] },
+		{ sourceSha: shaOne }
+	]) {
+		const response = await request.post('/api/branding/rebrand', {
+			data,
+			headers: { origin: new URL(baseURL!).origin }
+		});
+		expect(response.status()).toBe(400);
+		expect((await response.json()).error).toBe('branding_selection_invalid');
+	}
+});

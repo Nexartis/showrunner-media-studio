@@ -1,6 +1,16 @@
 // SPDX-License-Identifier: MIT
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import {
+	mkdirSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	realpathSync,
+	rmSync,
+	statfsSync,
+	writeFileSync
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -10,6 +20,11 @@ const spawnState = vi.hoisted(() => ({
 	spawn: vi.fn()
 }));
 
+vi.mock('node:fs', async (importOriginal) => {
+	const fs = await importOriginal<typeof import('node:fs')>();
+	return { ...fs, statfsSync: vi.fn(fs.statfsSync) };
+});
+
 vi.mock('node:child_process', async (importOriginal) => ({
 	...(await importOriginal<typeof import('node:child_process')>()),
 	spawn: spawnState.spawn
@@ -18,6 +33,8 @@ vi.mock('node:child_process', async (importOriginal) => ({
 import {
 	brandingStore,
 	closeBrandingStore,
+	getActiveRebrandProtectedPaths,
+	listRebrandJobs,
 	pruneSupersededBrandedOutputs,
 	readRebrandJob,
 	startRebrandJob
@@ -52,6 +69,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+	vi.unstubAllEnvs();
 	closeBrandingStore();
 	delete process.env.MEDIA_STUDIO_BRANDING_DB_PATH;
 	delete process.env.MEDIA_STUDIO_BRANDING_JOBS_ROOT;
@@ -65,9 +83,9 @@ function runtime() {
 	return { MEDIA_STUDIO_SOURCE_ROOTS_JSON: JSON.stringify([root]) };
 }
 
-function approve(row: { sourcePath: string }) {
+function approve(row: { sourcePath: string }, sha = sourceSha256) {
 	brandingStore().upsert({
-		sourceSha256,
+		sourceSha256: sha,
 		sourcePath: row.sourcePath,
 		title: 'Gold Hour',
 		artist: 'Blake Brody',
@@ -209,43 +227,180 @@ describe('startRebrandJob persists the child exit outcome', () => {
 	});
 });
 
+describe('detached worker after Studio exits', () => {
+	// Exercise the actual batch CLI without a parent callback or media rendering.
+	function detachedRun(mode: 'failure' | 'interrupted' | 'partial' | 'completed') {
+		approve({ sourcePath });
+		const other = join(root, 'second.mp4');
+		if (mode === 'partial') {
+			writeFileSync(other, 'other');
+			approve({ sourcePath: other }, createHash('sha256').update('other').digest('hex'));
+		}
+		const { id } = startRebrandJob(runtime());
+		const job = readJobJson(id);
+		const args = spawnState.spawn.mock.calls[0][1] as string[];
+		const options = ['--import', 'tsx'];
+		if (mode === 'completed') {
+			const [{ preset }] = JSON.parse(readFileSync(job.manifestPath, 'utf8'));
+			mkdirSync(job.outDir);
+			writeFileSync(join(job.outDir, `clip__${preset}.mp4`), 'fixture');
+		} else {
+			rmSync(sourcePath);
+			if (mode === 'interrupted') {
+				// Simulate an abnormal exit before the first progress write.
+				options.push('--import', 'data:text/javascript,console.error=()=>process.exit(23)');
+			} else if (mode === 'partial') {
+				rmSync(other);
+				options.push(
+					'--import',
+					'data:text/javascript,let n=0;console.error=()=>{if(++n===2)process.exit(23)}'
+				);
+			}
+		}
+		const result = spawnSync(
+			process.execPath,
+			[...options, 'scripts/brand-showrunner-batch.mjs', ...args.slice(args.indexOf('--manifest'))],
+			{ encoding: 'utf8' }
+		);
+		expect(result.status, result.stderr).toBe(
+			mode === 'completed' ? 0 : mode === 'failure' ? 1 : 23
+		);
+		if (mode !== 'completed') writeFileSync(sourcePath, '');
+		if (mode === 'partial') {
+			writeFileSync(other, 'other');
+			expect(JSON.parse(readFileSync(job.resultsPath, 'utf8')).results).toHaveLength(1);
+		}
+		expect(readJobJson(id)).toEqual(job);
+		return job;
+	}
+
+	it.each(['failure', 'interrupted', 'partial'] as const)(
+		'allows retry after verified %s',
+		(mode) => {
+			const job = detachedRun(mode);
+			const signal = vi.spyOn(process, 'kill').mockReturnValue(true);
+			try {
+				const before = readdirSync(join(jobsRoot, job.id));
+				expect(readRebrandJob(job.id).status).toBe('failed');
+				expect(listRebrandJobs()[0].status).toBe('failed');
+				expect(getActiveRebrandProtectedPaths()).toContain(job.outDir);
+				expect(readJobJson(job.id)).toEqual(job);
+				expect(readdirSync(join(jobsRoot, job.id))).toEqual(before);
+				expect(startRebrandJob(runtime()).id).not.toBe(job.id);
+				expect(signal).not.toHaveBeenCalled();
+			} finally {
+				signal.mockRestore();
+			}
+		}
+	);
+
+	it('replays the verified completion without starting a duplicate batch', () => {
+		const job = detachedRun('completed');
+		expect(readRebrandJob(job.id).status).toBe('completed');
+		expect(startRebrandJob(runtime()).id).toBe(job.id);
+		expect(spawnState.spawn).toHaveBeenCalledTimes(1);
+		expect(getActiveRebrandProtectedPaths()).toEqual([]);
+	});
+
+	it('retains protection on changed manifests, results, launch identity or missing proof', () => {
+		const job = detachedRun('failure');
+		const dir = join(jobsRoot, job.id);
+		for (const [path, substitute] of [
+			[job.manifestPath, readFileSync(job.manifestPath, 'utf8') + ' '],
+			[job.resultsPath, JSON.stringify({ ok: 1, failed: 0 })],
+			[join(dir, 'job.json'), JSON.stringify({ ...job, startedAt: '2026-01-01T00:00:00Z' })],
+			[join(dir, 'worker-exit.json'), '{']
+		]) {
+			const bytes = readFileSync(path);
+			writeFileSync(path, substitute);
+			expect(readRebrandJob(job.id).status).toBe('running');
+			expect(getActiveRebrandProtectedPaths()).toContain(job.outDir);
+			writeFileSync(path, bytes);
+		}
+		rmSync(join(dir, 'worker-exit.json'));
+		expect(listRebrandJobs()[0].status).toBe('running');
+		expect(startRebrandJob(runtime()).id).toBe(job.id);
+	});
+});
+
 describe('branding disk hygiene and pre-flight free-space guard', () => {
-	it('prunes strictly superseded _branded_curated_* files while preserving newest renders, raw originals, and active jobs', () => {
-		const rawOriginal = join(root, 'alpha.mp4');
-		writeFileSync(rawOriginal, 'raw-original');
+	function sameLabelCopies() {
+		const oldDir = join(root, '_branded_curated_20260101000000-old');
+		const newDir = join(root, '_branded_curated_20260102000000-new');
+		mkdirSync(oldDir);
+		mkdirSync(newDir);
+		const original = join(oldDir, 'clip__collection-standard.mp4');
+		const growing = join(newDir, 'clip__collection-standard.mp4');
+		const empty = join(newDir, 'clip__bumper.mp4');
+		writeFileSync(original, 'complete master');
+		writeFileSync(growing, 'partial');
+		writeFileSync(empty, '');
+		return {
+			newDir,
+			assertUnchanged() {
+				expect(readFileSync(original, 'utf8')).toBe('complete master');
+				expect(readFileSync(growing, 'utf8')).toBe('partial');
+				expect(readFileSync(empty, 'utf8')).toBe('');
+			}
+		};
+	}
 
-		const oldDir = join(root, '_branded_curated_20261201000000-old1');
-		const midDir = join(root, '_branded_curated_20261202000000-mid2');
-		const newDir = join(root, '_branded_curated_20261203000000-new3');
-		const activeDir = join(root, '_branded_curated_20261200000000-active');
-		mkdirSync(oldDir, { recursive: true });
-		mkdirSync(midDir, { recursive: true });
-		mkdirSync(newDir, { recursive: true });
-		mkdirSync(activeDir, { recursive: true });
+	it.each(['0', '1'])(
+		'keeps matching files regardless of age or activity (disabled=%s)',
+		(mode) => {
+			vi.stubEnv('MEDIA_STUDIO_DISABLE_AUTOPILOT', mode);
+			const copies = sameLabelCopies();
+			for (const dirs of [[copies.newDir], []]) {
+				expect(pruneSupersededBrandedOutputs(root, dirs)).toEqual({
+					removedFiles: 0,
+					removedDirs: 0,
+					reclaimedBytes: 0
+				});
+			}
+			copies.assertUnchanged();
+		}
+	);
 
-		// alpha rendered in old, mid, and new -> only new should survive
-		writeFileSync(join(oldDir, 'alpha__collection-standard.mp4'), 'old-alpha');
-		writeFileSync(join(midDir, 'alpha__collection-standard.mp4'), 'mid-alpha');
-		writeFileSync(join(newDir, 'alpha__bumper.mp4'), 'new-alpha-bumper');
-		// beta rendered only in mid -> must survive!
-		writeFileSync(join(midDir, 'beta__collection-standard.mp4'), 'only-beta');
-		// zero-byte artifact in oldDir -> removed
-		writeFileSync(join(oldDir, 'gamma__collection-standard.mp4'), '');
-		// activeDir owned by a running batch -> untouched even if older name
-		writeFileSync(join(activeDir, 'alpha__collection-standard.mp4'), 'active-alpha');
+	it.each([
+		['1', 0, 'completed'],
+		['0', 0, 'completed'],
+		['0', 1, 'completed_with_errors']
+	] as const)(
+		'retains old copies and receipts on exit (disabled=%s, code=%i)',
+		(mode, code, status) => {
+			vi.stubEnv('MEDIA_STUDIO_DISABLE_AUTOPILOT', mode);
+			const copies = sameLabelCopies();
+			approve({ sourcePath });
+			if (code === 1) {
+				const other = join(root, 'other.mp4');
+				writeFileSync(other, 'other clip');
+				approve({ sourcePath: other }, createHash('sha256').update('other clip').digest('hex'));
+			}
+			const started = startRebrandJob(runtime());
+			expect(started.itemCount).toBe(1 + code);
+			const receipt = join(jobsRoot, started.id, 'results.json');
+			const evidence = JSON.stringify({ ok: 1, failed: code });
+			writeFileSync(receipt, evidence);
+			spawnState.handlers.exit(code, null);
+			expect(readJobJson(started.id).status).toBe(status);
+			expect(readFileSync(receipt, 'utf8')).toBe(evidence);
+			copies.assertUnchanged();
+		}
+	);
 
-		const result = pruneSupersededBrandedOutputs(root, [activeDir]);
-		expect(result.removedFiles).toBe(3); // old alpha, mid alpha, zero-byte gamma
-		expect(result.removedDirs).toBe(1); // oldDir became empty
-		expect(readdirSync(root)).toContain('alpha.mp4');
-		expect(readFileSync(rawOriginal, 'utf8')).toBe('raw-original');
-		expect(readdirSync(newDir)).toEqual(['alpha__bumper.mp4']);
-		expect(readdirSync(midDir)).toEqual(['beta__collection-standard.mp4']);
-		expect(readdirSync(activeDir)).toEqual(['alpha__collection-standard.mp4']);
-		expect(readdirSync(root)).not.toContain('_branded_curated_20261201000000-old1');
+	it('keeps files and blocks a new render if free space cannot be verified', () => {
+		approve({ sourcePath });
+		const copies = sameLabelCopies();
+		vi.mocked(statfsSync).mockImplementationOnce(() => {
+			throw new Error('disk unavailable');
+		});
+		expect(() => startRebrandJob(runtime())).toThrow(/verify free disk space/i);
+		expect(spawnState.spawn).not.toHaveBeenCalled();
+		copies.assertUnchanged();
 	});
 
 	it('refuses to start a rebrand job with 507 insufficient_disk_space when free space is below floor', () => {
+		const copies = sameLabelCopies();
 		approve({ sourcePath });
 		// Set an impossibly high minimum (1 exabyte) to trigger pre-flight guard deterministically
 		process.env.MEDIA_STUDIO_MIN_FREE_DISK_BYTES = String(1e18);
@@ -260,5 +415,29 @@ describe('branding disk hygiene and pre-flight free-space guard', () => {
 		expect((thrown as BrandingReviewError).code).toBe('insufficient_disk_space');
 		expect((thrown as BrandingReviewError).status).toBe(507);
 		expect(spawnState.spawn).not.toHaveBeenCalled();
+		copies.assertUnchanged();
 	});
+});
+
+it('rejects an empty selection even if approvals exist', () => {
+	approve({ sourcePath });
+	expect(() => startRebrandJob(runtime(), [])).toThrow(/Select one or more/u);
+	expect(spawnState.spawn).not.toHaveBeenCalled();
+});
+
+it('prevents an old saved approval from rendering a protected duplicate on a linked Mac', () => {
+	approve({ sourcePath });
+	vi.stubEnv('MEDIA_STUDIO_DB_PATH', join(root, 'control-plane.db'));
+	vi.stubEnv('MEDIA_STUDIO_DESKTOP_RUNTIME', '1');
+	try {
+		writeFileSync(
+			join(root, 'director-intake.json'),
+			JSON.stringify({ enabled: true, brandAimv: true })
+		);
+		writeFileSync(join(root, 'director-preview-only.json'), JSON.stringify([sourceSha256]));
+		expect(() => startRebrandJob(runtime(), [sourceSha256])).toThrow(/preview only/u);
+		expect(spawnState.spawn).not.toHaveBeenCalled();
+	} finally {
+		vi.unstubAllEnvs();
+	}
 });

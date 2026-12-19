@@ -4,14 +4,15 @@
 // Co-Drive Self-Evolution & Delivery Plane (`self-evolution.ts`).
 // Gives the Co-Drive Agent structured, path-confined, receipt-audited capabilities to:
 //   1. Inspect & search the studio codebase (read tier)
-//   2. Check out isolated `git worktree` workspaces on `codrive/<slug>` (codrive_safe)
-//   3. Apply surgical patches / new files with secret & SPDX containment (codrive_safe)
-//   4. Run the canonical 5-gate verification battery & bind a verified tree digest (codrive_safe)
-//   5. Commit single-intent improvements inside the isolated worktree (codrive_safe)
+//   2. Check out isolated `git worktree` workspaces on `codrive/<slug>` (operator_confirm)
+//   3. Apply surgical patches / new files with secret & SPDX containment (operator_confirm)
+//   4. Run the canonical 5-gate verification battery & bind a verified tree digest (operator_confirm)
+//   5. Commit single-intent improvements inside the isolated worktree (operator_confirm)
 //   6. Open audited GitHub Pull Requests to `dev` (operator_confirm, requires verified HEAD)
 //   7. Build, sign, install, relaunch & health-verify desktop updates via detached handoff
 //      with automatic backup rollback on failure (operator_confirm, requires verified HEAD)
 
+import { workstationStateDir } from '../working-storage-plan.ts';
 import { execFile, spawn } from 'node:child_process';
 import {
 	existsSync,
@@ -33,6 +34,7 @@ const SLUG_RE = /^[a-z0-9][a-z0-9-]{1,48}$/u;
 const PROTECTED_BRANCHES = new Set(['main', 'master', 'dev', 'production', 'prod']);
 const BLOCKED_PATH_PATTERNS = [
 	/(?:^|\/)\.git(?:\/|$)/iu,
+	/(?:^|\/)node_modules(?:\/|$)/iu,
 	/(?:^|\/)\.env(?:\.|$)/iu,
 	/(?:^|\/)showrunner-connection\.json$/iu,
 	/(?:^|\/)mcp_config\.json$/iu,
@@ -160,7 +162,7 @@ export function resolveSigningWorkspaceRoot(
 }
 
 function selfDevDataDir(runtimeEnv: Record<string, unknown> = { ...process.env }): string {
-	return join(dirname(resolveArtifactRoot(runtimeEnv)), 'self-dev');
+	return join(workstationStateDir(resolveArtifactRoot(runtimeEnv)), 'self-dev');
 }
 
 function selfDevWorktreesRoot(runtimeEnv: Record<string, unknown> = { ...process.env }): string {
@@ -236,17 +238,47 @@ export function resolveContainedRepoPath(rootDir: string, relPath: string): { ab
 	if (!rel || rel.startsWith('..') || isAbsolute(rel)) {
 		throw new SelfEvolutionError('path_outside_workspace', `Path escapes workspace boundary: ${relPath}`, 403);
 	}
-	if (existsSync(resolved)) {
-		const stat = lstatSync(resolved);
-		if (stat.isSymbolicLink()) {
-			const target = realpathSync(resolved);
+	const normalizedRel = rel.split(sep).join('/');
+	for (const re of BLOCKED_PATH_PATTERNS) {
+		if (re.test(normalizedRel)) {
+			throw new SelfEvolutionError(
+				'sensitive_path_blocked',
+				`Access to protected or secret path is forbidden: ${normalizedRel}`,
+				403
+			);
+		}
+	}
+	// Walk every existing prefix (including dangling leaf symlinks) to reject ancestor symlink escapes.
+	const leafStat = lstatSync(resolved, { throwIfNoEntry: false });
+	if (leafStat?.isSymbolicLink() && !existsSync(resolved)) {
+		throw new SelfEvolutionError('symlink_escapes_workspace', `Dangling symlink is not allowed: ${relPath}`, 403);
+	}
+	let cursor = resolved;
+	while (cursor !== realRoot) {
+		const st = lstatSync(cursor, { throwIfNoEntry: false });
+		if (st) {
+			const target = realpathSync(cursor);
 			const targetRel = relative(realRoot, target);
 			if (targetRel.startsWith('..') || isAbsolute(targetRel)) {
 				throw new SelfEvolutionError('symlink_escapes_workspace', `Symlink escapes workspace boundary: ${relPath}`, 403);
 			}
+			const canonicalRel = targetRel.split(sep).join('/');
+			for (const re of BLOCKED_PATH_PATTERNS) {
+				if (canonicalRel && re.test(canonicalRel)) {
+					throw new SelfEvolutionError(
+						'sensitive_path_blocked',
+						`Access to protected or secret path is forbidden: ${canonicalRel}`,
+						403
+					);
+				}
+			}
+			break;
 		}
+		const parent = dirname(cursor);
+		if (parent === cursor) break;
+		cursor = parent;
 	}
-	return { absPath: resolved, relPath: rel.split(sep).join('/') };
+	return { absPath: resolved, relPath: normalizedRel };
 }
 
 export function buildDevToolEnv(extraEnv: Record<string, string> = {}): NodeJS.ProcessEnv {
@@ -465,7 +497,7 @@ export async function checkoutSelfDevWorkspace(
 	}
 
 	const baseRef = input.baseRef?.trim() || 'HEAD';
-	if (/[^a-zA-Z0-9._/-]/u.test(baseRef)) {
+	if (/[^a-zA-Z0-9._/-]/u.test(baseRef) || baseRef.startsWith('-') || baseRef.includes('..')) {
 		throw new SelfEvolutionError('invalid_base_ref', `Invalid git ref: ${baseRef}`);
 	}
 
@@ -676,7 +708,7 @@ export async function diffSelfDevWorkspace(
 	const repoRoot = resolveStudioRepoRoot(runtimeEnv);
 	const { dir, slug } = resolveWorktreeDir(input.workspaceSlug, repoRoot, runtimeEnv, true);
 	const baseRef = input.baseRef?.trim() || 'HEAD';
-	if (/[^a-zA-Z0-9._/-]/u.test(baseRef)) {
+	if (/[^a-zA-Z0-9._/-]/u.test(baseRef) || baseRef.startsWith('-') || baseRef.includes('..')) {
 		throw new SelfEvolutionError('invalid_base_ref', `Invalid git ref: ${baseRef}`);
 	}
 	const [statusRes, statRes, diffRes, logRes] = await Promise.all([
@@ -953,11 +985,11 @@ export async function launchSelfUpdateInstall(
 			412
 		);
 	}
-	const handoffScript = join(dir, 'scripts', 'self-update-handoff.mjs');
+	const handoffScript = join(repoRoot, 'scripts', 'self-update-handoff.mjs');
 	if (!existsSync(handoffScript)) {
 		throw new SelfEvolutionError(
 			'updater_script_missing',
-			'scripts/self-update-handoff.mjs is missing in the target worktree.',
+			'scripts/self-update-handoff.mjs is missing in the Studio repository.',
 			412
 		);
 	}

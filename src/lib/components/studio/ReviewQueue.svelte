@@ -12,6 +12,7 @@
 	} from '$lib/review-queue/contracts';
 	import { Badge, Button } from '$lib/components/ui';
 	import { errorMessage } from '$lib/studio/shared';
+	import { releaseMediaOnDestroy } from '$lib/studio/media-cleanup';
 
 	interface Props {
 		embedded?: boolean;
@@ -29,7 +30,7 @@
 	let notes = $state('');
 	let reasonCode = $state('brand-fit');
 	let timecodeText = $state('');
-	let announcement = $state('Opening the durable review queue.');
+	let announcement = $state('Loading clips for review…');
 	let revisionBusy = $state(false);
 
 	const visibleItems = $derived(filterReviewQueue(items, filter, latestBatchOnly));
@@ -348,9 +349,7 @@
 		{#if !loadError}
 			<section class="empty">
 				<h2>No processed candidates yet</h2>
-				<p>
-					Import or generate a rights-cleared source in Studio, then return here after finishing.
-				</p>
+				<p>Finish a cleared clip in AI Bumper, then come back to review it here.</p>
 			</section>
 		{/if}
 	{:else}
@@ -396,7 +395,12 @@
 						<article>
 							<h3>Custodied source</h3>
 							{#if selected.job.rawArtifact}
-								<video controls preload="metadata" src={selected.job.rawArtifact.mediaUrl}>
+								<video
+									use:releaseMediaOnDestroy
+									controls
+									preload="metadata"
+									src={selected.job.rawArtifact.mediaUrl}
+								>
 									<track kind="captions" />
 								</video>
 								<code>{selected.job.rawArtifact.sha256}</code>
@@ -407,7 +411,12 @@
 						<article>
 							<h3>Finished delivery</h3>
 							{#if selected.job.deliveryArtifact}
-								<video controls preload="metadata" src={selected.job.deliveryArtifact.mediaUrl}>
+								<video
+									use:releaseMediaOnDestroy
+									controls
+									preload="metadata"
+									src={selected.job.deliveryArtifact.mediaUrl}
+								>
 									<track kind="captions" />
 								</video>
 								<code>{selected.job.deliveryArtifact.sha256}</code>

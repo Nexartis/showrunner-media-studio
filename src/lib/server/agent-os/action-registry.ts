@@ -11,10 +11,12 @@
 // virtual spotlight cursors, and mints durable OAEI L1/L2/L3 receipts.
 
 import { execFile } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, realpathSync, statSync } from 'node:fs';
+import { copyFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
+import { areWebvhDidsEquivalent } from '../../did/ocme-did';
 import { coinReceiptId } from '../../platform/contracts/receipts';
 import {
 	approveArticle,
@@ -57,7 +59,7 @@ import {
 	startRebrandJob,
 	validateBrandingReviews
 } from '../branding-service';
-import { BRANDING_DECISIONS } from '../branding-reviews';
+import { BRANDING_CONTENT_TAGS, BRANDING_CONTEXT_FLAGS, BRANDING_DECISIONS } from '../branding-reviews';
 import {
 	listCreatorAttributions,
 	normalizeAttributionHandle,
@@ -94,6 +96,7 @@ import {
 } from '../showrunner-downloads';
 import { getEmbeddedSignalRuntime, resolveSignalProviderEnv } from '../signal-runtime';
 import { createDesktopSignalEmbedder } from '../catalog-intelligence/knowledge-graph-bridge';
+import { workingStorageStatus } from '../working-storage';
 import {
 	addOrUpdateStorageLocation,
 	discoverMountedVolumesAsync,
@@ -221,11 +224,34 @@ async function callCompilerEngine<T extends Record<string, any> = Record<string,
 		data = null;
 	}
 	if (!res.ok || data?.ok === false) {
-		throw new Error(
+		const err = new Error(
 			String(data?.message ?? data?.error ?? `Show Compiler HTTP ${res.status} on ${subPath}`)
-		);
+		) as Error & { status?: number; code?: string; data?: Record<string, any> | null };
+		err.status = res.status;
+		if (typeof data?.error === 'string') err.code = data.error;
+		err.data = data;
+		throw err;
 	}
 	return (data ?? {}) as T;
+}
+
+async function formatCompDisplayLabel(
+	ctx: { runtimeEnv: Record<string, unknown> },
+	compId: string
+): Promise<string> {
+	try {
+		const state = await callCompilerEngine<{
+			comps?: Array<{ id?: string; title?: string; name?: string }>;
+		}>(ctx, 'state');
+		const match = (state.comps ?? []).find((c) => c?.id === compId);
+		const title =
+			(typeof match?.title === 'string' && match.title.trim()) ||
+			(typeof match?.name === 'string' && match.name.trim()) ||
+			'';
+		return title ? `"${title}" (${compId})` : compId;
+	} catch {
+		return compId;
+	}
 }
 
 function makeAction<Schema extends z.ZodType>(spec: {
@@ -233,12 +259,17 @@ function makeAction<Schema extends z.ZodType>(spec: {
 	family: StudioActionDefinition['family'];
 	description: string;
 	authorityTier: AuthorityTier;
+	/** Require operator confirmation even in autopilot mode (never bypassed while not observing). */
+	alwaysConfirm?: boolean;
 	drivesUi?: boolean;
 	timeoutMs?: number;
 	spotlightTarget?: (
 		args: z.output<Schema>
 	) => { target?: string; itemId?: string; caption: string } | null;
-	approvalPrompt?: (args: z.output<Schema>) => { title: string; question: string };
+	approvalPrompt?: (
+		args: z.output<Schema>,
+		ctx: { runtimeEnv: Record<string, unknown> }
+	) => { title: string; question: string } | Promise<{ title: string; question: string }>;
 	schema: Schema;
 	execute: (
 		args: z.output<Schema>,
@@ -364,9 +395,13 @@ function makeAction<Schema extends z.ZodType>(spec: {
 				return { ok: false, receipt, error: { code: 'operator_holds_wheel', message: msg } };
 			}
 
-			// Authority Check 3: High-impact actions in Co-Drive mode require single-use,
-			// argument-bound, agent-bound 1-click OAEI approval.
-			if (spec.authorityTier === 'operator_confirm' && drivingState.drivingMode === 'codrive') {
+			// Authority Check 3: High-impact actions require single-use, argument-bound,
+			// agent-bound 1-click OAEI approval in Co-Drive mode, and never bypass when `alwaysConfirm` is set.
+			if (
+				spec.authorityTier === 'operator_confirm' &&
+				(drivingState.drivingMode === 'codrive' ||
+					(spec.alwaysConfirm === true && drivingState.drivingMode !== 'observe'))
+			) {
 				if (ctx.approvedPromptId) {
 					const isApproved = hub.consumeApprovedPrompt(
 						ctx.approvedPromptId,
@@ -398,7 +433,7 @@ function makeAction<Schema extends z.ZodType>(spec: {
 						};
 					}
 				} else {
-					const promptMeta = spec.approvalPrompt?.(parsed.data) ?? {
+					const promptMeta = (await spec.approvalPrompt?.(parsed.data, { runtimeEnv })) ?? {
 						title: `Approve ${spec.name}`,
 						question: `${ctx.agentLabel} wants to run ${spec.name}. Approve to proceed?`
 					};
@@ -1095,6 +1130,9 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 							title: z.string().max(240).optional(),
 							creatorName: z.string().max(200).optional(),
 							creatorEmail: z.string().max(200).optional(),
+							creatorDid: z.string().max(240).optional(),
+							description: z.string().max(4000).optional(),
+							keywords: z.array(z.string().max(256)).max(256).optional(),
 							genre: z.string().max(120).optional(),
 							sourceType: z.enum(['showrunner', 'ocmeco']).optional().default('showrunner'),
 							sourceBaseUrl: z.string().max(400).optional(),
@@ -1120,6 +1158,9 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 						title: entry.title ?? '',
 						creatorName: entry.creatorName,
 						creatorEmail: entry.creatorEmail,
+						creatorDid: entry.creatorDid,
+						description: entry.description,
+						keywords: entry.keywords,
 						genre: entry.genre,
 						sourceType: entry.sourceType,
 						sourceBaseUrl: entry.sourceBaseUrl,
@@ -1211,7 +1252,9 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 						const configured = resolveConfiguredSources(session).find(
 							(s) =>
 								s.type === 'showrunner' &&
-								((targetDid && s.showrunnerDid === targetDid) ||
+								((targetDid &&
+									(s.showrunnerDid === targetDid ||
+										areWebvhDidsEquivalent(s.showrunnerDid, targetDid))) ||
 									(targetSlug && s.slug.toLowerCase() === targetSlug.toLowerCase()))
 						);
 						if (configured) {
@@ -1498,10 +1541,16 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 						.toLowerCase()
 						.includes(needle);
 				});
+				const excluded = list.excluded ?? { audioOnly: 0, previewOnly: 0 };
+				const excludedParts: string[] = [];
+				if (excluded.previewOnly > 0) excludedParts.push(`${excluded.previewOnly} preview-only`);
+				if (excluded.audioOnly > 0) excludedParts.push(`${excluded.audioOnly} audio-only`);
+				const excludedNote = excludedParts.length ? `; excluded ${excludedParts.join(', ')}` : '';
 				return {
-					layer1: `Loaded ${items.length} video(s) (summary: ${list.summary.approved}/${list.summary.total} approved).`,
+					layer1: `Loaded ${items.length} video(s) (summary: ${list.summary.approved}/${list.summary.total} approved${excludedNote}).`,
 					data: {
 						summary: list.summary,
+						excluded,
 						matchedCount: items.length,
 						items: items.slice(0, args.limit).map((i) => ({
 							sourceSha256: i.sourceSha256,
@@ -1541,8 +1590,10 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 				title: z.string().trim().min(1).max(200).optional(),
 				artist: z.string().trim().min(1).max(200).optional(),
 				handle: z.string().max(160).optional(),
-				template: z.enum(['collection-standard', 'music-video', 'bumper']).optional(),
+				template: z.enum(['collection-standard', 'short-episodic', 'music-video', 'bumper']).optional(),
 				isPremiere: z.boolean().optional(),
+				contentTags: z.array(z.enum(BRANDING_CONTENT_TAGS)).optional(),
+				dismissedFlags: z.array(z.enum(BRANDING_CONTEXT_FLAGS)).optional(),
 				decision: z.enum(BRANDING_DECISIONS).optional(),
 				note: z.string().max(2000).optional()
 			}),
@@ -1573,11 +1624,17 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 					platform,
 					template: args.template ?? current.label.template ?? 'collection-standard',
 					...(args.isPremiere !== undefined ? { isPremiere: args.isPremiere } : {}),
+					...(args.contentTags !== undefined ? { contentTags: args.contentTags } : {}),
+					...(args.dismissedFlags !== undefined ? { dismissedFlags: args.dismissedFlags } : {}),
 					decision: args.decision ?? current.decision,
 					note: args.note ?? current.note,
 					reviewerName: agentLabel,
 					expectedUpdatedAt: current.updatedAt
 				});
+
+				if (saved.decision === 'approved') {
+					getShowrunnerAutopilot().scheduleBrandedUploadSync();
+				}
 
 				hub.dispatchUiCommand({
 					agentId,
@@ -1665,15 +1722,18 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 			approvalPrompt: (args) => ({
 				title: 'Start FFmpeg Re-Brand Batch',
 				question: args.sourceShas?.length
-					? `Re-brand ${args.sourceShas.length} video(s) with collection-standard lower-thirds?`
+					? `Re-brand ${args.sourceShas.length} video(s)${args.includeNeedsCorrection ? ' (including needs-correction)' : ''} with collection-standard lower-thirds?`
 					: 'Re-brand all approved videos with collection-standard lower-thirds?'
 			}),
 			schema: z
 				.object({
-					sourceShas: z.array(z.string().regex(/^[a-f0-9]{64}$/u)).optional(),
+					sourceShas: z.array(z.string().regex(/^[a-f0-9]{64}$/u)).min(1).optional(),
 					includeNeedsCorrection: z.boolean().default(false)
 				})
-				.strict(),
+				.strict()
+				.refine((v) => !v.includeNeedsCorrection || v.sourceShas !== undefined, {
+					message: 'includeNeedsCorrection requires an explicit sourceShas list.'
+				}),
 			async execute(args, { runtimeEnv, hub, agentId, agentLabel }) {
 				const job = startRebrandJob(runtimeEnv, args.sourceShas, {
 					includeNeedsCorrection: args.includeNeedsCorrection
@@ -2856,6 +2916,8 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 				minAirings: z.number().int().min(0).optional(),
 				favoritesOnly: z.boolean().optional(),
 				onlyAvailableOnDisk: z.boolean().optional(),
+				excludePremieres: z.boolean().optional(),
+				excludeTags: z.array(z.string().max(60)).optional(),
 				sortBy: z.enum(['title', 'most_played', 'least_played', 'bpm', 'energy', 'duration']).optional().default('title'),
 				limit: z.number().int().min(1).max(150).optional().default(30)
 			}),
@@ -2905,6 +2967,18 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 				if (args.favoritesOnly) items = items.filter((it) => it.isFavorite === true);
 				if (args.onlyAvailableOnDisk) {
 					items = items.filter((it) => typeof it.path === 'string' && it.path.length > 0 && existsSync(it.path));
+				}
+				if (args.excludePremieres === true) {
+					items = items.filter((it) => it.isPremiere !== true && !(it.tags ?? []).includes('premiere'));
+				}
+				if (args.excludeTags && args.excludeTags.length > 0) {
+					const excluded = new Set(args.excludeTags.map((t) => t.trim().toLowerCase()).filter(Boolean));
+					items = items.filter((it) => {
+						const itemTags = [...(it.tags ?? []), ...(it.contentTags ?? [])].map((t: unknown) =>
+							String(t).toLowerCase()
+						);
+						return !itemTags.some((t) => excluded.has(t));
+					});
 				}
 
 				items.sort((a, b) => {
@@ -2984,7 +3058,7 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 			async execute(_args, ctx) {
 				const [catalog, contextual, enriched] = await Promise.all([
 					callCompilerEngine<{ items?: Array<Record<string, any>> }>(ctx, 'catalog'),
-					callCompilerEngine<Record<string, any>>(ctx, 'contextual-catalog').catch(() => null),
+					callCompilerEngine<Record<string, any>>(ctx, 'contextual-catalog?cachedOnly=1').catch(() => null),
 					callCompilerEngine<Record<string, any>>(ctx, 'enriched-metadata').catch(() => null)
 				]);
 				const items = Array.isArray(catalog.items) ? catalog.items : [];
@@ -3676,16 +3750,20 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 			description:
 				'Permanently delete a Show Compiler compilation from the lineup (operator confirmed).',
 			authorityTier: 'operator_confirm',
+			alwaysConfirm: true,
 			drivesUi: true,
 			spotlightTarget: (args) => ({
 				target: 'station-compiler',
 				itemId: args.compId,
 				caption: `Deleting ${args.compId}`
 			}),
-			approvalPrompt: (args) => ({
-				title: `Delete Compilation ${args.compId}`,
-				question: `Permanently delete compilation ${args.compId} from the Show Compiler lineup?`
-			}),
+			approvalPrompt: async (args, ctx) => {
+				const label = await formatCompDisplayLabel(ctx, args.compId);
+				return {
+					title: `Delete ${label}`,
+					question: `Permanently delete compilation ${label} from the Show Compiler lineup?`
+				};
+			},
 			schema: z
 				.object({
 					compId: z.string().regex(/^comp-\d{2}$/u)
@@ -3749,6 +3827,7 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 			description:
 				'Edit a compilation’s running order directly: insert a clip/bumper, remove a cue by index or itemId, move a cue between positions, replace a cue at an index, set intro/end bumper bookends, or atomically author the full running order (`set_order`) with per-boundary transitions and concept metadata.',
 			authorityTier: 'codrive_safe',
+			timeoutMs: 120_000,
 			drivesUi: true,
 			spotlightTarget: (args) => ({
 				target: 'station-compiler',
@@ -4681,18 +4760,22 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 			name: 'master_start_render',
 			family: 'master',
 			description:
-				'Start a native FFmpeg compilation render + mastering job (auto-resolves state revision & plan digests). Requires 1-click operator approval in Co-Drive mode.',
-			authorityTier: 'operator_confirm',
+				'Start a native FFmpeg compilation render + mastering job (auto-resolves state revision & plan digests). Non-destructive; runs directly in Co-Drive and Autopilot modes.',
+			authorityTier: 'codrive_safe',
+			timeoutMs: 600_000,
 			drivesUi: true,
 			spotlightTarget: (args) => ({
 				target: 'station-master',
 				itemId: args.comps[0],
 				caption: `Starting ${args.purpose} render for ${args.comps.join(', ')}`
 			}),
-			approvalPrompt: (args) => ({
-				title: `Start ${args.purpose === 'review' ? 'Review' : 'Broadcast'} Render`,
-				question: `Start FFmpeg render${args.audio ? ' + audio mastering' : ''}${args.video ? ' + video re-encode' : ''}${args.autoPublish ? ' + auto-publish' : ''} for ${args.comps.join(', ')}?`
-			}),
+			approvalPrompt: async (args, ctx) => {
+				const labels = await Promise.all(args.comps.map((id) => formatCompDisplayLabel(ctx, id)));
+				return {
+					title: `Start ${args.purpose === 'review' ? 'Review' : 'Broadcast'} Render`,
+					question: `Start FFmpeg render${args.audio ? ' + audio mastering' : ''}${args.video ? ' + video re-encode' : ''}${args.autoPublish ? ' + auto-publish' : ''} for ${labels.join(', ')}?`
+				};
+			},
 			schema: z
 				.object({
 					comps: z.array(z.string().regex(/^comp-\d{2}$/u)).min(1).max(20),
@@ -4706,36 +4789,59 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 				})
 				.strict(),
 			async execute(args, ctx) {
-				const [state, plan] = await Promise.all([
-					callCompilerEngine<{ revision: number }>(ctx, 'state'),
-					callCompilerEngine<{ comps?: Array<Record<string, any>> }>(ctx, 'plan')
-				]);
-				const planById = new Map<string, any>(
-					(plan.comps ?? []).map((p) => [String(p.compId), p])
-				);
-				const expectedDigests: Record<string, string> = {};
-				for (const compId of args.comps) {
-					const digest = planById.get(compId)?.plan?.digest;
-					if (typeof digest !== 'string' || !/^[a-f0-9]{64}$/u.test(digest)) {
-						throw new Error(`No valid render plan digest available for ${compId}.`);
+				const collectPlanDigests = async () => {
+					const [state, plan] = await Promise.all([
+						callCompilerEngine<{ revision: number }>(ctx, 'state'),
+						callCompilerEngine<{ comps?: Array<Record<string, any>> }>(ctx, 'plan')
+					]);
+					const planById = new Map<string, any>(
+						(plan.comps ?? []).map((p) => [String(p.compId), p])
+					);
+					const expectedDigests: Record<string, string> = {};
+					for (const compId of args.comps) {
+						const digest = planById.get(compId)?.plan?.digest;
+						if (typeof digest !== 'string' || !/^[a-f0-9]{64}$/u.test(digest)) {
+							throw new Error(`No valid render plan digest available for ${compId}.`);
+						}
+						expectedDigests[compId] = digest;
 					}
-					expectedDigests[compId] = digest;
+					return { revision: state.revision, expectedDigests };
+				};
+				const initial = await collectPlanDigests();
+				const submitRender = (revision: number, expectedDigests: Record<string, string>) =>
+					callCompilerEngine(ctx, 'render', {
+						method: 'POST',
+						body: JSON.stringify({
+							comps: args.comps,
+							revision,
+							expectedDigests,
+							purpose: args.purpose,
+							audio: args.audio,
+							video: args.video,
+							target: args.target,
+							autoPublish: args.autoPublish,
+							...(args.channelId ? { channelId: args.channelId } : {}),
+							...(args.channelName ? { channelName: args.channelName } : {})
+						})
+					});
+				let data: Record<string, any>;
+				try {
+					data = await submitRender(initial.revision, initial.expectedDigests);
+				} catch (error) {
+					const typed = error as { status?: number; code?: string };
+					if (typed.status === 409 && typed.code === 'render_plan_changed') {
+						// Hydration can update a cached clip's sha256 without changing compilation order.
+						// Retry once ONLY when state.revision is unchanged so concurrent operator edits still block.
+						const refreshed = await collectPlanDigests();
+						if (refreshed.revision === initial.revision) {
+							data = await submitRender(refreshed.revision, refreshed.expectedDigests);
+						} else {
+							throw error;
+						}
+					} else {
+						throw error;
+					}
 				}
-				const data = await callCompilerEngine(ctx, 'render', {
-					method: 'POST',
-					body: JSON.stringify({
-						comps: args.comps,
-						revision: state.revision,
-						expectedDigests,
-						purpose: args.purpose,
-						audio: args.audio,
-						video: args.video,
-						target: args.target,
-						autoPublish: args.autoPublish,
-						...(args.channelId ? { channelId: args.channelId } : {}),
-						...(args.channelName ? { channelName: args.channelName } : {})
-					})
-				});
 				ctx.hub.dispatchUiCommand({
 					agentId: ctx.agentId,
 					agentLabel: ctx.agentLabel,
@@ -4755,18 +4861,22 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 			name: 'master_prepare_delivery_package',
 			family: 'master',
 			description:
-				'Build the verified broadcast delivery package (playlist CSV, cues, custody manifest, and optional Showrunner branded library sync) for a mastered compilation (operator confirmed).',
-			authorityTier: 'operator_confirm',
+				'Build the verified broadcast delivery package (playlist CSV, cues, custody manifest, and optional Showrunner branded library sync) for a mastered compilation. Non-destructive; runs directly in Co-Drive and Autopilot modes.',
+			authorityTier: 'codrive_safe',
+			timeoutMs: 600_000,
 			drivesUi: true,
 			spotlightTarget: (args) => ({
 				target: 'station-master',
 				itemId: args.compId,
 				caption: `Preparing delivery package for ${args.compId}`
 			}),
-			approvalPrompt: (args) => ({
-				title: `Prepare Delivery Package (${args.compId})`,
-				question: `Prepare the broadcast delivery package for ${args.compId}${args.syncBrandedLibrary ? ' and sync approved branded clips to Showrunner' : ''}?`
-			}),
+			approvalPrompt: async (args, ctx) => {
+				const label = await formatCompDisplayLabel(ctx, args.compId);
+				return {
+					title: `Prepare Delivery Package — ${label}`,
+					question: `Prepare the broadcast delivery package for ${label}${args.syncBrandedLibrary ? ' and sync approved branded clips to Showrunner' : ''}?`
+				};
+			},
 			schema: z
 				.object({
 					compId: z.string().regex(/^comp-\d{2}$/u),
@@ -4828,21 +4938,52 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 					: args.destinationDir;
 				const destDir = resolve(expandedDest);
 				const artifactRoot = resolve(resolveArtifactRoot(ctx.runtimeEnv ?? {}));
+				const canonicalizeExisting = (target: string): string => {
+					const abs = resolve(target);
+					let cursor = abs;
+					for (;;) {
+						try {
+							return realpathSync(cursor);
+						} catch {
+							const parent = dirname(cursor);
+							if (parent === cursor) return abs;
+							cursor = parent;
+						}
+					}
+				};
 				const allowedRoots = [
 					resolve(home, 'Desktop'),
 					resolve(home, 'Movies'),
 					resolve(home, 'Downloads'),
 					artifactRoot
-				];
-				const inAllowedRoot = allowedRoots.some(
-					(root) => destDir === root || destDir.startsWith(`${root}/`)
-				);
-				if (!inAllowedRoot) {
+				].map((root) => {
+					try {
+						return realpathSync(root);
+					} catch {
+						return root;
+					}
+				});
+				const isInsideAllowed = (candidate: string) =>
+					allowedRoots.some((root) => candidate === root || candidate.startsWith(`${root}${sep}`));
+				const lexicalAllowed = [
+					resolve(home, 'Desktop'),
+					resolve(home, 'Movies'),
+					resolve(home, 'Downloads'),
+					artifactRoot
+				].some((root) => destDir === root || destDir.startsWith(`${root}${sep}`));
+				const ancestorCanonical = canonicalizeExisting(destDir);
+				if (!lexicalAllowed || !isInsideAllowed(ancestorCanonical)) {
 					throw new Error(
 						`Export destination must be inside Desktop, Movies, Downloads, or Studio artifacts (${destDir}).`
 					);
 				}
 				mkdirSync(destDir, { recursive: true });
+				const realDestDir = realpathSync(destDir);
+				if (!isInsideAllowed(realDestDir)) {
+					throw new Error(
+						`Export destination symlink escapes allowed roots (${destDir}).`
+					);
+				}
 				const state = await callCompilerEngine<{ comps?: Array<Record<string, any>> }>(ctx, 'state');
 				const compById = new Map<string, Record<string, any>>(
 					(state.comps ?? []).map((c) => [String(c.id), c])
@@ -4878,8 +5019,8 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 						.replace(/^-+|-+$/gu, '')
 						.slice(0, 72);
 					const fileName = `${String(i + 1).padStart(2, '0')}-${compId}-${slug || 'compilation'}.mp4`;
-					const exportPath = join(destDir, fileName);
-					copyFileSync(sourcePath, exportPath);
+					const exportPath = join(realDestDir, fileName);
+					await copyFile(sourcePath, exportPath);
 					const info = statSync(exportPath);
 					exported.push({
 						compId,
@@ -4911,8 +5052,9 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 			name: 'master_broadcast_publish',
 			family: 'master',
 			description:
-				'Upload a mastered compilation wheel to Showrunner, trigger HLS encoding & broadcaster publish (`publish`), or attach an already-published wheel to a broadcaster channel (`attach_channel`). Operator confirmed.',
-			authorityTier: 'operator_confirm',
+				'Upload a mastered compilation wheel to Showrunner, trigger HLS encoding & ready-to-schedule broadcaster registration (`publish`), or attach an already-published wheel to a broadcaster channel (`attach_channel`). Wheels do not air until scheduled by an operator; runs directly in Co-Drive and Autopilot modes.',
+			authorityTier: 'codrive_safe',
+			timeoutMs: 600_000,
 			drivesUi: true,
 			spotlightTarget: (args) => ({
 				target: 'station-master',
@@ -4922,16 +5064,19 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 						? `Attaching ${args.compId} to channel`
 						: `Publishing ${args.compId} to broadcast`
 			}),
-			approvalPrompt: (args) => ({
-				title:
-					args.action === 'attach_channel'
-						? `Attach ${args.compId} to Channel`
-						: `Publish ${args.compId} to Broadcast`,
-				question:
-					args.action === 'attach_channel'
-						? `Attach published wheel ${args.compId} to broadcaster channel ${args.channelName || args.channelId || '(unspecified)'}?`
-						: `Upload mastered wheel ${args.compId} to Showrunner, encode HLS${args.publishToBroadcaster ? `, and publish to broadcaster${args.channelName ? ` (${args.channelName})` : ''}` : ''}?`
-			}),
+			approvalPrompt: async (args, ctx) => {
+				const label = await formatCompDisplayLabel(ctx, args.compId);
+				return {
+					title:
+						args.action === 'attach_channel'
+							? `Attach ${label} to Channel`
+							: `Publish ${label} to Broadcast`,
+					question:
+						args.action === 'attach_channel'
+							? `Attach published wheel ${label} to broadcaster channel ${args.channelName || args.channelId || '(unspecified)'}?`
+							: `Upload mastered wheel ${label} to Showrunner, encode HLS${args.publishToBroadcaster ? `, and publish to broadcaster${args.channelName ? ` (${args.channelName})` : ''}` : ''}?`
+				};
+			},
 			schema: z
 				.object({
 					action: z.enum(['publish', 'attach_channel']).default('publish'),
@@ -5025,6 +5170,7 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 						locations,
 						discoveredVolumes,
 						rolesCatalog: STORAGE_ROLE_CATALOG,
+						workingStorage: await workingStorageStatus(),
 						diskUsage,
 						...(dryRunSweep ? { dryRunSweep } : {}),
 						providers
@@ -5037,10 +5183,15 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 			name: 'settings_storage_manage',
 			family: 'settings',
 			description:
-				'Add, update, remove, or reconnect a local/external/NAS storage location (`media_library` or `published_archive`), automatically invalidating the external drive cache.',
-			authorityTier: 'codrive_safe',
+				'Add, update, remove, or reconnect a local/external/NAS storage location (`media_library` or `published_archive`), automatically invalidating the external drive cache. Operator confirmed.',
+			authorityTier: 'operator_confirm',
+			alwaysConfirm: true,
 			drivesUi: true,
 			spotlightTarget: () => ({ target: 'station-settings', caption: 'Updating storage locations' }),
+			approvalPrompt: (args) => ({
+				title: `Storage Location: ${args.action}`,
+				question: `${args.action[0].toUpperCase()}${args.action.slice(1)} storage location ${args.label || args.path || args.id || '(unspecified)'}?`
+			}),
 			schema: z.object({
 				action: z.enum(['add', 'update', 'remove', 'reconnect']),
 				id: z.string().max(160).optional(),
@@ -5086,6 +5237,7 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 				} else if (args.action === 'remove') {
 					if (!args.id?.trim()) throw new Error('id is required to remove a storage location.');
 					const res = removeStorageLocationById(args.id.trim());
+					if (res.error) throw new Error(res.error);
 					layer1 = res.removed
 						? `Removed storage location ${args.id}.`
 						: `Storage location ${args.id} was not found.`;
@@ -5114,6 +5266,7 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 			description:
 				'Run the studio disk hygiene sweep to archive & prune eligible published broadcast wheels and trim local branded video cache (operator confirmed).',
 			authorityTier: 'operator_confirm',
+			alwaysConfirm: true,
 			drivesUi: true,
 			spotlightTarget: () => ({ target: 'station-settings', caption: 'Running disk hygiene sweep' }),
 			approvalPrompt: (args) => ({
@@ -5346,7 +5499,7 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 						title: z.string().trim().min(1).max(200).optional(),
 						artist: z.string().trim().min(1).max(200).optional(),
 						handle: z.string().max(160).optional(),
-						template: z.enum(['collection-standard', 'music-video', 'bumper']).optional(),
+						template: z.enum(['collection-standard', 'short-episodic', 'music-video', 'bumper']).optional(),
 						isPremiere: z.boolean().optional(),
 						decision: z.enum(BRANDING_DECISIONS).optional(),
 						note: z.string().max(2000).optional()
@@ -5773,8 +5926,15 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 			name: 'studio_dev_checkout_workspace',
 			family: 'self_dev',
 			description:
-				'Create or resume an isolated git worktree on branch codrive/<slug> without modifying the operator working tree or protected branches.',
-			authorityTier: 'codrive_safe',
+				'Create or resume an isolated git worktree on branch codrive/<slug> without modifying the operator working tree or protected branches. Requires operator approval.',
+			authorityTier: 'operator_confirm',
+			alwaysConfirm: true,
+			approvalPrompt(args) {
+				return {
+					title: `Checkout Worktree codrive/${args.slug}`,
+					question: `Create or resume isolated git worktree "codrive/${args.slug}"${args.baseRef ? ` from ${args.baseRef}` : ''}?`
+				};
+			},
 			schema: z
 				.object({
 					slug: z.string().min(2).max(49),
@@ -5794,8 +5954,16 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 			name: 'studio_dev_apply_patch',
 			family: 'self_dev',
 			description:
-				'Apply atomic exact-match edits or create SPDX-compliant files strictly inside an isolated Co-Drive worktree (codrive/<slug>).',
-			authorityTier: 'codrive_safe',
+				'Apply atomic exact-match edits or create SPDX-compliant files strictly inside an isolated Co-Drive worktree (codrive/<slug>). Requires operator approval.',
+			authorityTier: 'operator_confirm',
+			alwaysConfirm: true,
+			approvalPrompt(args) {
+				const count = (args.edits?.length ?? 0) + (args.createFiles?.length ?? 0);
+				return {
+					title: `Patch Worktree "${args.workspaceSlug}"`,
+					question: `Apply ${count} edit/create operation(s) inside isolated worktree "codrive/${args.workspaceSlug}"?`
+				};
+			},
 			schema: z
 				.object({
 					workspaceSlug: z.string().min(2).max(49),
@@ -5838,9 +6006,16 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 			name: 'studio_dev_verify',
 			family: 'self_dev',
 			description:
-				'Run the canonical 5-gate verification battery (svelte-check+tsc, eslint, design:tokens, license:check, vitest) in a Co-Drive worktree and record a verified tree receipt required before PR or install.',
-			authorityTier: 'codrive_safe',
+				'Run the canonical 5-gate verification battery (svelte-check+tsc, eslint, design:tokens, license:check, vitest) in a Co-Drive worktree and record a verified tree receipt required before PR or install. Requires operator approval.',
+			authorityTier: 'operator_confirm',
+			alwaysConfirm: true,
 			timeoutMs: 360_000,
+			approvalPrompt(args) {
+				return {
+					title: `Verify Worktree "${args.workspaceSlug}"`,
+					question: `Run the verification battery (check, eslint, design:tokens, license:check, vitest) inside worktree "codrive/${args.workspaceSlug}"?`
+				};
+			},
 			schema: z
 				.object({
 					workspaceSlug: z.string().min(2).max(49),
@@ -5863,8 +6038,15 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 			name: 'studio_dev_commit',
 			family: 'self_dev',
 			description:
-				'Stage and commit changes inside an isolated Co-Drive worktree (codrive/<slug>) with a conventional commit message, preserving verified tree binding.',
-			authorityTier: 'codrive_safe',
+				'Stage and commit changes inside an isolated Co-Drive worktree (codrive/<slug>) with a conventional commit message, preserving verified tree binding. Requires operator approval.',
+			authorityTier: 'operator_confirm',
+			alwaysConfirm: true,
+			approvalPrompt(args) {
+				return {
+					title: `Commit Worktree "${args.workspaceSlug}"`,
+					question: `Commit staged changes in worktree "codrive/${args.workspaceSlug}" with message "${args.message.slice(0, 100)}"?`
+				};
+			},
 			schema: z
 				.object({
 					workspaceSlug: z.string().min(2).max(49),
@@ -5886,6 +6068,7 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 			description:
 				'Push a verified Co-Drive branch to origin and open (or update) a GitHub Pull Request to dev with verification evidence. Requires operator approval.',
 			authorityTier: 'operator_confirm',
+			alwaysConfirm: true,
 			timeoutMs: 90_000,
 			schema: z
 				.object({
@@ -5917,6 +6100,7 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 			description:
 				'Build, sign, install, relaunch, and health-verify a verified Co-Drive update to /Applications/Showrunner-MediaStudio.app via detached handoff with automatic backup rollback. Requires operator approval.',
 			authorityTier: 'operator_confirm',
+			alwaysConfirm: true,
 			timeoutMs: 60_000,
 			schema: z
 				.object({
@@ -5947,6 +6131,7 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 			description:
 				'Restore the most recent /Applications/Showrunner-MediaStudio.app.backup-* bundle and relaunch cleanly. Requires operator approval.',
 			authorityTier: 'operator_confirm',
+			alwaysConfirm: true,
 			schema: z.object({}).strict(),
 			approvalPrompt() {
 				return {

@@ -270,7 +270,9 @@ describe('final plan and playlist handoff', () => {
 		]);
 		expect(handoff.wheelUpload).toMatchObject({
 			kind: 'show_reel',
+			localPath: '/artifacts/compilations/final/output.mp4',
 			filePath: '/artifacts/compilations/final/output.mp4',
+			durationSeconds: 119,
 			playlistId: '<from saveCompilation response>',
 			playlistDid: '<from saveCompilation response>'
 		});
@@ -281,6 +283,31 @@ describe('final plan and playlist handoff', () => {
 		expect(steps).not.toContain('showrunner_upload_media');
 		expect(steps).not.toMatch(/\bshowrunner_[a-z_]+\b/);
 		expect(buildPlaylistHandoff(draft(), artifact, approvedReview(), 'aimvs-weekly')).toEqual(handoff);
+		expect(handoff.publish).toBeUndefined();
+	});
+
+	it('exports publication as a separate intent without execution flags or a broadcaster override', () => {
+		const review = approvedReview();
+		review.playlist = {
+			...review.playlist,
+			publishToBroadcaster: true,
+			channelId: 'channel-dev',
+			broadcasterDid: 'did:webvh:dev.ocmeregistry.com:broadcaster:legacy'
+		};
+		const handoff = buildPlaylistHandoff(draft(), {
+			outputPath: '/artifacts/wheel.mp4',
+			sha256: 'b'.repeat(64),
+			byteLength: 123456,
+			totalDurationSeconds: 119.25
+		}, review, 'aimvs-weekly');
+		expect(handoff.saveCompilation.publishToBroadcaster).toBe(false);
+		expect(handoff.saveCompilation).not.toHaveProperty('channelId');
+		expect(handoff.saveCompilation).not.toHaveProperty('broadcasterDid');
+		expect(handoff.publish).toEqual({
+			operation: 'broadcast.publish_playlist',
+			body: { playlistId: '<from saveCompilation response>', channelId: 'channel-dev' },
+			idempotencyKey: `aimvs-wheel-${'b'.repeat(24)}-publish`
+		});
 	});
 });
 

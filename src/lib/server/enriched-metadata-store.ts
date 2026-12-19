@@ -8,6 +8,7 @@
 
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { areWebvhDidsEquivalent } from '../did/ocme-did';
 import { writeJsonAtomic } from './atomic-file';
 import type {
 	ColorSaturation,
@@ -217,7 +218,13 @@ export function findEnrichedMetadata(
 	}
 	for (const entry of Object.values(library.entries)) {
 		if (lookup.sha256 && entry.sha256 === lookup.sha256) return entry;
-		if (lookup.contentDid && entry.contentDid === lookup.contentDid) return entry;
+		if (
+			lookup.contentDid &&
+			(entry.contentDid === lookup.contentDid ||
+				areWebvhDidsEquivalent(entry.contentDid, lookup.contentDid))
+		) {
+			return entry;
+		}
 		if (lookup.localCatalogId && entry.localCatalogId === lookup.localCatalogId) return entry;
 	}
 	return null;

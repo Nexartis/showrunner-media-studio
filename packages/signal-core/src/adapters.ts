@@ -50,7 +50,7 @@ export interface CapturedPage {
 	markdown: string;
 	html?: string;
 	httpStatus: number;
-	retrievalMethod: 'jina_reader' | 'direct_fetch' | 'yt_dlp' | 'exa_snippet';
+	retrievalMethod: 'jina_reader' | 'direct_fetch' | 'yt_dlp' | 'youtube_native' | 'exa_snippet';
 	imageUrls: string[];
 	outboundUrls: string[];
 	transcript?: string;
@@ -98,8 +98,17 @@ export async function probeSignalAdapters(env: SignalProviderEnv): Promise<Adapt
 			id: 'jina_search',
 			label: 'Jina Web Search',
 			category: 'search',
-			status: env.jinaApiKey ? 'ready' : 'fallback',
-			detail: env.jinaApiKey ? 'Authenticated s.jina.ai' : 'Zero-config public rate limit'
+			status: env.jinaApiKey ? 'ready' : 'unconfigured',
+			detail: env.jinaApiKey
+				? 'Authenticated s.jina.ai'
+				: 'Optional — requires Jina API key in Settings'
+		},
+		{
+			id: 'youtube_native',
+			label: 'YouTube Native Discovery & Capture',
+			category: 'search',
+			status: 'ready',
+			detail: 'Zero-key YouTube channel, handle & metadata harvester active'
 		},
 		{
 			id: 'jina_reader',
@@ -569,6 +578,698 @@ export async function captureYouTubeWithYtDlp(url: string): Promise<CapturedPage
 	}
 }
 
+const GENERIC_CREATOR_STOP_WORDS = new Set([
+	'the',
+	'and',
+	'for',
+	'with',
+	'from',
+	'official',
+	'music',
+	'video',
+	'videos',
+	'studio',
+	'studios',
+	'records',
+	'record',
+	'productions',
+	'production',
+	'channel',
+	'tv',
+	'ai',
+	'art',
+	'arts',
+	'project',
+	'collective',
+	'band',
+	'entertainment',
+	'media',
+	'branded',
+	'bumper',
+	'aimvs',
+	'aimv',
+	'visualizer',
+	'episode',
+	'ep',
+	'part',
+	'pt',
+	'vol',
+	'feat',
+	'ft',
+	'remix',
+	'cover',
+	'original',
+	'version',
+	'show',
+	'forum',
+	'new',
+	'our',
+	'why',
+	'how',
+	'what',
+	'that',
+	'this',
+	'both',
+	'about',
+	'without'
+]);
+
+const BROWSER_USER_AGENT =
+	'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+
+function compactAlphaNum(value: string): string {
+	return String(value || '')
+		.normalize('NFKD')
+		.replace(/[\u0300-\u036f]/g, '')
+		.toLowerCase()
+		.replace(/[^a-z0-9]/g, '');
+}
+
+function significantTokens(value: string): string[] {
+	return String(value || '')
+		.normalize('NFKD')
+		.replace(/[\u0300-\u036f]/g, '')
+		.replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
+		.replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+		.toLowerCase()
+		.replace(/[^a-z0-9]+/g, ' ')
+		.trim()
+		.split(/\s+/)
+		.filter((w) => w.length >= 3 && !GENERIC_CREATOR_STOP_WORDS.has(w));
+}
+
+function hasWordToken(haystack: string, token: string): boolean {
+	if (!token) return false;
+	const escaped = token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+	return new RegExp(`(?:^|[^a-z0-9])${escaped}(?:$|[^a-z0-9])`, 'i').test(haystack);
+}
+
+function extractYtInitialData(html: string): Record<string, unknown> | null {
+	const patterns = [
+		/var\s+ytInitialData\s*=\s*(\{[\s\S]*?\});\s*<\/script>/,
+		/window\["ytInitialData"\]\s*=\s*(\{[\s\S]*?\});\s*<\/script>/,
+		/ytInitialData\s*=\s*(\{[\s\S]*?\});\s*<\/script>/
+	];
+	for (const re of patterns) {
+		const m = html.match(re);
+		if (!m?.[1]) continue;
+		try {
+			return JSON.parse(m[1]) as Record<string, unknown>;
+		} catch {
+			// continue to next pattern
+		}
+	}
+	return null;
+}
+
+function youtubeRunsText(node: unknown): string {
+	if (!node || typeof node !== 'object') return '';
+	const rec = node as { simpleText?: unknown; runs?: Array<{ text?: unknown }> };
+	if (typeof rec.simpleText === 'string') return rec.simpleText;
+	if (Array.isArray(rec.runs)) {
+		return rec.runs.map((r) => (typeof r?.text === 'string' ? r.text : '')).join('');
+	}
+	return '';
+}
+
+function normalizeYouTubeCanonicalUrl(rawPathOrUrl: string): string | null {
+	const trimmed = String(rawPathOrUrl || '').trim();
+	if (!trimmed) return null;
+	if (/^https?:\/\//i.test(trimmed)) {
+		return trimmed.replace(/^http:\/\//i, 'https://');
+	}
+	if (trimmed.startsWith('/')) {
+		return `https://www.youtube.com${trimmed}`;
+	}
+	if (trimmed.startsWith('@')) {
+		return `https://www.youtube.com/${trimmed}`;
+	}
+	return null;
+}
+
+function extractYouTubeHandleFromUrl(url: string): string | null {
+	const m = String(url || '').match(/youtube\.com\/@([A-Za-z0-9_.-]{2,36})(?:\/|$|\?)/i);
+	return m?.[1] ? `@${m[1]}` : null;
+}
+
+const CREATOR_DOMAIN_CUES =
+	/\b(music|song|songs|suno|udio|ai\s*music|ai\s*video|beats|artist|band|visualizer|aimvs|filmmaker|animation|composer|singer|track|tracks|album|ep|indie|producer|soundtrack|synth|hip.?hop|rock|metal|folk|electronic|cyberpunk)\b/i;
+
+const CONSUMER_BRAND_AD_NOISE =
+	/\b(commercial|ugc\s*campaign|candy|juicy|fruit\s*chew|wrigley|snack|unexplainably\s*juicy|train\s*chaser|railfan)\b/i;
+
+function isDistinctiveCoinedCreatorName(subject: string): boolean {
+	const trimmed = String(subject || '').trim();
+	const compact = compactAlphaNum(trimmed);
+	if (compact.length >= 11) return true;
+	// CamelCase, digits, underscores, or dots signal a coined creator handle (e.g. MirrorizeAI, KiraPalette, VYD3N, StinaStar_Lotus)
+	if (/[0-9_.]/.test(trimmed)) return compact.length >= 5;
+	if (/[a-z][A-Z]/.test(trimmed) || /[A-Z]{2,}[a-z]/.test(trimmed)) return compact.length >= 7;
+	return false;
+}
+
+function tokensAppearInOrder(haystack: string, tokens: string[]): boolean {
+	let cursor = 0;
+	for (const token of tokens) {
+		const idx = haystack.indexOf(token, cursor);
+		if (idx < 0) return false;
+		cursor = idx + token.length;
+	}
+	return true;
+}
+
+function scoreCreatorMatch(params: {
+	subject: string;
+	featuredWork?: string;
+	contextText?: string;
+	candidateTitle: string;
+	candidateHandle?: string;
+	candidateBody?: string;
+	isHinted?: boolean;
+}): boolean {
+	const subjectCompact = compactAlphaNum(params.subject);
+	const titleCompact = compactAlphaNum(params.candidateTitle);
+	const handleCompact = compactAlphaNum(params.candidateHandle || '');
+	const candidateIdentity = `${params.candidateTitle} ${params.candidateHandle || ''}`.toLowerCase();
+	const bodyNorm = `${candidateIdentity} ${params.candidateBody || ''}`.toLowerCase();
+	const subjectTokens = significantTokens(params.subject);
+	const workTokens = significantTokens(params.featuredWork || '');
+	const contextTokens = significantTokens(params.contextText || '').filter((t) => t.length >= 4);
+
+	// Reject obvious commercial/brand/unrelated-niche collisions immediately unless featuredWork overlaps
+	const matchedWorkTokens = workTokens.filter((t) => hasWordToken(bodyNorm, t));
+	if (CONSUMER_BRAND_AD_NOISE.test(bodyNorm) && matchedWorkTokens.length === 0) {
+		return false;
+	}
+
+	const isSinglePlainWord =
+		subjectTokens.length === 1 && !/\s/.test(params.subject.trim()) && !isDistinctiveCoinedCreatorName(params.subject);
+
+	// 1. Direct compact name match for distinctive/coined names (e.g. MirrorizeAI, KiraPalette, kawaiighostbride)
+	// For single plain dictionary words (e.g. "Starburst", "Jackal", "Paradox"), require creator/music cues or featured-work overlap.
+	if (
+		subjectCompact.length >= 7 &&
+		((titleCompact.length >= 6 &&
+			(titleCompact === subjectCompact || titleCompact.includes(subjectCompact) || subjectCompact.includes(titleCompact))) ||
+			(handleCompact.length >= 6 &&
+				(handleCompact === subjectCompact || handleCompact.includes(subjectCompact))))
+	) {
+		if (!isSinglePlainWord) return true;
+		if (matchedWorkTokens.length >= 1 || CREATOR_DOMAIN_CUES.test(bodyNorm)) {
+			return true;
+		}
+	}
+
+	// 2. Multi-token subject match (e.g., "A Dark Orchestra", "JC De La Torre", "Tomislav Rupic")
+	// Require tokens to appear IN ORDER so "Train Chaser Elliot" != "Elliot Chaser" and "TheKrayonKids" != "Kid Krayon".
+	if (subjectTokens.length >= 2) {
+		const titleLower = params.candidateTitle.toLowerCase();
+		const handleLower = (params.candidateHandle || '').toLowerCase();
+		if (
+			tokensAppearInOrder(titleLower, subjectTokens) ||
+			tokensAppearInOrder(handleLower, subjectTokens)
+		) {
+			return true;
+		}
+	}
+
+	// 3. Featured work overlap — subject MUST match the channel/author identity (not just the video title!)
+	if (workTokens.length > 0 && subjectTokens.length > 0) {
+		const identityMatchesSubject = subjectTokens.every((t) => candidateIdentity.includes(t));
+		if (
+			identityMatchesSubject &&
+			(matchedWorkTokens.length >= 2 || matchedWorkTokens.some((t) => t.length >= 6))
+		) {
+			return true;
+		}
+	}
+
+	// 4. Hinted handle match (e.g., email-derived @JoeGreen-n9j -> @FP_n9j "The Freedom and Prosperity Forum")
+	// Require overlap with contextText or featuredWork initials/tokens so random handles are never accepted.
+	if (params.isHinted) {
+		const matchedContext = contextTokens.filter((t) => hasWordToken(bodyNorm, t));
+		if (matchedContext.length >= 2) return true;
+		const matchedSubject = subjectTokens.filter((t) => hasWordToken(bodyNorm, t));
+		if (matchedSubject.length >= 1 && (matchedContext.length >= 1 || matchedWorkTokens.length >= 1)) {
+			return true;
+		}
+		// Match abbreviated featured-work initials (e.g., "001 FP" -> "Freedom and Prosperity")
+		const abbr = (params.featuredWork || '').match(/\b([A-Z]{2,4})\b/);
+		if (abbr) {
+			const titleInitials = significantTokens(params.candidateTitle)
+				.map((w) => w[0]?.toUpperCase() || '')
+				.join('');
+			if (titleInitials.includes(abbr[1]) && matchedContext.length >= 1) return true;
+		}
+	}
+
+	return false;
+}
+
+export function deriveCandidateHandles(subject: string, handleHints: string[] = []): Array<{
+	handle: string;
+	hinted: boolean;
+}> {
+	const out: Array<{ handle: string; hinted: boolean }> = [];
+	const seen = new Set<string>();
+	const add = (raw: string, hinted: boolean) => {
+		const clean = raw
+			.trim()
+			.replace(/^@+/, '')
+			.replace(/[^A-Za-z0-9_.-]/g, '');
+		if (clean.length < 3 || clean.length > 36) return;
+		const key = clean.toLowerCase();
+		if (seen.has(key)) return;
+		seen.add(key);
+		out.push({ handle: clean, hinted });
+	};
+
+	for (const h of handleHints) {
+		add(h, true);
+	}
+
+	const compact = String(subject || '')
+		.normalize('NFKD')
+		.replace(/[\u0300-\u036f]/g, '')
+		.replace(/[^A-Za-z0-9_.-]/g, '');
+	const alphaNumLen = compact.replace(/[^A-Za-z0-9]/g, '').length;
+	// Only probe raw subject directly as a handle when it is distinctive (>= 7 alnum chars)
+	if (alphaNumLen >= 7) {
+		add(compact, false);
+		const noPunct = compact.replace(/[._-]+/g, '');
+		if (noPunct.length >= 7) add(noPunct, false);
+	}
+
+	return out.slice(0, 4);
+}
+
+export async function discoverViaYouTubeSearch(
+	subject: string,
+	featuredWork = '',
+	contextText = '',
+	fetchFn: typeof fetch = fetch
+): Promise<DiscoveredHit[]> {
+	const cleanSubject = String(subject || '').trim();
+	if (!cleanSubject) return [];
+	const queries = [
+		featuredWork.trim() ? `${cleanSubject} ${featuredWork.trim()}` : `${cleanSubject} official`,
+		cleanSubject
+	];
+	const hits: DiscoveredHit[] = [];
+	const seen = new Set<string>();
+
+	for (const q of queries) {
+		try {
+			const fetched = await fetchPublicUrlSafely(
+				`https://www.youtube.com/results?search_query=${encodeURIComponent(q)}`,
+				{
+					'user-agent': BROWSER_USER_AGENT,
+					'accept-language': 'en-US,en;q=0.9',
+					accept: 'text/html,application/xhtml+xml'
+				},
+				9_000,
+				fetchFn
+			);
+			if (!fetched || !fetched.response.ok) continue;
+			const html = await readBoundedResponseText(fetched.response, 1_800_000);
+			const data = extractYtInitialData(html);
+			if (!data) continue;
+			const sections =
+				(
+					data as {
+						contents?: {
+							twoColumnSearchResultsRenderer?: {
+								primaryContents?: {
+									sectionListRenderer?: {
+										contents?: Array<{
+											itemSectionRenderer?: { contents?: Array<Record<string, unknown>> };
+										}>;
+									};
+								};
+							};
+						};
+					}
+				)?.contents?.twoColumnSearchResultsRenderer?.primaryContents?.sectionListRenderer?.contents ?? [];
+
+			for (const sec of sections) {
+				for (const item of sec?.itemSectionRenderer?.contents ?? []) {
+					if (item.channelRenderer && typeof item.channelRenderer === 'object') {
+						const c = item.channelRenderer as Record<string, unknown>;
+						const title = youtubeRunsText(c.title);
+						const nav = (
+							c.navigationEndpoint as {
+								browseEndpoint?: { canonicalBaseUrl?: string; browseId?: string };
+							}
+						)?.browseEndpoint;
+						const url = normalizeYouTubeCanonicalUrl(
+							nav?.canonicalBaseUrl || (nav?.browseId ? `/channel/${nav.browseId}` : '')
+						);
+						const handle = url ? extractYouTubeHandleFromUrl(url) ?? '' : '';
+						const desc = youtubeRunsText(c.descriptionSnippet);
+						const subs = youtubeRunsText(c.videoCountText) || youtubeRunsText(c.subscriberCountText);
+						if (!url || seen.has(url.toLowerCase())) continue;
+						if (
+							!scoreCreatorMatch({
+								subject: cleanSubject,
+								featuredWork,
+								contextText,
+								candidateTitle: title,
+								candidateHandle: handle,
+								candidateBody: desc
+							})
+						) {
+							continue;
+						}
+						seen.add(url.toLowerCase());
+						hits.push({
+							url,
+							title: `${title || cleanSubject} — YouTube Channel`.slice(0, 180),
+							snippet: [
+								handle ? `YT: ${handle}` : '',
+								subs ? `(${subs})` : '',
+								desc
+							]
+								.filter(Boolean)
+								.join(' ')
+								.slice(0, 1000),
+							adapter: 'youtube_search',
+							score: 0.84
+						});
+					} else if (item.videoRenderer && typeof item.videoRenderer === 'object') {
+						const v = item.videoRenderer as Record<string, unknown>;
+						const videoId = typeof v.videoId === 'string' ? v.videoId : '';
+						const title = youtubeRunsText(v.title);
+						const author = youtubeRunsText(v.ownerText) || youtubeRunsText(v.longBylineText);
+						const ownerRuns = (
+							(v.ownerText || v.longBylineText) as {
+								runs?: Array<{
+									navigationEndpoint?: { browseEndpoint?: { canonicalBaseUrl?: string } };
+								}>;
+							}
+						)?.runs;
+						const authorBase = ownerRuns?.[0]?.navigationEndpoint?.browseEndpoint?.canonicalBaseUrl ?? '';
+						const channelUrl = normalizeYouTubeCanonicalUrl(authorBase);
+						const handle = channelUrl ? extractYouTubeHandleFromUrl(channelUrl) ?? '' : '';
+						if (!videoId) continue;
+						// Require author relevance to creator subject before accepting video hit
+						const authorMatches = scoreCreatorMatch({
+							subject: cleanSubject,
+							featuredWork,
+							contextText,
+							candidateTitle: author,
+							candidateHandle: handle,
+							candidateBody: title
+						});
+						if (!authorMatches) continue;
+						if (channelUrl && !seen.has(channelUrl.toLowerCase())) {
+							seen.add(channelUrl.toLowerCase());
+							hits.push({
+								url: channelUrl,
+								title: `${author || cleanSubject} — YouTube Channel`.slice(0, 180),
+								snippet: `${handle ? `YT: ${handle} — ` : ''}Published "${title}" on YouTube.`.slice(0, 1000),
+								adapter: 'youtube_search',
+								score: 0.82
+							});
+						}
+						const watchUrl = `https://www.youtube.com/watch?v=${videoId}`;
+						if (!seen.has(watchUrl.toLowerCase())) {
+							seen.add(watchUrl.toLowerCase());
+							hits.push({
+								url: watchUrl,
+								title: `${title} — ${author}`.slice(0, 180),
+								snippet: `${handle ? `YT: ${handle} — ` : ''}${title} by ${author}`.slice(0, 1000),
+								adapter: 'youtube_search',
+								score: 0.78
+							});
+						}
+					}
+					if (hits.length >= 6) break;
+				}
+				if (hits.length >= 6) break;
+			}
+		} catch {
+			// continue to next query
+		}
+		if (hits.length >= 4) break;
+	}
+
+	return hits.slice(0, 6);
+}
+
+export async function discoverViaDirectHandleProbes(
+	subject: string,
+	featuredWork = '',
+	handleHints: string[] = [],
+	contextText = '',
+	fetchFn: typeof fetch = fetch
+): Promise<DiscoveredHit[]> {
+	const candidates = deriveCandidateHandles(subject, handleHints);
+	if (candidates.length === 0) return [];
+	const hits: DiscoveredHit[] = [];
+	const seen = new Set<string>();
+
+	for (const cand of candidates) {
+		try {
+			const probeUrl = `https://www.youtube.com/@${cand.handle}`;
+			const fetched = await fetchPublicUrlSafely(
+				probeUrl,
+				{
+					'user-agent': BROWSER_USER_AGENT,
+					'accept-language': 'en-US,en;q=0.9',
+					accept: 'text/html,application/xhtml+xml'
+				},
+				8_000,
+				fetchFn
+			);
+			if (!fetched || !fetched.response.ok) continue;
+			const html = await readBoundedResponseText(fetched.response, 1_500_000);
+			const data = extractYtInitialData(html);
+			const meta = (
+				data as {
+					metadata?: {
+						channelMetadataRenderer?: {
+							title?: string;
+							description?: string;
+							vanityChannelUrl?: string;
+							keywords?: string;
+						};
+					};
+				} | null
+			)?.metadata?.channelMetadataRenderer;
+			if (!meta?.title) continue;
+			const canonicalUrl =
+				normalizeYouTubeCanonicalUrl(meta.vanityChannelUrl || fetched.finalUrl) || probeUrl;
+			if (seen.has(canonicalUrl.toLowerCase())) continue;
+			const canonicalHandle = extractYouTubeHandleFromUrl(canonicalUrl) || `@${cand.handle}`;
+			if (
+				!scoreCreatorMatch({
+					subject,
+					featuredWork,
+					contextText,
+					candidateTitle: meta.title,
+					candidateHandle: canonicalHandle,
+					candidateBody: `${meta.description || ''} ${meta.keywords || ''}`,
+					isHinted: cand.hinted
+				})
+			) {
+				continue;
+			}
+			seen.add(canonicalUrl.toLowerCase());
+			hits.push({
+				url: canonicalUrl,
+				title: `${meta.title} — YouTube Channel`.slice(0, 180),
+				snippet: [
+					`YT: ${canonicalHandle}`,
+					meta.description ? meta.description.slice(0, 700) : '',
+					meta.keywords ? `Keywords: ${meta.keywords.slice(0, 200)}` : ''
+				]
+					.filter(Boolean)
+					.join(' — ')
+					.slice(0, 1000),
+				adapter: 'direct_handle_probe',
+				score: 0.88
+			});
+			if (hits.length >= 2) break;
+		} catch {
+			// continue to next candidate
+		}
+	}
+
+	return hits;
+}
+
+export async function captureYouTubePageNative(
+	url: string,
+	fetchFn: typeof fetch = fetch
+): Promise<CapturedPage | null> {
+	if (!/(?:^https?:\/\/)?(?:www\.|m\.)?(?:youtube\.com\/(@|channel\/|c\/|user\/|watch\?v=|shorts\/)|youtu\.be\/)/i.test(url)) {
+		return null;
+	}
+	try {
+		const fetched = await fetchPublicUrlSafely(
+			url,
+			{
+				'user-agent': BROWSER_USER_AGENT,
+				'accept-language': 'en-US,en;q=0.9',
+				accept: 'text/html,application/xhtml+xml'
+			},
+			9_000,
+			fetchFn
+		);
+		if (!fetched || !fetched.response.ok) return null;
+		const html = await readBoundedResponseText(fetched.response, 1_800_000);
+		const data = extractYtInitialData(html);
+		if (!data) return null;
+
+		const meta = (
+			data as {
+				metadata?: {
+					channelMetadataRenderer?: {
+						title?: string;
+						description?: string;
+						vanityChannelUrl?: string;
+						channelUrl?: string;
+						keywords?: string;
+						avatar?: { thumbnails?: Array<{ url?: string }> };
+					};
+				};
+			}
+		)?.metadata?.channelMetadataRenderer;
+
+		if (meta?.title) {
+			const canonicalUrl =
+				normalizeYouTubeCanonicalUrl(meta.vanityChannelUrl || meta.channelUrl || fetched.finalUrl) ||
+				fetched.finalUrl;
+			const handle = extractYouTubeHandleFromUrl(canonicalUrl);
+			const avatarUrls = (meta.avatar?.thumbnails ?? [])
+				.map((t) => t.url)
+				.filter((u): u is string => typeof u === 'string' && isSafePublicResearchUrl(u));
+
+			// Collect recent video titles & outbound social links from ytInitialData
+			const recentTitles: string[] = [];
+			const tabs =
+				(
+					data as {
+						contents?: {
+							twoColumnBrowseResultsRenderer?: {
+								tabs?: Array<{
+									tabRenderer?: {
+										content?: {
+											richGridRenderer?: {
+												contents?: Array<{
+													richItemRenderer?: {
+														content?: { videoRenderer?: { title?: unknown; videoId?: string } };
+													};
+												}>;
+											};
+										};
+									};
+								}>;
+							};
+						};
+					}
+				)?.contents?.twoColumnBrowseResultsRenderer?.tabs ?? [];
+			for (const tab of tabs) {
+				for (const item of tab?.tabRenderer?.content?.richGridRenderer?.contents ?? []) {
+					const vr = item?.richItemRenderer?.content?.videoRenderer;
+					if (vr?.title) {
+						const t = youtubeRunsText(vr.title).trim();
+						if (t && recentTitles.length < 8) recentTitles.push(t);
+					}
+				}
+			}
+
+			// Extract social profile links embedded in channel header/description JSON
+			const rawJson = JSON.stringify(data);
+			const outbound = new Set<string>();
+			for (const m of rawJson.matchAll(
+				/https?:\/\/(?:www\.)?(?:x\.com|twitter\.com|instagram\.com|tiktok\.com|suno\.com|suno\.ai|udio\.com|linktr\.ee|bandcamp\.com|soundcloud\.com|spotify\.com)\/[A-Za-z0-9_@./-]{2,80}/gi
+			)) {
+				const cleanUrl = m[0].replace(/[\\",;)]+$/, '');
+				if (isSafePublicResearchUrl(cleanUrl)) outbound.add(cleanUrl);
+				if (outbound.size >= 12) break;
+			}
+			// Also decode YouTube redirect links (?q=https%3A%2F%2F...)
+			for (const m of rawJson.matchAll(/[?&]q=(https?%3A%2F%2F[^"&\\]+)/gi)) {
+				try {
+					const decoded = decodeURIComponent(m[1]);
+					if (
+						isSafePublicResearchUrl(decoded) &&
+						!/(youtube\.com|google\.com|gstatic\.com)/i.test(decoded)
+					) {
+						outbound.add(decoded);
+					}
+				} catch {
+					// ignore malformed encoded url
+				}
+				if (outbound.size >= 16) break;
+			}
+
+			const lines = [
+				`# ${meta.title}`,
+				handle ? `- Handle: YT: ${handle}` : '',
+				`- Channel URL: ${canonicalUrl}`,
+				meta.keywords ? `- Keywords: ${meta.keywords}` : '',
+				'',
+				meta.description ? `## About\n${meta.description.slice(0, 4000)}` : '',
+				recentTitles.length > 0
+					? `\n## Recent Uploads\n${recentTitles.map((t) => `- ${t}`).join('\n')}`
+					: '',
+				outbound.size > 0
+					? `\n## Linked Profiles\n${[...outbound].map((u) => `- ${u}`).join('\n')}`
+					: ''
+			].filter(Boolean);
+
+			return {
+				url: canonicalUrl,
+				title: `${meta.title} — YouTube`.slice(0, 180),
+				markdown: lines.join('\n'),
+				httpStatus: fetched.response.status,
+				retrievalMethod: 'youtube_native',
+				imageUrls: [...new Set(avatarUrls)].slice(0, 4),
+				outboundUrls: [...outbound].slice(0, 20)
+			};
+		}
+
+		// Watch / Shorts page fallback via ytInitialPlayerResponse or meta tags
+		const titleMatch = html.match(/<meta\s+name="title"\s+content="([^"]+)"/i);
+		const descMatch = html.match(/<meta\s+name="description"\s+content="([^"]*)"/i);
+		const ownerProfileMatch = html.match(
+			/"ownerProfileUrl"\s*:\s*"(?:https?:\/\/(?:www\.)?youtube\.com)?(\/@[A-Za-z0-9_.-]{2,36})"/i
+		);
+		const authorMatch = html.match(/"ownerChannelName"\s*:\s*"([^"]{2,120})"/i);
+		if (titleMatch?.[1] || authorMatch?.[1]) {
+			const pageTitle = stripHtmlToText(titleMatch?.[1] || fetched.finalUrl);
+			const ownerHandle = ownerProfileMatch?.[1] ? ownerProfileMatch[1].replace(/^\//, '') : '';
+			const ownerChannelUrl = ownerHandle ? `https://www.youtube.com/${ownerHandle}` : '';
+			const extracted = extractUrlsFromText(html, fetched.finalUrl);
+			const lines = [
+				`# ${pageTitle}`,
+				authorMatch?.[1] ? `- Channel: ${authorMatch[1]}` : '',
+				ownerHandle ? `- Handle: YT: ${ownerHandle}` : '',
+				ownerChannelUrl ? `- Channel URL: ${ownerChannelUrl}` : '',
+				'',
+				descMatch?.[1] ? stripHtmlToText(descMatch[1]).slice(0, 3000) : ''
+			].filter(Boolean);
+			return {
+				url: fetched.finalUrl,
+				title: pageTitle.slice(0, 180),
+				markdown: lines.join('\n'),
+				httpStatus: fetched.response.status,
+				retrievalMethod: 'youtube_native',
+				imageUrls: extracted.imageUrls.slice(0, 4),
+				outboundUrls: [
+					...(ownerChannelUrl ? [ownerChannelUrl] : []),
+					...extracted.outboundUrls
+				].slice(0, 20)
+			};
+		}
+		return null;
+	} catch {
+		return null;
+	}
+}
+
 export async function captureUrlMultiAdapter(
 	url: string,
 	env: SignalProviderEnv,
@@ -578,6 +1279,9 @@ export async function captureUrlMultiAdapter(
 	// 1. YouTube metadata + transcript via yt-dlp when available
 	const yt = await captureYouTubeWithYtDlp(url);
 	if (yt) return yt;
+	// 1b. Zero-key native YouTube channel/video capture (parses ytInitialData cleanly without yt-dlp)
+	const ytNative = await captureYouTubePageNative(url, fetchFn);
+	if (ytNative) return ytNative;
 	// 2. Jina Reader clean Markdown (with optional API key + transient retry)
 	try {
 		const headers: Record<string, string> = {

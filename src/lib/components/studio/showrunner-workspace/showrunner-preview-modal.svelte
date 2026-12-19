@@ -1,6 +1,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 <script lang="ts">
 	import { openModal } from '$lib/studio/modal-focus';
+	import { releaseMediaOnDestroy } from '$lib/studio/media-cleanup';
 	import type { ShowrunnerContentItem } from '$lib/showrunner/contracts';
 
 	interface Props {
@@ -47,6 +48,7 @@
 			{#if content.sourceFilePath}
 				<div class="modal-video-preview">
 					<video
+						use:releaseMediaOnDestroy
 						controls
 						preload="metadata"
 						src="/api/compilation/stream?path={encodeURIComponent(content.sourceFilePath)}"

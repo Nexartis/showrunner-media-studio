@@ -5,8 +5,13 @@
 	import ShowrunnerWorkspace from './ShowrunnerWorkspace.svelte';
 	import './show-compiler/studio-controls.css';
 	import {
+		deliveryChannelStatus,
 		formatDuration,
+		isBroadcastRecordCurrent,
+		masterReviewStatus,
 		showCompilerApi,
+		stageLocalDelivery,
+		type BroadcastChannelSummary,
 		type CompPlanSummary,
 		type CompilationBroadcastRecord,
 		type DeliveryPackageResult,
@@ -14,6 +19,8 @@
 	} from '$lib/show-compiler/client';
 	import { clearOperatorContext, publishOperatorContext } from '$lib/agent/telemetry';
 	import type { AgentUiCommand } from '$lib/server/agent-os/types';
+	import { openModal } from '$lib/studio/modal-focus';
+	import { pauseAndReleaseMedia, releaseMediaOnDestroy } from '$lib/studio/media-cleanup';
 
 	type SignoffDecision = 'pending' | 'approved' | 'needs_work';
 	interface CompQcSignoff {
@@ -96,7 +103,10 @@
 		initialTab?: MasterTab;
 		showrunnerBaseUrl?: string | null;
 		showrunnerName?: string | null;
-		onNavigateStation?: (station: string, options?: { finalReview?: boolean; projectId?: string; tab?: string }) => void;
+		onNavigateStation?: (
+			station: string,
+			options?: { finalReview?: boolean; projectId?: string; tab?: string }
+		) => void;
 		onOpenCodrive?: (prefillPrompt?: string) => void;
 		embedded?: boolean;
 	}
@@ -110,10 +120,13 @@
 	}: Props = $props();
 
 	const showrunnerPlaylistsUrl = $derived(
-		showrunnerBaseUrl ? `${showrunnerBaseUrl.replace(/\/+$/u, '')}/showrunner/playlists/builder` : null
+		showrunnerBaseUrl
+			? `${showrunnerBaseUrl.replace(/\/+$/u, '')}/showrunner/playlists/builder`
+			: null
 	);
 
 	let activeTab = $derived<MasterTab>(initialTab);
+	let showNotesOpen = $state(false);
 	let previewingCompId = $state<string | null>(null);
 	let qcVideoEl = $state<HTMLVideoElement | null>(null);
 	let qcCurrentTime = $state(0);
@@ -123,6 +136,11 @@
 
 	let plan = $state<PlanStatusResponse | null>(null);
 	let broadcastRecords = $state<Record<string, CompilationBroadcastRecord>>({});
+	let broadcastChannels = $state<BroadcastChannelSummary[]>([]);
+	let selectedChannelId = $state('');
+	let publishingCompId = $state<string | null>(null);
+	let destroyed = false;
+	let broadcastPollTimer: ReturnType<typeof setInterval> | null = null;
 	let signoffs = $state<Record<string, CompQcSignoff>>(loadSignoffs());
 	let loading = $state(true);
 	let statusMessage = $state('');
@@ -131,6 +149,114 @@
 	let brandedSummary = $state<BrandedLibrarySummary | null>(null);
 	let brandedUploadBusy = $state(false);
 	let uploadPollTimer: ReturnType<typeof setInterval> | null = null;
+
+	function formatIssueCode(code: string): string {
+		const cleaned = code.replace(/[_-]+/gu, ' ').trim();
+		if (!cleaned) return 'Note';
+		return cleaned.charAt(0).toUpperCase() + cleaned.slice(1);
+	}
+
+	function formatBroadcastPhase(phase: string): string {
+		const cleaned = phase.replaceAll('_', ' ').trim();
+		if (!cleaned) return 'Local only';
+		return cleaned.charAt(0).toUpperCase() + cleaned.slice(1);
+	}
+
+	function isPublishActive(record: CompilationBroadcastRecord | null): boolean {
+		if (!record) return false;
+		return (
+			record.phase === 'registering_playlist' ||
+			record.phase === 'probing_master' ||
+			record.phase === 'uploading_wheel' ||
+			record.phase === 'publishing_registry' ||
+			record.phase === 'linking_wheel' ||
+			record.phase === 'encoding_hls' ||
+			record.phase === 'attaching_channel'
+		);
+	}
+
+	function publishStepLabel(record: CompilationBroadcastRecord): string {
+		switch (record.phase) {
+			case 'registering_playlist':
+				return 'Step 1 of 5 · Registering playlist';
+			case 'probing_master':
+			case 'uploading_wheel':
+				return `Step 2 of 5 · Uploading wheel${record.percent > 0 ? ` (${Math.round(record.percent)}%)` : ''}`;
+			case 'publishing_registry':
+			case 'linking_wheel':
+				return 'Step 3 of 5 · Registering with OCME';
+			case 'encoding_hls':
+				return `Step 4 of 5 · Encoding HLS${record.hlsPercent != null ? ` (${Math.round(record.hlsPercent)}%)` : ''}`;
+			case 'attaching_channel':
+				return 'Step 5 of 5 · Attaching to channel';
+			default:
+				return formatBroadcastPhase(record.phase);
+		}
+	}
+
+	function stopBroadcastPolling() {
+		if (broadcastPollTimer) {
+			clearInterval(broadcastPollTimer);
+			broadcastPollTimer = null;
+		}
+	}
+
+	function ensureBroadcastPolling() {
+		if (destroyed) return;
+		const anyActive = (plan?.comps ?? []).some((comp) =>
+			isPublishActive(currentBroadcastRecord(comp))
+		);
+		if (!anyActive) {
+			stopBroadcastPolling();
+			return;
+		}
+		if (broadcastPollTimer) return;
+		let polling = false;
+		broadcastPollTimer = setInterval(async () => {
+			if (polling) return;
+			polling = true;
+			try {
+				const res = await showCompilerApi.fetchBroadcastStatus({ poll: true });
+				if (res.ok && res.data.records) {
+					broadcastRecords = res.data.records;
+					const stillActive = (plan?.comps ?? []).some((comp) =>
+						isPublishActive(currentBroadcastRecord(comp))
+					);
+					if (!stillActive) stopBroadcastPolling();
+				}
+			} catch {
+				// Ignore transient poll errors
+			} finally {
+				polling = false;
+			}
+		}, 3000);
+	}
+
+	const programmingIssues = $derived(plan?.programming.issues ?? []);
+	const wheelIssueGroups = $derived(
+		(plan?.comps ?? [])
+			.map((comp) => ({
+				compId: comp.compId,
+				title: comp.title || comp.name,
+				issues: [
+					...comp.technicalIssues.map((i) => ({
+						code: i.code,
+						message: i.message,
+						kind: 'Technical'
+					})),
+					...(comp.deliveryReadiness.issues ?? []).map((i) => ({
+						code: i.code,
+						message: i.message,
+						kind: 'Delivery'
+					}))
+				]
+			}))
+			.filter((group) => group.issues.length > 0)
+	);
+	const totalWheelNotes = $derived(
+		wheelIssueGroups.reduce((sum, group) => sum + group.issues.length, 0)
+	);
+	const totalShowNotes = $derived(programmingIssues.length + totalWheelNotes);
 
 	function signoffKey(comp: CompPlanSummary): string {
 		return `${comp.compId}:${comp.plan?.digest ?? 'draft'}`;
@@ -154,8 +280,17 @@
 		}
 	}
 
+	function currentBroadcastRecord(comp: CompPlanSummary): CompilationBroadcastRecord | null {
+		const record = broadcastRecords[comp.compId];
+		return isBroadcastRecordCurrent(record, comp.plan?.digest, {
+			matchesRender: comp.matchesRender
+		})
+			? record
+			: null;
+	}
+
 	function buildOcmeHandoffPayload(comp: CompPlanSummary) {
-		const record = broadcastRecords[comp.compId] ?? null;
+		const record = broadcastRecords[comp.compId];
 		const signoff = getSignoff(comp);
 		return {
 			schema: 'showrunner-playlist-handoff@2.0',
@@ -169,7 +304,7 @@
 			broadcastMaster: comp.broadcastMaster,
 			deliveryReadiness: comp.deliveryReadiness,
 			technicalIssues: comp.technicalIssues,
-			broadcastRecord: record
+			broadcastRecord: isBroadcastRecordCurrent(record, comp.plan?.digest)
 				? {
 						phase: record.phase,
 						masterSha256: record.masterSha256,
@@ -178,7 +313,8 @@
 						playlistDid: record.playlistDid ?? null,
 						wheelContentDid: record.wheelContentDid ?? null,
 						channelId: record.channelId ?? null,
-						hlsReady: record.phase === 'ready_for_broadcast' || record.phase === 'published_to_broadcaster'
+						hlsReady:
+							record.phase === 'ready_for_broadcast' || record.phase === 'published_to_broadcaster'
 					}
 				: null,
 			qcSignoff: signoff
@@ -290,11 +426,13 @@
 
 	async function refresh() {
 		loading = true;
+		broadcastChannels = [];
 		statusMessage = '';
 		try {
-			const [planRes, bcastRes] = await Promise.all([
+			const [planRes, bcastRes, chanRes] = await Promise.all([
 				showCompilerApi.fetchPlan(),
 				showCompilerApi.fetchBroadcastStatus(),
+				showCompilerApi.fetchBroadcastChannels().catch(() => null),
 				refreshBrandedSummary()
 			]);
 			if (planRes.ok) {
@@ -311,8 +449,50 @@
 			if (bcastRes.ok && bcastRes.data.records) {
 				broadcastRecords = bcastRes.data.records;
 			}
+			if (planRes.ok && bcastRes.ok && chanRes?.ok && Array.isArray(chanRes.data.channels)) {
+				broadcastChannels = chanRes.data.channels;
+				const preferred = selectedChannelId || chanRes.data.defaultChannelId;
+				selectedChannelId =
+					broadcastChannels.find((channel) => channel.id === preferred)?.id ??
+					(broadcastChannels.length === 1 ? broadcastChannels[0].id : '');
+			}
+			ensureBroadcastPolling();
 		} finally {
 			loading = false;
+		}
+	}
+
+	async function publishWheel(comp: CompPlanSummary) {
+		if (!plan || !comp.plan || loading || publishingCompId) return;
+		const record = currentBroadcastRecord(comp);
+		const { channel, isLive, needsAttachment } = deliveryChannelStatus(record, broadcastChannels, selectedChannelId);
+		if (!channel || isLive || needsAttachment || isPublishActive(record)) return;
+		publishingCompId = comp.compId;
+		statusMessage = `Starting publish for ${comp.title || comp.name}${channel ? ` → ${channel.name}` : ''}…`;
+		try {
+			const res = await showCompilerApi.publishToBroadcast({
+				compId: comp.compId,
+				revision: plan.revision,
+				expectedDigest: comp.plan?.digest,
+				channelId: channel.id,
+				channelName: channel.name,
+				publishToBroadcaster: true,
+				syncBrandedLibrary: false
+			});
+			if (!res.ok) {
+				statusMessage = res.data.message ?? res.data.error ?? 'Publish to channel could not start.';
+				return;
+			}
+			if (res.data.package) {
+				deliveries = { ...deliveries, [comp.compId]: res.data.package };
+			}
+			if (res.data.record) {
+				broadcastRecords = { ...broadcastRecords, [comp.compId]: res.data.record };
+				statusMessage = `Publishing ${comp.title || comp.name}${channel ? ` to ${channel.name}` : ''} — ${res.data.record.message || formatBroadcastPhase(res.data.record.phase)}`;
+			}
+			ensureBroadcastPolling();
+		} finally {
+			publishingCompId = null;
 		}
 	}
 
@@ -321,7 +501,7 @@
 		busyCompId = compId;
 		statusMessage = '';
 		try {
-			const res = await showCompilerApi.prepareDeliveryPackage({
+			const res = await stageLocalDelivery({
 				compId,
 				revision: plan.revision,
 				expectedDigest: digest
@@ -331,14 +511,7 @@
 				return;
 			}
 			deliveries = { ...deliveries, [compId]: res.data };
-			const uploadNote = res.data.brandedLibraryUpload?.started
-				? ` · Syncing ${res.data.brandedLibraryUpload.total} approved video(s) to Showrunner Branded Library.`
-				: '';
-			statusMessage = `Versioned broadcast package prepared for ${compId} (${res.data.version.slice(0, 12)})${uploadNote}`;
-			if (res.data.brandedLibraryUpload?.started) {
-				await refreshBrandedSummary();
-				startUploadPolling();
-			}
+			statusMessage = `Local delivery package prepared for ${compId} (${res.data.version.slice(0, 12)})`;
 		} finally {
 			busyCompId = null;
 		}
@@ -353,11 +526,7 @@
 			void refresh();
 		} else if (cmd.type === 'select_item') {
 			const targetId =
-				typeof p.compId === 'string'
-					? p.compId
-					: typeof p.itemId === 'string'
-						? p.itemId
-						: '';
+				typeof p.compId === 'string' ? p.compId : typeof p.itemId === 'string' ? p.itemId : '';
 			if (targetId) {
 				if (!plan) {
 					pendingSelectCompId = targetId;
@@ -365,12 +534,17 @@
 					const match = (plan.comps ?? []).find((comp) => comp.compId === targetId);
 					if (match) {
 						pendingSelectCompId = null;
+						if (previewingCompId && previewingCompId !== match.compId) {
+							pauseAndReleaseMedia(qcVideoEl);
+						}
 						previewingCompId = match.compId;
 					}
 				}
 			}
 		} else if (cmd.type === 'close_drawers') {
 			pendingSelectCompId = null;
+			showNotesOpen = false;
+			pauseAndReleaseMedia(qcVideoEl);
 			previewingCompId = null;
 		}
 	}
@@ -386,7 +560,10 @@
 			activeCompId: previewingCompId ?? comps[0]?.compId ?? null,
 			selectedItemId: previewingCompId ?? null,
 			selectedTitle: activeComp ? activeComp.title || activeComp.name : null,
-			openDrawers: previewingCompId ? ['master_preview'] : []
+			openDrawers: [
+				...(previewingCompId ? ['master_preview'] : []),
+				...(showNotesOpen ? ['master_show_notes'] : [])
+			]
 		});
 	});
 
@@ -405,7 +582,10 @@
 		};
 	});
 	onDestroy(() => {
+		destroyed = true;
+		pauseAndReleaseMedia(qcVideoEl);
 		stopUploadPolling();
+		stopBroadcastPolling();
 	});
 </script>
 
@@ -433,11 +613,32 @@
 		]}
 		activeId={activeTab}
 		onSelect={(id) => {
+			if (id !== activeTab) {
+				pauseAndReleaseMedia(qcVideoEl);
+				previewingCompId = null;
+			}
 			activeTab = id as MasterTab;
 			onNavigateStation?.('master', { tab: id });
 		}}
 	>
 		{#snippet actions()}
+			{#if activeTab !== 'splitsheets' && plan && plan.comps.length > 0}
+				<button
+					type="button"
+					class="wh-btn"
+					class:active={showNotesOpen}
+					data-testid="master-show-notes-btn"
+					data-oaei-target="master-show-notes-btn"
+					aria-haspopup="dialog"
+					aria-expanded={showNotesOpen}
+					onclick={() => (showNotesOpen = true)}
+				>
+					<span>Show notes</span>
+					{#if totalShowNotes > 0}
+						<span class="notes-badge" aria-label={`${totalShowNotes} notes`}>{totalShowNotes}</span>
+					{/if}
+				</button>
+			{/if}
 			{#if showrunnerPlaylistsUrl}
 				<!-- External Showrunner URL derived from connected Showrunner base URL -->
 				<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -->
@@ -477,45 +678,52 @@
 				: brandedSummary.totalApprovedBranded > 0
 					? Math.round((brandedSummary.syncedCount / brandedSummary.totalApprovedBranded) * 100)
 					: 100}
+		{@const isUploading = activeJob?.status === 'running'}
+		{@const pendingSyncCount =
+			brandedSummary.pendingUploadCount + brandedSummary.pendingApprovalCount}
+		{@const failedItems = displayJob
+			? displayJob.items.filter((i) => i.phase === 'failed')
+			: []}
 		<section
 			class="branded-sync-bar"
 			aria-label="Showrunner Branded Library Upload"
 			data-oaei-target="master-branded-sync-bar"
 		>
 			<div class="sync-head">
-				<div>
-					<h2>Showrunner Branded &amp; Labeled Library</h2>
-					<p class="sync-sub">
-						{#if !brandedSummary.connected}
-							Connect your Showrunner account in Settings to upload approved branded videos.
-						{:else if activeJob?.status === 'running'}
+				<p class="sync-sub">
+					<strong class="sync-title">Branded library</strong>
+					<span class="sync-sep" aria-hidden="true">·</span>
+					{#if !brandedSummary.connected}
+						<span>Connect Showrunner in Settings to sync approved branded videos.</span>
+					{:else if isUploading && activeJob}
+						<span>
 							Uploading to {brandedSummary.showrunnerName ?? 'Showrunner'}:
-							{activeJob.counts.uploaded} uploaded · {activeJob.counts.alreadySynced} already synced ·
-							{activeJob.counts.active} active · {activeJob.counts.queued} queued
+							{activeJob.counts.uploaded} uploaded, {activeJob.counts.alreadySynced} synced,
+							{activeJob.counts.active} active, {activeJob.counts.queued} queued
 							{#if activeJob.counts.failed > 0}· {activeJob.counts.failed} failed{/if}
-						{:else}
-							<strong>{brandedSummary.syncedCount} / {brandedSummary.totalApprovedBranded}</strong>
-							approved branded videos synced to {brandedSummary.showrunnerName ?? 'Showrunner'}
+						</span>
+					{:else}
+						<span>
+							{brandedSummary.syncedCount} / {brandedSummary.totalApprovedBranded} synced to
+							{brandedSummary.showrunnerName ?? 'Showrunner'}
 							{#if brandedSummary.pendingUploadCount > 0}
-								· <strong>{brandedSummary.pendingUploadCount}</strong> awaiting upload
+								· {brandedSummary.pendingUploadCount} awaiting upload
 							{/if}
 							{#if brandedSummary.pendingApprovalCount > 0}
 								· {brandedSummary.pendingApprovalCount} pending approval
 							{/if}
-						{/if}
-					</p>
-				</div>
+						</span>
+					{/if}
+				</p>
 				<div class="sync-actions">
-					{#if activeJob?.status === 'running'}
+					{#if isUploading}
 						<button type="button" class="btn-ghost" onclick={() => void cancelBrandedUpload()}>
-							Cancel Upload
+							Cancel upload
 						</button>
 					{:else}
 						<button
 							type="button"
-							class={brandedSummary.pendingUploadCount > 0 || brandedSummary.pendingApprovalCount > 0
-								? 'btn-primary'
-								: 'btn-ghost'}
+							class="btn-ghost"
 							data-oaei-target="master-upload-branded-btn"
 							disabled={!brandedSummary.connected ||
 								brandedUploadBusy ||
@@ -524,31 +732,49 @@
 						>
 							{brandedUploadBusy
 								? 'Starting…'
-								: brandedSummary.pendingUploadCount > 0 || brandedSummary.pendingApprovalCount > 0
-									? `Upload ${brandedSummary.pendingUploadCount + brandedSummary.pendingApprovalCount} Approved Video(s)`
-									: 'Verify & Sync Branded Library'}
+								: pendingSyncCount > 0
+									? `Upload ${pendingSyncCount} approved`
+									: 'Sync library'}
 						</button>
 					{/if}
 				</div>
 			</div>
-			<div class="sync-progress-track" aria-hidden="true">
-				<div class="sync-progress-fill" style:width={`${Math.min(100, Math.max(0, pct))}%`}></div>
-			</div>
-			{#if displayJob && (activeJob?.status === 'running' || displayJob.counts.failed > 0)}
-				<div class="sync-items">
-					{#each displayJob.items.filter((i) => !['queued', 'already_synced'].includes(i.phase)).slice(0, 6) as item (item.sourceSha256)}
-						<div class="sync-item-row" class:err={item.phase === 'failed'}>
-							<span class="sync-item-title">{item.title} · {item.artist}</span>
-							<span class="sync-item-state">
-								{item.phase === 'uploading'
-									? `uploading ${item.percent}%`
-									: item.error
-										? `failed: ${item.error}`
-										: item.phase}
-							</span>
-						</div>
-					{/each}
+			{#if isUploading}
+				<div class="sync-progress-track" aria-hidden="true">
+					<div class="sync-progress-fill" style:width={`${Math.min(100, Math.max(0, pct))}%`}></div>
 				</div>
+				{#if displayJob}
+					<div class="sync-items">
+						{#each displayJob.items
+							.filter((i) => !['queued', 'already_synced'].includes(i.phase))
+							.slice(0, 6) as item (item.sourceSha256)}
+							<div class="sync-item-row" class:err={item.phase === 'failed'}>
+								<span class="sync-item-title">{item.title} · {item.artist}</span>
+								<span class="sync-item-state">
+									{item.phase === 'uploading'
+										? `uploading ${item.percent}%`
+										: item.error
+											? `failed: ${item.error}`
+											: item.phase}
+								</span>
+							</div>
+						{/each}
+					</div>
+				{/if}
+			{:else if failedItems.length > 0}
+				<details class="sync-notes-details">
+					<summary>
+						{failedItems.length} upload note{failedItems.length === 1 ? '' : 's'} from last sync
+					</summary>
+					<div class="sync-items">
+						{#each failedItems as item (item.sourceSha256)}
+							<div class="sync-item-row">
+								<span class="sync-item-title">{item.title} · {item.artist}</span>
+								<span class="sync-item-state">{item.error ?? item.phase}</span>
+							</div>
+						{/each}
+					</div>
+				</details>
 			{/if}
 		</section>
 	{/if}
@@ -568,10 +794,10 @@
 			<p class="empty" role="status">Loading final review status…</p>
 		{:else if !plan || plan.comps.length === 0}
 			<div class="empty">
-				<h3>No Broadcast Compilations to Review</h3>
-				<p>Build and render a broadcast show in <strong>Show Compiler</strong> first.</p>
+				<h2>Your first review starts in Show Compiler</h2>
+				<p>Render a compilation to review the master and collect sign-off here.</p>
 				<button type="button" class="btn-primary" onclick={() => onNavigateStation?.('compiler')}>
-					Go to Show Compiler
+					Open Show Compiler
 				</button>
 			</div>
 		{:else}
@@ -580,28 +806,16 @@
 				aria-label="Final Review and OCME Handoff"
 				data-oaei-target="master-final-review"
 			>
-				{#if plan.programming.issues.length > 0}
-					<div class="audit-banner warn" role="status">
-						<strong>Programming Advisory Notes ({plan.programming.issues.length} note{plan.programming.issues.length === 1 ? '' : 's'} · non-blocking)</strong>
-						<ul>
-							{#each plan.programming.issues.slice(0, 6) as issue, idx (`${issue.code}-${idx}`)}
-								<li><code>{issue.code}</code> — {issue.message}</li>
-							{/each}
-						</ul>
-					</div>
-				{:else}
-					<div class="audit-banner ok" role="status">
-						<strong>Programming Intelligence Clear</strong> — balanced across {plan.comps.length} show{plan.comps.length === 1 ? '' : 's'}.
-					</div>
-				{/if}
-
 				<div class="review-grid">
 					{#each plan.comps as comp (comp.compId)}
 						{@const master = comp.broadcastMaster}
-						{@const pub = broadcastRecords[comp.compId] ?? null}
+						{@const pub = currentBroadcastRecord(comp)}
 						{@const signoff = getSignoff(comp)}
-						{@const bothApproved = signoff.operatorDecision === 'approved' && signoff.curatorDecision === 'approved'}
-						{@const issueCount = comp.technicalIssues.length + (comp.deliveryReadiness.issues?.length ?? 0)}
+						{@const bothApproved =
+							signoff.operatorDecision === 'approved' && signoff.curatorDecision === 'approved'}
+						{@const review = masterReviewStatus(comp, bothApproved)}
+						{@const issueCount =
+							comp.technicalIssues.length + (comp.deliveryReadiness.issues?.length ?? 0)}
 						<article
 							class="review-card"
 							data-oaei-target="master-review-card"
@@ -612,60 +826,88 @@
 									<h3>{comp.compId} · {comp.title || comp.name}</h3>
 									<p class="review-sub">
 										{formatDuration(comp.runtimeSeconds)}
-										{#if comp.plan?.digest} · Plan <code>#{comp.plan.digest.slice(0, 8)}</code>{/if}
-										{#if master} · {master.integratedLufs.toFixed(1)} LUFS / {master.truePeakDbtp.toFixed(1)} dBTP{/if}
+										{#if comp.plan?.digest}
+											· Plan <code>#{comp.plan.digest.slice(0, 8)}</code>{/if}
+										{#if master}
+											· {master.integratedLufs.toFixed(1)} LUFS / {master.truePeakDbtp.toFixed(1)} dBTP{/if}
 									</p>
 								</div>
-								<span class="review-pill" class:ok={bothApproved && comp.matchesRender} class:warn={!bothApproved}>
-									{bothApproved ? 'Dual QC Approved' : 'Awaiting QC Sign-off'}
+								<span
+									class="review-pill"
+									class:ok={bothApproved && review.current}
+									class:ready={!bothApproved && review.current}
+								>
+									{review.label}
 								</span>
 							</header>
 
 							<dl class="custody-facts">
 								<div>
 									<dt>Master Render</dt>
-									<dd>{comp.matchesRender && master?.profileCurrent ? 'Verified current' : comp.matchesRender ? 'Rendered (needs master)' : 'Pending render'}</dd>
+									<dd>
+										{review.current
+											? 'Verified current'
+											: comp.matchesRender
+												? 'Rendered (needs master)'
+												: 'Pending render'}
+									</dd>
 								</div>
 								<div>
 									<dt>Broadcast Status</dt>
 									<dd>{pub ? pub.phase.replaceAll('_', ' ') : 'Local only'}</dd>
 								</div>
 								<div>
-									<dt>Advisory Notes</dt>
+									<dt>Show notes</dt>
 									<dd>
 										{#if issueCount === 0}
-											All clear
+											None
 										{:else}
-											{issueCount} advisory note{issueCount === 1 ? '' : 's'}
-											{#if signoff.holdsCleared}(reviewed ✓){/if}
+											{issueCount} note{issueCount === 1 ? '' : 's'}
+											{#if signoff.holdsCleared}· reviewed{/if}
 										{/if}
 									</dd>
 								</div>
 							</dl>
 
 							{#if issueCount > 0}
-								<div class="hold-log">
-									<ul>
-										{#each comp.technicalIssues as issue, idx (`tech-${idx}`)}
-											<li><code>{issue.code}</code> · {issue.message}</li>
-										{/each}
-										{#each comp.deliveryReadiness.issues ?? [] as issue, idx (`did-${idx}`)}
-											<li><code>{issue.code}</code> · {issue.message}</li>
-										{/each}
-									</ul>
-									<label class="hold-check">
-										<input
-											type="checkbox"
-											checked={signoff.holdsCleared}
-											onchange={(e) =>
-												updateSignoff(comp, {
-													holdsCleared: e.currentTarget.checked,
-													holdsClearedAt: e.currentTarget.checked ? new Date().toISOString() : null
-												})}
-										/>
-										<span>Mark advisory notes reviewed for OCME handoff</span>
-									</label>
-								</div>
+								<details class="card-notes">
+									<summary class="card-notes-summary">
+										<span>Show notes ({issueCount})</span>
+										<span class="card-notes-meta"
+											>{signoff.holdsCleared ? 'Reviewed' : 'View'}</span
+										>
+									</summary>
+									<div class="card-notes-body">
+										<ul>
+											{#each comp.technicalIssues as issue, idx (`tech-${idx}`)}
+												<li>
+													<strong>{formatIssueCode(issue.code)}:</strong>
+													{issue.message}
+												</li>
+											{/each}
+											{#each comp.deliveryReadiness.issues ?? [] as issue, idx (`did-${idx}`)}
+												<li>
+													<strong>{formatIssueCode(issue.code)}:</strong>
+													{issue.message}
+												</li>
+											{/each}
+										</ul>
+										<label class="hold-check">
+											<input
+												type="checkbox"
+												checked={signoff.holdsCleared}
+												onchange={(e) =>
+													updateSignoff(comp, {
+														holdsCleared: e.currentTarget.checked,
+														holdsClearedAt: e.currentTarget.checked
+															? new Date().toISOString()
+															: null
+													})}
+											/>
+											<span>Mark notes reviewed for OCME handoff</span>
+										</label>
+									</div>
+								</details>
 							{/if}
 
 							<div class="signoff-grid">
@@ -724,8 +966,7 @@
 								rows="2"
 								placeholder="QC / mastering sign-off notes (included in OCME handoff JSON)…"
 								value={signoff.notes}
-								oninput={(e) => updateSignoff(comp, { notes: e.currentTarget.value })}
-							></textarea>
+								oninput={(e) => updateSignoff(comp, { notes: e.currentTarget.value })}></textarea>
 
 							{#if previewingCompId === comp.compId && comp.matchesRender}
 								<!-- svelte-ignore a11y_click_events_have_key_events -->
@@ -742,6 +983,7 @@
 								>
 									<video
 										bind:this={qcVideoEl}
+										use:releaseMediaOnDestroy
 										playsinline
 										preload="metadata"
 										src={`/api/local/show-compiler/media?comp=${encodeURIComponent(comp.compId)}&profile=broadcast`}
@@ -774,8 +1016,17 @@
 									<button
 										type="button"
 										class="btn-ghost"
-										onclick={() =>
-											(previewingCompId = previewingCompId === comp.compId ? null : comp.compId)}
+										onclick={() => {
+											if (previewingCompId === comp.compId) {
+												pauseAndReleaseMedia(qcVideoEl);
+												previewingCompId = null;
+											} else {
+												if (previewingCompId) pauseAndReleaseMedia(qcVideoEl);
+												qcCurrentTime = 0;
+												qcDuration = 0;
+												previewingCompId = comp.compId;
+											}
+										}}
 									>
 										{previewingCompId === comp.compId ? 'Hide Master Preview' : 'Preview Master'}
 									</button>
@@ -797,7 +1048,11 @@
 								{#if comp.plan}
 									<a
 										class="btn-link"
-										href={showCompilerApi.showrunnerCsvUrl(comp.compId, plan.revision, comp.plan.digest)}
+										href={showCompilerApi.showrunnerCsvUrl(
+											comp.compId,
+											plan.revision,
+											comp.plan.digest
+										)}
 									>
 										Showrunner CSV
 									</a>
@@ -819,10 +1074,10 @@
 		<p class="empty" role="status">Loading broadcast wheels…</p>
 	{:else if !plan || plan.comps.length === 0}
 		<div class="empty">
-			<h3>No Broadcast Wheels Found</h3>
-			<p>Open <strong>Show Compiler</strong> to build, audit, and master your weekly broadcast wheels.</p>
+			<h2>No masters to deliver yet</h2>
+			<p>Create a master in <strong>Show Compiler</strong>, then check its delivery status here.</p>
 			<button type="button" class="btn-primary" onclick={() => onNavigateStation?.('compiler')}>
-				Go to Show Compiler
+				Open Show Compiler
 			</button>
 		</div>
 	{:else}
@@ -830,106 +1085,295 @@
 			<h2 class="sr-only">Broadcast Wheels and Delivery</h2>
 			{#each plan.comps as comp (comp.compId)}
 				{@const master = comp.broadcastMaster}
-				{@const ready = Boolean(comp.matchesRender && master?.profileCurrent && comp.deliveryReadiness.ok)}
+				{@const ready = Boolean(
+					comp.matchesRender && master?.profileCurrent && comp.deliveryReadiness.ok
+				)}
 				{@const isMastered = Boolean(comp.matchesRender && master?.profileCurrent)}
 				{@const pkg = deliveries[comp.compId]}
-				{@const bcast = broadcastRecords[comp.compId]}
+				{@const bcast = currentBroadcastRecord(comp)}
+				{@const activePublish = publishingCompId === comp.compId || isPublishActive(bcast)}
+				{@const { isLive, needsAttachment, channel: targetChannel } = deliveryChannelStatus(
+					bcast, broadcastChannels, selectedChannelId
+				)}
 				<div
 					class="delivery-card-slot"
 					data-oaei-target="master-delivery-card"
 					data-oaei-item-id={comp.compId}
 				>
-				<DeliveryPanel
-					title={`${comp.compId} · ${comp.title || comp.name}`}
-					status={bcast?.phase === 'published_to_broadcaster' || bcast?.phase === 'ready_for_broadcast'
-						? 'Broadcast live'
-						: ready
-							? 'Broadcast ready'
-							: comp.matchesRender
-								? 'Needs DID/master check'
-								: 'Needs render'}
-					statusTone={bcast?.phase === 'published_to_broadcaster' ||
-					bcast?.phase === 'ready_for_broadcast' ||
-					ready
-						? 'ok'
-						: bcast?.phase === 'failed'
-							? 'danger'
-							: comp.matchesRender
-								? 'warn'
-								: 'neutral'}
-					items={[
-						{ label: 'Runtime', value: formatDuration(comp.runtimeSeconds) },
-						{
-							label: 'Broadcast master',
-							value: master
-								? `${master.integratedLufs.toFixed(1)} LUFS · ${master.truePeakDbtp.toFixed(1)} dBTP`
-								: 'Not mastered'
-						},
-						{
-							label: 'Delivery DIDs',
-							value: comp.deliveryReadiness.ok
-								? 'All registered works verified'
-								: `${comp.deliveryReadiness.issues?.length ?? 1} metadata finding(s)`
-						},
-						...(bcast
-							? [
-									{
-										label: 'Broadcaster',
-										value: `${bcast.phase}${bcast.channelName ? ` · ${bcast.channelName}` : ''}`
-									}
-								]
-							: []),
-						...(pkg ? [{ label: 'Package version', value: pkg.version.slice(0, 16) }] : [])
-					]}
-					primaryLabel={!isMastered
-						? 'Render in Show Compiler →'
-						: busyCompId === comp.compId
-							? 'Preparing…'
-							: 'Prepare Local Delivery Package'}
-					disabled={busyCompId === comp.compId}
-					onPrimary={() => {
-						if (!isMastered) {
-							onNavigateStation?.('compiler');
-							return;
-						}
-						void preparePackage(comp.compId, comp.plan?.digest);
-					}}
-				>
-					{#if pkg}
-						<div class="pkg-links">
-							<div class="pkg-path-row">
-								<input type="text" readonly value={pkg.masterPath} aria-label="Broadcast master path" />
-								<button
-									type="button"
-									class="btn-ghost"
-									onclick={async () => {
-										try {
-											await navigator.clipboard.writeText(pkg.masterPath);
-											statusMessage = `Copied master path for ${comp.compId}.`;
-										} catch {
-											statusMessage = 'Copy failed — select path manually.';
+					<DeliveryPanel
+						title={`${comp.compId} · ${comp.title || comp.name}`}
+						status={isLive
+							? 'Broadcast live'
+							: needsAttachment
+								? 'Channel attachment needed'
+								: activePublish
+								? 'Publishing'
+								: ready
+									? 'Broadcast ready'
+									: comp.matchesRender
+										? 'Needs DID/master check'
+										: 'Needs render'}
+						statusTone={isLive || ready
+							? 'ok'
+							: activePublish
+								? 'neutral'
+								: bcast?.phase === 'failed'
+									? 'danger'
+									: comp.matchesRender
+										? 'warn'
+										: 'neutral'}
+						items={[
+							{ label: 'Runtime', value: formatDuration(comp.runtimeSeconds) },
+							{
+								label: 'Broadcast master',
+								value: master
+									? `${master.integratedLufs.toFixed(1)} LUFS · ${master.truePeakDbtp.toFixed(1)} dBTP`
+									: 'Not mastered'
+							},
+							{
+								label: 'Delivery DIDs',
+								value: comp.deliveryReadiness.ok
+									? 'All registered works verified'
+									: `${comp.deliveryReadiness.issues?.length ?? 1} metadata finding(s)`
+							},
+							...(bcast
+								? [
+										{
+											label: 'Broadcaster',
+											value: `${formatBroadcastPhase(bcast.phase)}${bcast.channelName ? ` · ${bcast.channelName}` : ''}`
 										}
-									}}
-								>
-									Copy
-								</button>
+									]
+								: []),
+							...(pkg ? [{ label: 'Package version', value: pkg.version.slice(0, 16) }] : [])
+						]}
+						primaryLabel={!isMastered
+							? 'Render in Show Compiler →'
+							: isLive
+								? 'Published to channel'
+								: activePublish
+									? 'Publishing…'
+									: needsAttachment
+										? 'Attach in Show Compiler →'
+										: !targetChannel
+											? 'Select a channel'
+											: bcast?.phase === 'failed'
+												? 'Retry publish to channel'
+												: 'Publish to channel'}
+						disabled={isLive || activePublish || busyCompId === comp.compId ||
+							(isMastered && !needsAttachment && (!targetChannel || loading || Boolean(publishingCompId)))}
+						onPrimary={() => {
+							if (!isMastered || needsAttachment) {
+								onNavigateStation?.('compiler');
+								return;
+							}
+							void publishWheel(comp);
+						}}
+					>
+						{#if isMastered && !isLive && !needsAttachment && broadcastChannels.length > 0}
+							<div class="bcast-channel-row">
+								<label for={`bcast-ch-${comp.compId}`}>Channel</label>
+								{#if broadcastChannels.length === 1}
+									<span class="bcast-channel-name">{targetChannel?.name}</span>
+								{:else}
+									<select
+										id={`bcast-ch-${comp.compId}`}
+										bind:value={selectedChannelId}
+										disabled={activePublish || Boolean(publishingCompId)}
+									>
+										<option value="" disabled>Select a channel</option>
+										{#each broadcastChannels as ch (ch.id)}
+											<option value={ch.id}>{ch.name}</option>
+										{/each}
+									</select>
+								{/if}
 							</div>
-							<div>
-								<a href={pkg.playlistUrl}>Download CSV</a> ·
-								<a href={pkg.cuesUrl}>Download Cue JSON</a>
+						{:else if needsAttachment}
+							<p class="bcast-note">{bcast?.error || 'Open Show Compiler to attach the existing wheel to a channel.'}</p>
+						{:else if isMastered && !isLive && !loading && !activePublish}
+							<p class="bcast-note">No channel is available. Check the Showrunner connection and refresh.</p>
+						{/if}
+						{#if activePublish}
+							<div class="bcast-progress" role="status" aria-live="polite">
+								<span class="bcast-progress-label">
+									{bcast && isPublishActive(bcast)
+										? publishStepLabel(bcast)
+										: 'Preparing verified broadcast package…'}
+								</span>
+								<div class="sync-progress-track" aria-hidden="true">
+									<div
+										class="sync-progress-fill"
+										style:width={`${Math.min(100, Math.max(6, bcast?.percent ?? 10))}%`}
+									></div>
+								</div>
+								{#if bcast?.message}
+									<p class="bcast-note">{bcast.message}</p>
+								{/if}
 							</div>
-						</div>
-					{:else if comp.plan}
-						<div class="pkg-links">
-							<a href={showCompilerApi.showrunnerCsvUrl(comp.compId, plan.revision, comp.plan.digest)}>
-								Download Showrunner CSV
-							</a>
-						</div>
-					{/if}
-				</DeliveryPanel>
+						{:else if bcast?.phase === 'failed' && (bcast.message || bcast.error)}
+							<p class="bcast-note">
+								Last publish stopped: {bcast.message || bcast.error}
+							</p>
+						{/if}
+						{#if pkg}
+							<div class="pkg-links">
+								<div class="pkg-path-row">
+									<input
+										type="text"
+										readonly
+										value={pkg.masterPath}
+										aria-label="Broadcast master path"
+									/>
+									<button
+										type="button"
+										class="btn-ghost"
+										onclick={async () => {
+											try {
+												await navigator.clipboard.writeText(pkg.masterPath);
+												statusMessage = `Copied master path for ${comp.compId}.`;
+											} catch {
+												statusMessage = 'Copy failed — select path manually.';
+											}
+										}}
+									>
+										Copy
+									</button>
+								</div>
+								<div>
+									<a href={pkg.playlistUrl}>Download CSV</a> ·
+									<a href={pkg.cuesUrl}>Download Cue JSON</a>
+								</div>
+							</div>
+						{:else if comp.plan}
+							<div class="pkg-links">
+								<div class="pkg-inline-actions">
+									<a
+										href={showCompilerApi.showrunnerCsvUrl(
+											comp.compId,
+											plan.revision,
+											comp.plan.digest
+										)}
+									>
+										Download CSV
+									</a>
+									{#if isMastered}
+										<span aria-hidden="true">·</span>
+										<button
+											type="button"
+											class="pkg-link-btn"
+											disabled={busyCompId === comp.compId || activePublish}
+											onclick={() => void preparePackage(comp.compId, comp.plan?.digest)}
+										>
+											{busyCompId === comp.compId ? 'Preparing local copy…' : 'Stage local copy only'}
+										</button>
+									{/if}
+								</div>
+							</div>
+						{/if}
+					</DeliveryPanel>
 				</div>
 			{/each}
 		</section>
+	{/if}
+
+	{#if showNotesOpen && plan}
+		<dialog
+			use:openModal
+			class="notes-dialog"
+			aria-labelledby="master-show-notes-title"
+			data-testid="master-show-notes-dialog"
+			oncancel={(e) => {
+				e.preventDefault();
+				showNotesOpen = false;
+			}}
+			onclick={(e) => {
+				if (e.target === e.currentTarget) showNotesOpen = false;
+			}}
+		>
+			<div class="notes-modal">
+				<header class="notes-modal-head">
+					<div>
+						<h2 id="master-show-notes-title">Show notes</h2>
+						<p class="notes-modal-sub">
+							Editorial and technical notes across the {plan.comps.length} loaded wheel{plan.comps
+								.length === 1
+								? ''
+								: 's'}. Draft options sharing candidate tracks appear here until trimmed.
+						</p>
+					</div>
+					<button
+						type="button"
+						class="notes-close"
+						aria-label="Close show notes"
+						onclick={() => (showNotesOpen = false)}
+					>
+						×
+					</button>
+				</header>
+
+				{#if totalShowNotes === 0}
+					<p class="notes-empty">No show notes for the loaded wheels.</p>
+				{:else}
+					<div class="notes-sections">
+						{#if programmingIssues.length > 0}
+							<section class="notes-section" aria-label="Lineup notes">
+								<h3>
+									Lineup notes
+									<span class="notes-section-count"
+										>{programmingIssues.length} · non-blocking</span
+									>
+								</h3>
+								<ul class="notes-list">
+									{#each programmingIssues as issue, idx (`${issue.code}-${idx}`)}
+										<li class="notes-item">
+											<div class="notes-item-head">
+												<span class="notes-item-title">{formatIssueCode(issue.code)}</span>
+												{#if issue.compIds && issue.compIds.length > 0}
+													<span class="notes-item-tags">{issue.compIds.join(', ')}</span>
+												{/if}
+											</div>
+											<p class="notes-item-msg">{issue.message}</p>
+										</li>
+									{/each}
+								</ul>
+							</section>
+						{/if}
+
+						{#if wheelIssueGroups.length > 0}
+							<section class="notes-section" aria-label="Per-wheel notes">
+								<h3>
+									Per-wheel notes
+									<span class="notes-section-count">{totalWheelNotes}</span>
+								</h3>
+								<div class="notes-wheel-groups">
+									{#each wheelIssueGroups as group (group.compId)}
+										<div class="notes-wheel-group">
+											<h4>{group.compId} · {group.title}</h4>
+											<ul class="notes-list">
+												{#each group.issues as issue, idx (`${group.compId}-${issue.code}-${idx}`)}
+													<li class="notes-item">
+														<div class="notes-item-head">
+															<span class="notes-item-title">{formatIssueCode(issue.code)}</span>
+															<span class="notes-item-tags">{issue.kind}</span>
+														</div>
+														<p class="notes-item-msg">{issue.message}</p>
+													</li>
+												{/each}
+											</ul>
+										</div>
+									{/each}
+								</div>
+							</section>
+						{/if}
+					</div>
+				{/if}
+
+				<footer class="notes-modal-foot">
+					<button type="button" class="btn-ghost" onclick={() => (showNotesOpen = false)}>
+						Close
+					</button>
+				</footer>
+			</div>
+		</dialog>
 	{/if}
 </div>
 
@@ -1022,7 +1466,19 @@
 	.pkg-links a {
 		color: var(--color-accent-interactive);
 	}
+	.empty h2 {
+		font-size: var(--text-lg);
+		font-weight: var(--weight-semibold);
+		line-height: 1.3;
+	}
+	.empty p {
+		color: var(--color-text-secondary);
+		font-size: var(--text-sm);
+		line-height: 1.55;
+		margin: 0.6rem 0 1.2rem;
+	}
 	.empty {
+		width: min(100% - 2rem, 34rem);
 		margin: 2rem auto;
 		padding: 1.5rem;
 		max-width: 520px;
@@ -1031,40 +1487,47 @@
 		border-radius: var(--radius-lg);
 	}
 	.branded-sync-bar {
-		margin: 0.75rem 1rem 0;
-		padding: 0.85rem 1rem;
+		margin: 0.65rem 1rem 0;
+		padding: 0.5rem 0.85rem;
 		background: var(--color-surface-card);
-		border: 1px solid var(--color-border-strong);
-		border-radius: var(--radius-lg);
+		border: 1px solid var(--color-border-subtle);
+		border-radius: var(--radius-md);
 		display: flex;
 		flex-direction: column;
-		gap: 0.55rem;
+		gap: 0.4rem;
 	}
 	.sync-head {
 		display: flex;
 		align-items: center;
 		justify-content: space-between;
-		gap: 1rem;
+		gap: 0.75rem;
 		flex-wrap: wrap;
 	}
-	.sync-head h2 {
-		margin: 0;
-		font-size: var(--text-sm);
-		font-weight: 600;
+	.sync-title {
+		font-weight: var(--weight-semibold);
 		color: var(--color-text-primary);
 	}
+	.sync-sep {
+		color: var(--color-text-muted);
+	}
 	.sync-sub {
-		margin: 0.2rem 0 0;
+		margin: 0;
 		font-size: var(--text-xs);
 		color: var(--color-text-secondary);
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 0.35rem;
+		min-width: 0;
 	}
 	.sync-actions {
 		display: flex;
 		gap: 0.5rem;
 		align-items: center;
+		flex-shrink: 0;
 	}
 	.sync-progress-track {
-		height: 5px;
+		height: 3px;
 		border-radius: var(--radius-full);
 		background: var(--color-surface-inset);
 		overflow: hidden;
@@ -1073,6 +1536,17 @@
 		height: 100%;
 		background: var(--color-accent-interactive);
 		transition: width var(--duration-slow) var(--ease-standard);
+	}
+	.sync-notes-details {
+		font-size: var(--text-2xs);
+		color: var(--color-text-muted);
+	}
+	.sync-notes-details summary {
+		cursor: pointer;
+		user-select: none;
+	}
+	.sync-notes-details .sync-items {
+		margin-top: 0.35rem;
 	}
 	.sync-items {
 		display: flex;
@@ -1098,6 +1572,83 @@
 		flex-shrink: 0;
 		font-variant-numeric: tabular-nums;
 	}
+	.bcast-channel-row {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 0.5rem;
+		margin-bottom: 0.45rem;
+		font-size: var(--text-2xs);
+		color: var(--color-text-muted);
+	}
+	.bcast-channel-name {
+		color: var(--color-text-secondary);
+		font-weight: var(--weight-medium);
+	}
+	.bcast-channel-row select {
+		background: var(--color-surface-inset);
+		border: 1px solid var(--color-border-strong);
+		border-radius: var(--radius-sm);
+		color: var(--color-text-primary);
+		padding: 0.2rem 0.4rem;
+		font-size: var(--text-2xs);
+		max-width: 70%;
+	}
+	.bcast-progress {
+		display: flex;
+		flex-direction: column;
+		gap: 0.3rem;
+		margin-bottom: 0.5rem;
+	}
+	.bcast-progress-label {
+		font-size: var(--text-2xs);
+		font-weight: var(--weight-medium);
+		color: var(--color-text-secondary);
+	}
+	.pkg-inline-actions {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.35rem;
+		flex-wrap: wrap;
+	}
+	.pkg-link-btn {
+		border: 0;
+		background: transparent;
+		color: var(--color-text-muted);
+		font-size: inherit;
+		padding: 0;
+		cursor: pointer;
+		text-decoration: underline;
+	}
+	.pkg-link-btn:hover:not(:disabled) {
+		color: var(--color-text-primary);
+	}
+	.pkg-link-btn:disabled {
+		opacity: 0.5;
+		cursor: not-allowed;
+	}
+	.bcast-note {
+		margin: 0 0 0.4rem;
+		font-size: var(--text-2xs);
+		color: var(--color-text-muted);
+		line-height: 1.4;
+		word-break: break-word;
+	}
+	.notes-badge {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		min-width: 16px;
+		height: 16px;
+		padding: 0 5px;
+		border-radius: var(--radius-full);
+		background: var(--color-surface-overlay);
+		color: var(--color-text-secondary);
+		font-size: var(--text-2xs);
+		font-weight: var(--weight-semibold);
+		font-variant-numeric: tabular-nums;
+		line-height: 1;
+	}
 	.final-review-shell {
 		flex: 1;
 		overflow-y: auto;
@@ -1105,29 +1656,6 @@
 		display: flex;
 		flex-direction: column;
 		gap: 0.9rem;
-	}
-	.audit-banner {
-		padding: 0.75rem 1rem;
-		border-radius: var(--radius-lg);
-		border: 1px solid var(--color-border-subtle);
-		font-size: var(--text-xs);
-	}
-	.audit-banner.ok {
-		background: var(--color-status-ok-soft);
-		border-color: var(--color-status-ok);
-		color: var(--color-status-ok);
-	}
-	.audit-banner.warn {
-		background: var(--color-status-warn-soft);
-		border-color: var(--color-status-warn);
-		color: var(--color-status-warn);
-	}
-	.audit-banner ul {
-		margin: 0.45rem 0 0;
-		padding-left: 1.2rem;
-		display: flex;
-		flex-direction: column;
-		gap: 0.2rem;
 	}
 	.review-grid {
 		display: grid;
@@ -1176,13 +1704,13 @@
 	}
 	.review-pill.ok {
 		background: var(--color-status-ok-soft);
-		border-color: var(--color-status-ok);
+		border-color: var(--color-status-ok-border);
 		color: var(--color-status-ok);
 	}
-	.review-pill.warn {
-		background: var(--color-status-warn-soft);
-		border-color: var(--color-status-warn);
-		color: var(--color-status-warn);
+	.review-pill.ready {
+		background: var(--color-accent-interactive-soft);
+		border-color: var(--color-accent-interactive-border);
+		color: var(--color-accent-interactive);
 	}
 	.custody-facts {
 		margin: 0;
@@ -1206,29 +1734,207 @@
 		font-weight: var(--weight-medium);
 		color: var(--color-text-primary);
 	}
-	.hold-log {
-		padding: 0.6rem 0.75rem;
+	.card-notes {
 		border-radius: var(--radius-md);
-		background: var(--color-status-warn-soft);
-		border: 1px solid var(--color-status-warn);
+		background: var(--color-surface-sunken);
+		border: 1px solid var(--color-border-subtle);
 		font-size: var(--text-xs);
+	}
+	.card-notes-summary {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 0.5rem;
+		padding: 0.45rem 0.7rem;
+		cursor: pointer;
+		color: var(--color-text-secondary);
+		font-weight: var(--weight-medium);
+		list-style: none;
+		user-select: none;
+	}
+	.card-notes-summary::-webkit-details-marker {
+		display: none;
+	}
+	.card-notes-meta {
+		font-size: var(--text-2xs);
+		color: var(--color-text-muted);
+	}
+	.card-notes-body {
+		padding: 0 0.7rem 0.6rem;
+		border-top: 1px solid var(--color-border-subtle);
 		display: flex;
 		flex-direction: column;
 		gap: 0.45rem;
 	}
-	.hold-log ul {
-		margin: 0;
-		padding-left: 1.1rem;
+	.card-notes-body ul {
+		margin: 0.45rem 0 0;
+		padding-left: 1.05rem;
 		display: flex;
 		flex-direction: column;
-		gap: 0.2rem;
+		gap: 0.25rem;
+		color: var(--color-text-secondary);
+		line-height: 1.45;
+	}
+	.card-notes-body strong {
+		color: var(--color-text-primary);
+		font-weight: var(--weight-medium);
 	}
 	.hold-check {
 		display: inline-flex;
 		align-items: center;
 		gap: 0.45rem;
 		cursor: pointer;
+		color: var(--color-text-secondary);
 		font-weight: var(--weight-medium);
+	}
+	.notes-dialog {
+		padding: 0;
+		border: 1px solid var(--color-border-strong);
+		border-radius: var(--radius-xl);
+		background: var(--color-surface-card);
+		color: var(--color-text-primary);
+		box-shadow: var(--shadow-lg);
+		width: min(38rem, calc(100vw - var(--space-6)));
+		max-height: calc(100vh - var(--space-8));
+		margin: auto;
+	}
+	.notes-dialog::backdrop {
+		background: var(--color-surface-scrim);
+	}
+	.notes-modal {
+		display: flex;
+		flex-direction: column;
+		gap: var(--space-4);
+		padding: var(--space-5);
+		max-height: calc(100vh - var(--space-8));
+		box-sizing: border-box;
+	}
+	.notes-modal-head {
+		display: flex;
+		align-items: flex-start;
+		justify-content: space-between;
+		gap: var(--space-3);
+	}
+	.notes-modal-head h2 {
+		margin: 0;
+		font-size: var(--text-lg);
+		font-weight: var(--weight-semibold);
+		color: var(--color-text-primary);
+	}
+	.notes-modal-sub {
+		margin: var(--space-1) 0 0;
+		font-size: var(--text-xs);
+		color: var(--color-text-muted);
+		line-height: 1.45;
+	}
+	.notes-close {
+		border: 1px solid var(--color-border-subtle);
+		background: var(--color-surface-inset);
+		color: var(--color-text-secondary);
+		border-radius: var(--radius-md);
+		width: 28px;
+		height: 28px;
+		font-size: var(--text-base);
+		line-height: 1;
+		cursor: pointer;
+		flex-shrink: 0;
+	}
+	.notes-close:hover {
+		background: var(--color-surface-overlay);
+		color: var(--color-text-primary);
+	}
+	.notes-close:focus-visible {
+		outline: var(--focus-ring-width) solid var(--focus-ring-color);
+		outline-offset: 2px;
+	}
+	.notes-empty {
+		margin: 0;
+		padding: var(--space-4);
+		border-radius: var(--radius-md);
+		background: var(--color-surface-sunken);
+		border: 1px solid var(--color-border-subtle);
+		font-size: var(--text-xs);
+		color: var(--color-text-secondary);
+	}
+	.notes-sections {
+		display: flex;
+		flex-direction: column;
+		gap: var(--space-4);
+		overflow-y: auto;
+		min-height: 0;
+		padding-right: var(--space-1);
+	}
+	.notes-section h3 {
+		margin: 0 0 var(--space-2);
+		font-size: var(--text-xs);
+		font-weight: var(--weight-semibold);
+		color: var(--color-text-primary);
+		display: flex;
+		align-items: center;
+		gap: var(--space-2);
+	}
+	.notes-section-count {
+		font-size: var(--text-2xs);
+		font-weight: var(--weight-medium);
+		color: var(--color-text-muted);
+	}
+	.notes-wheel-groups {
+		display: flex;
+		flex-direction: column;
+		gap: var(--space-3);
+	}
+	.notes-wheel-group h4 {
+		margin: 0 0 var(--space-1);
+		font-size: var(--text-xs);
+		font-weight: var(--weight-medium);
+		color: var(--color-text-secondary);
+	}
+	.notes-list {
+		margin: 0;
+		padding: 0;
+		list-style: none;
+		display: flex;
+		flex-direction: column;
+		gap: var(--space-2);
+	}
+	.notes-item {
+		padding: var(--space-2) var(--space-3);
+		border-radius: var(--radius-md);
+		background: var(--color-surface-sunken);
+		border: 1px solid var(--color-border-subtle);
+	}
+	.notes-item-head {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: var(--space-2);
+		flex-wrap: wrap;
+	}
+	.notes-item-title {
+		font-size: var(--text-xs);
+		font-weight: var(--weight-medium);
+		color: var(--color-text-primary);
+	}
+	.notes-item-tags {
+		font-size: var(--text-2xs);
+		color: var(--color-text-muted);
+		background: var(--color-surface-inset);
+		border: 1px solid var(--color-border-subtle);
+		border-radius: var(--radius-full);
+		padding: 0 0.45rem;
+		line-height: 1.6;
+	}
+	.notes-item-msg {
+		margin: var(--space-1) 0 0;
+		font-size: var(--text-xs);
+		color: var(--color-text-secondary);
+		line-height: 1.45;
+	}
+	.notes-modal-foot {
+		display: flex;
+		justify-content: flex-end;
+		border-top: 1px solid var(--color-border-subtle);
+		padding-top: var(--space-3);
 	}
 	.signoff-grid {
 		display: grid;

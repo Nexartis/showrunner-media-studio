@@ -6,6 +6,7 @@ import { createAuthHandle } from '$lib/auth/hooks';
 import { isLocalRuntime, mergeDefinedRuntimeEnv } from '$lib/config/runtime';
 import { getLocalControlPlaneStore } from '$lib/server/local-sqlite/host';
 import { logger } from '$lib/server/logger';
+import { deploymentCsp } from '$lib/server/studio-csp';
 import {
 	STUDIO_ENV_COOKIE,
 	isStudioEnvError,
@@ -23,6 +24,8 @@ import { D1CloudReviewControlPlane } from '$lib/server/generation/cloud-review';
 import { readPlatformBindings } from '$studio/platform-bindings';
 import { attachPlatformBindings } from '$lib/server/platform-bindings';
 
+// Storage settings remain reachable if the selected volume is disconnected.
+let mediaReady: (() => Promise<boolean>) | undefined;
 // The shipped desktop runtime has no Vite dev server, and the dev plugin is the
 // only other place that wires the local control plane. Initialise it here when
 // the desktop shell asks for it, BEFORE any request can reach a local route.
@@ -30,15 +33,78 @@ import { attachPlatformBindings } from '$lib/server/platform-bindings';
 // this branch; the desktop shell sets MEDIA_STUDIO_DESKTOP_RUNTIME=1.
 if (!building && privateEnv.MEDIA_STUDIO_DESKTOP_RUNTIME === '1') {
 	const { ensureLocalControlPlaneRuntime } = await import('$lib/server/local-sqlite/runtime-host');
-	ensureLocalControlPlaneRuntime();
+	const { workingStorageAvailable } = await import('$lib/server/working-storage');
+	let started = false;
+	mediaReady = async () => {
+		if (!(await workingStorageAvailable())) return false;
+		if (!started) {
+			ensureLocalControlPlaneRuntime();
+			started = true;
+			const { ensureShowrunnerAutopilotStarted } = await import('$lib/server/showrunner-autopilot');
+			ensureShowrunnerAutopilotStarted();
+			const autopilotDisabled =
+				(privateEnv as Record<string, string | undefined>).MEDIA_STUDIO_DISABLE_AUTOPILOT === '1' ||
+				process.env.MEDIA_STUDIO_DISABLE_AUTOPILOT === '1';
+			if (!autopilotDisabled) {
+				const repairTimer = setTimeout(() => {
+					void (async () => {
+						try {
+							const [sessionMod, repairMod] = await Promise.all([
+								import('$lib/server/local-showrunner-session'),
+								import('$lib/server/catalog-self-repair')
+							]);
+							const stored = sessionMod.readStoredDesktopSession();
+							if (stored?.showrunnerBaseUrl) {
+								const ensured = await sessionMod
+									.ensureFreshDesktopSession({ session: stored, minTtlSeconds: 300 })
+									.catch(() => null);
+								const active = ensured && ensured.ok ? ensured.session : stored;
+								await sessionMod.hydrateLegacyDesktopSessionDid({ session: active }).catch(() => null);
+							}
+							const outDir = repairMod.resolveShowCompilerOutDir({
+								...privateEnv,
+								...process.env
+							});
+							if (!repairMod.inspectCatalogHealth(outDir).needsRepair) return;
+							const res = await repairMod.repairCanonicalDids({
+								outDir,
+								minIntervalMs: 10 * 60_000
+							});
+							if (
+								res.catalogUpgraded > 0 ||
+								res.libraryIndexUpgraded > 0 ||
+								res.libraryIndexDeduplicated > 0 ||
+								res.needsReconnect
+							) {
+								logger.info('startup catalog self-repair completed', {
+									catalogUpgraded: res.catalogUpgraded,
+									contentDidsUpgraded: res.contentDidsUpgraded,
+									mediaDidsUpgraded: res.mediaDidsUpgraded,
+									creatorDidsBackfilled: res.creatorDidsBackfilled,
+									libraryIndexUpgraded: res.libraryIndexUpgraded,
+									libraryIndexDeduplicated: res.libraryIndexDeduplicated,
+									needsReconnect: res.needsReconnect
+								});
+							}
+						} catch (error) {
+							logger.warn('startup catalog self-repair skipped', {
+								reason: error instanceof Error ? error.message : String(error)
+							});
+						}
+					})();
+				}, 3_000);
+				repairTimer.unref?.();
+			}
+		}
+		return true;
+	};
+	await mediaReady();
 	try {
 		const { getOrCreateAgentOsToken } = await import('$lib/server/agent-os/session-hub');
 		getOrCreateAgentOsToken();
 	} catch {
 		// Best-effort eager token bootstrap
 	}
-	const { ensureShowrunnerAutopilotStarted } = await import('$lib/server/showrunner-autopilot');
-	ensureShowrunnerAutopilotStarted();
 }
 
 const mutating = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
@@ -112,8 +178,8 @@ const localPlatformServices: NonNullable<App.Locals['platformServices']> = {
 		async register(input) {
 			return {
 				status: 'visible',
-				contentDid: `did:ric:local:${input.jobId}`,
-				mediaDid: `did:ric:local-media:${input.jobId}`,
+				contentDid: `did:webvh:local-did.ocmeregistry.com:content:${input.jobId}`,
+				mediaDid: `did:webvh:local-did.ocmeregistry.com:media:${input.jobId}`,
 				receiptId: `local-fixture:${crypto.randomUUID()}`
 			};
 		}
@@ -213,7 +279,9 @@ export function validLocalRequest(
 			if (o.username || o.password) return false;
 			if (o.pathname !== '/' && o.pathname !== '') return false;
 			const httpProto = o.protocol === 'http:' || o.protocol === 'https:';
-			return httpProto && isLoopbackHostname(o.hostname) && webviewOrigin(o) === webviewOrigin(event.url);
+			return (
+				httpProto && isLoopbackHostname(o.hostname) && webviewOrigin(o) === webviewOrigin(event.url)
+			);
 		} catch {
 			return false;
 		}
@@ -338,6 +406,21 @@ export const handle: Handle = async ({ event, resolve }) => {
 			typeof env.MEDIA_STUDIO_TENANT_REF === 'string'
 				? env.MEDIA_STUDIO_TENANT_REF
 				: 'local-musicvideoshow';
+		if (
+			mediaReady &&
+			event.url.pathname.startsWith('/api/') &&
+			!['/api/local/storage', '/api/local/readiness', '/api/health'].includes(event.url.pathname) &&
+			!(await mediaReady())
+		) {
+			return Response.json(
+				{
+					ok: false,
+					error: 'working_storage_offline',
+					message: 'Reconnect working storage in Settings. Media operations are paused.'
+				},
+				{ status: 503 }
+			);
+		}
 		const localControlPlane = getLocalControlPlaneStore();
 		event.locals.platformServices = {
 			...localPlatformServices,
@@ -376,6 +459,10 @@ export const handle: Handle = async ({ event, resolve }) => {
 			baseUrl: resolveBaseUrl(event, env)
 		});
 		response = await authHandle({ event, resolve });
+	}
+	const csp = response.headers.get('content-security-policy');
+	if (csp && deploymentEnv === 'prod') {
+		response.headers.set('content-security-policy', deploymentCsp(csp, deploymentEnv));
 	}
 	response.headers.set('x-request-id', event.locals.requestId);
 	logger.info('request.complete', {

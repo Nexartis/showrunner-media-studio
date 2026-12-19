@@ -10,9 +10,11 @@
 
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { didEquivalenceKey } from '../did/ocme-did';
 import { listSignalDocs } from '../../../packages/signal-core/src/index';
 import { writeJsonAtomic } from './atomic-file';
 import { listBrandingReviews, type BrandingReviewItem } from './branding-service';
+import { expandBrandingContentTagAliases } from './branding-reviews';
 import { listCreatorAttributions, normalizeCreatorKey } from './creator-attributions';
 import {
 	findEnrichedMetadata,
@@ -326,10 +328,17 @@ export async function syncContextualCatalog(
 		}
 	}
 
-	// Helper to look up play stats by DID or normalized title+creator
-	const historyByDid = new Map<string, ContentBroadcastStats>(
-		Object.entries(historySnapshot?.byContentDid ?? {})
-	);
+	// Helper to look up play stats by Wave-2 DID equivalence key or normalized title+creator
+	const didLookupKey = (did: string | null | undefined): string => {
+		if (!did) return '';
+		return didEquivalenceKey(did) || did.trim();
+	};
+	const historyByDid = new Map<string, ContentBroadcastStats>();
+	for (const [rawDid, stat] of Object.entries(historySnapshot?.byContentDid ?? {})) {
+		const k = didLookupKey(rawDid);
+		if (k && !historyByDid.has(k)) historyByDid.set(k, stat);
+		if (!historyByDid.has(rawDid)) historyByDid.set(rawDid, stat);
+	}
 	const historyByTitleCreator = new Map<string, ContentBroadcastStats>();
 	for (const stat of historyByDid.values()) {
 		const k = normTitleCreator(stat.title, stat.creatorName);
@@ -343,6 +352,8 @@ export async function syncContextualCatalog(
 		title: string,
 		creator: string
 	): ContentBroadcastStats | null => {
+		const dk = didLookupKey(did);
+		if (dk && historyByDid.has(dk)) return historyByDid.get(dk)!;
 		if (did && historyByDid.has(did)) return historyByDid.get(did)!;
 		const k = normTitleCreator(title, creator);
 		return k ? (historyByTitleCreator.get(k) ?? null) : null;
@@ -374,7 +385,11 @@ export async function syncContextualCatalog(
 
 	const registerItem = (item: ContextualCatalogItem) => {
 		byKey.set(item.key, item);
-		if (item.contentDid) didToKey.set(item.contentDid, item.key);
+		if (item.contentDid) {
+			didToKey.set(item.contentDid, item.key);
+			const dk = didLookupKey(item.contentDid);
+			if (dk) didToKey.set(dk, item.key);
+		}
 		if (item.sha256) shaToKey.set(item.sha256, item.key);
 		const tk = normTitleCreator(item.title, item.creatorName);
 		if (tk && !titleCreatorToKey.has(tk)) titleCreatorToKey.set(tk, item.key);
@@ -386,7 +401,11 @@ export async function syncContextualCatalog(
 		title: string,
 		creator: string
 	): ContextualCatalogItem | null => {
-		if (did && didToKey.has(did)) return byKey.get(didToKey.get(did)!) ?? null;
+		if (did) {
+			const dk = didLookupKey(did);
+			const hit = (dk ? didToKey.get(dk) : undefined) ?? didToKey.get(did);
+			if (hit) return byKey.get(hit) ?? null;
+		}
 		if (sha && shaToKey.has(sha)) return byKey.get(shaToKey.get(sha)!) ?? null;
 		const tk = normTitleCreator(title, creator);
 		if (tk && titleCreatorToKey.has(tk)) return byKey.get(titleCreatorToKey.get(tk)!) ?? null;
@@ -555,6 +574,9 @@ export async function syncContextualCatalog(
 			kind
 		});
 		const key = contentDid ? `did:${contentDid}` : `sha:${b.sourceSha256}`;
+		const contentTags = b.contentTags ?? [];
+		const isTaggedShortFilm =
+			contentTags.includes('short_film') || contentTags.includes('episodic_short');
 		const item: ContextualCatalogItem = {
 			key,
 			localCatalogId: null,
@@ -570,7 +592,7 @@ export async function syncContextualCatalog(
 			description: b.note || '',
 			genre: b.genre || '',
 			kind,
-			format: rich.format,
+			format: isTaggedShortFilm ? 'short_film' : rich.format,
 			durationSeconds: b.durationSeconds,
 			width: b.width,
 			height: b.height,
@@ -605,11 +627,11 @@ export async function syncContextualCatalog(
 			openingCadence: null,
 			endingCadence: null,
 			recommendedExitTemplate: null,
-			tags: [],
+			tags: expandBrandingContentTagAliases(contentTags),
 			moods: rich.moods,
 			themes: rich.themes,
 			seasons: [...new Set([...(hist?.seasonalTags ?? []), ...rich.seasons])].sort(),
-			narrativeWeight: rich.narrativeWeight,
+			narrativeWeight: isTaggedShortFilm ? Math.max(rich.narrativeWeight, 0.85) : rich.narrativeWeight,
 			signalDossierSlug: sig?.slug ?? null,
 			signalSummary: sig?.summary ?? null,
 			searchText: ''
@@ -642,6 +664,8 @@ export async function syncContextualCatalog(
 			if (!existing.contentDid && contentDid) {
 				existing.contentDid = contentDid;
 				didToKey.set(contentDid, existing.key);
+				const dk = didLookupKey(contentDid);
+				if (dk) didToKey.set(dk, existing.key);
 			}
 			if (!existing.mediaDid && r.mediaDid) existing.mediaDid = String(r.mediaDid);
 			if (!existing.description && description) existing.description = description;

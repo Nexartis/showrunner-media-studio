@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Nexartis, LLC. All rights reserved.
 
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { wheelBinding } from '../fixtures/wheel-session-binding';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -330,6 +331,7 @@ describe('showrunner-wheel-publish cross-tenant session isolation (R1-P0-5)', ()
 					: resource instanceof URL
 						? resource.href
 						: resource.url;
+			if (url.endsWith('/api/session-binding')) return wheelBinding('aimv', 'operator@aimv.test');
 			calls.push(url);
 			if (url === 'https://musicvideoshow.ai/api/showrunner/playlists') {
 				// Simulate operator switching active Showrunner tenant mid-publish!
@@ -372,18 +374,59 @@ describe('showrunner-wheel-publish cross-tenant session isolation (R1-P0-5)', ()
 		});
 		expect(started.showrunnerBaseUrl).toBe('https://musicvideoshow.ai');
 
-		// Wait for async pipeline to hit Stage 3 refreshSession and fail closed
-		const deadline = Date.now() + 10_000;
-		let latest = (await mgr.getStatus(outDir, 'comp-05', { pollRemoteHls: false }))['comp-05'];
-		while (latest && latest.phase !== 'failed' && Date.now() < deadline) {
-			await new Promise((r) => setTimeout(r, 50));
-			latest = (await mgr.getStatus(outDir, 'comp-05', { pollRemoteHls: false }))['comp-05'];
-		}
+		// getStatus can see the in-memory phase before the atomic write finishes.
+		// Wait for the durable result before afterEach removes this directory.
+		await vi.waitFor(
+			() => expect(readBroadcastStateFile(outDir)['comp-05']?.phase).toBe('failed'),
+			{ timeout: 10_000, interval: 50 }
+		);
+		const latest = (await mgr.getStatus(outDir, 'comp-05', { pollRemoteHls: false }))['comp-05'];
 
 		expect(latest?.phase).toBe('failed');
 		expect(latest?.error).toContain(SHOWRUNNER_SESSION_MISMATCH_CODE);
 		// Must NOT have called RIC Gateway upload or the swapped tenant
 		expect(calls).toEqual(['https://musicvideoshow.ai/api/showrunner/playlists']);
+	});
+
+	it.each([
+		{ playlistCreateUnconfirmed: true },
+		{ playlistId: 'pending-row' },
+		{ playlistDid: 'did:webvh:test:playlist:partial' },
+		{ unconfirmedPlaylistDid: 'did:webvh:test:playlist:unconfirmed' },
+		{ percent: 8, error: 'Playlist create requires Registry playlistDid' }
+	])('preserves unresolved create evidence across session switches %j', async (evidence) => {
+		const prior = makeRecord(workDir, {
+			phase: 'failed', percent: 0, playlistId: null, playlistDid: null,
+			channelAttachStatus: 'none', hlsStatus: null, ...evidence
+		});
+		seedStateFile(workDir, { [prior.compId]: prior });
+		writeFileSync(prior.masterPath, '');
+		const path = join(workDir, 'broadcast-publish-state.json');
+		const original = readFileSync(path, 'utf8');
+		const mgr = getShowrunnerWheelPublishManager();
+		const writes = vi.fn(() => Response.json({ success: false }, { status: 400 }));
+		for (const [slug, baseUrl] of [
+			['other', 'https://musicvideoshow.ai'],
+			['mythos', 'https://mythosengine.link'],
+			['aimv', 'https://musicvideoshow.ai']
+		] as const) {
+			writeSession(sessionFile, { slug, baseUrl });
+			await expect(mgr.startPublish({
+				outDir: workDir, compId: prior.compId, title: prior.title, masterPath: prior.masterPath,
+				planDigest: prior.planDigest, masterSha256: prior.masterSha256, entries: [],
+				fetchFn: async (resource) => String(resource).endsWith('/api/session-binding')
+					? wheelBinding(slug, `operator@${slug}.test`)
+					: writes()
+			})).rejects.toMatchObject({ status: 409, code: 'showrunner_playlist_registration_required' });
+			await mgr.recordExternalFailure(workDir, prior.compId, 'automatic retry refused');
+			expect(readFileSync(path, 'utf8')).toBe(original);
+			await mgr.recordExternalFailure(workDir, prior.compId, 'automatic retry refused', {
+				planDigest: 'c'.repeat(64),
+				title: 'Replacement plan in the same slot'
+			});
+			expect(readFileSync(path, 'utf8')).toBe(original);
+			expect(writes).not.toHaveBeenCalled();
+		}
 	});
 
 	it('does not reuse prior tenant playlistId or channelId in startPublish() when connected to a different tenant', async () => {
@@ -419,6 +462,7 @@ describe('showrunner-wheel-publish cross-tenant session isolation (R1-P0-5)', ()
 					: resource instanceof URL
 						? resource.href
 						: resource.url;
+			if (url.endsWith('/api/session-binding')) return wheelBinding('mythos', 'operator@mythos.test');
 			calls.push(url);
 			// Fail Stage 1 cleanly so pipeline finishes immediately after verifying tenant isolation
 			return new Response(JSON.stringify({ success: false, error: 'stop_after_stage_1' }), {
@@ -445,12 +489,12 @@ describe('showrunner-wheel-publish cross-tenant session isolation (R1-P0-5)', ()
 		expect(started.channelId).toBeNull();
 		expect(started.channelName).toBeNull();
 
-		const deadline = Date.now() + 5_000;
-		let latest = (await mgr.getStatus(outDir, 'comp-06', { pollRemoteHls: false }))['comp-06'];
-		while (latest && latest.phase !== 'failed' && Date.now() < deadline) {
-			await new Promise((r) => setTimeout(r, 25));
-			latest = (await mgr.getStatus(outDir, 'comp-06', { pollRemoteHls: false }))['comp-06'];
-		}
+		// getStatus can see the in-memory phase before the atomic write finishes.
+		// Wait for the durable result before afterEach removes this directory.
+		await vi.waitFor(
+			() => expect(readBroadcastStateFile(outDir)['comp-06']?.phase).toBe('failed'),
+			{ timeout: 5_000, interval: 25 }
+		);
 
 		expect(calls).toEqual(['https://mythosengine.link/api/showrunner/playlists']);
 	});

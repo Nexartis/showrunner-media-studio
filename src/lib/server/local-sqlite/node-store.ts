@@ -422,8 +422,8 @@ export function deriveFixtureHandoffIdentifiers(input: {
 		})
 	).slice(0, 48);
 	return {
-		contentDid: `did:ric:musicvideoshow:bumper:${identityDigest}`,
-		mediaDid: `did:ric-media:musicvideoshow:${identityDigest}`
+		contentDid: `did:webvh:local-did.ocmeregistry.com:content:bumper-${identityDigest}`,
+		mediaDid: `did:webvh:local-did.ocmeregistry.com:media:bumper-${identityDigest}`
 	};
 }
 

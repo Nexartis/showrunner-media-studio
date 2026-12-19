@@ -12,6 +12,7 @@ import {
 	createReadStream,
 	createWriteStream,
 	existsSync,
+	lstatSync,
 	mkdirSync,
 	readFileSync,
 	realpathSync,
@@ -20,7 +21,15 @@ import {
 	statSync,
 	writeFileSync
 } from 'node:fs';
-import { dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { workingStorageAvailable, STORAGE_OFFLINE } from './working-storage.ts';
+import { existingMediaFilename } from './media-boundary.ts';
+import {
+	areWebvhDidsEquivalent,
+	deriveFallbackMediaDid,
+	didEquivalenceKey,
+	encodeContentDidForFileName
+} from '../did/ocme-did';
 import { extractSocialHandles } from '../../../packages/signal-core/src/index';
 import {
 	absorbDesktopSetCookieRotation,
@@ -151,13 +160,28 @@ function sanitizeSegment(value: string, fallback: string): string {
 	const cleaned = withoutControls
 		.replace(/[<>:"/\\|?*]/gu, '_')
 		.replace(/\s+/gu, ' ')
-		.trim()
-		.slice(0, 120);
-	return cleaned || fallback;
+		.trim();
+	return Array.from(cleaned).slice(0, 120).join('') || fallback;
 }
 
-function didSlug(did: string): string {
-	return did.replace(/[^a-zA-Z0-9._-]/gu, '_').slice(0, 96);
+// Leave space within a 255-byte component for the download and metadata
+// temporary suffixes and the branding variant, preset and temporary suffixes.
+const MAX_DOWNLOAD_FILENAME_BYTES = 255 - 64;
+
+function buildDownloadFilename(contentDid: string, title: string, ext: string): string {
+	const prefix = `${encodeContentDidForFileName(contentDid)}__`;
+	let remaining = MAX_DOWNLOAD_FILENAME_BYTES - Buffer.byteLength(prefix + ext);
+	let fittedTitle = '';
+	const diskTitle =
+		process.platform === 'darwin' && process.env.MEDIA_STUDIO_WORKING_STORAGE
+			? title.normalize('NFD')
+			: title;
+	for (const character of diskTitle) {
+		remaining -= Buffer.byteLength(character);
+		if (remaining < 0) break;
+		fittedTitle += character;
+	}
+	return `${prefix}${fittedTitle.trimEnd()}${ext}`;
 }
 
 function hostSlug(baseUrl: string): string {
@@ -221,7 +245,23 @@ function todayFolder(): string {
 	return new Date().toISOString().slice(0, 10);
 }
 
+// Older journals can contain absolute paths from a different working drive.
+// Accept a compatibility alias only when it resolves into this intake folder.
+function currentIntakePath(root: string, path?: string | null): string | null {
+	if (!path || !isAbsolute(path)) return null;
+	try {
+		const target = existingMediaFilename(join(realpathSync(dirname(path)), basename(path)));
+		const rel = relative(realpathSync(root), target);
+		if (!rel || rel === '..' || rel.startsWith('..' + sep) || isAbsolute(rel)) return null;
+		const file = lstatSync(target, { throwIfNoEntry: false });
+		return !file || file.isFile() ? target : null;
+	} catch {
+		return null;
+	}
+}
+
 export class ShowrunnerDownloadManager {
+	private checkingStorage = false;
 	private readonly intakeRoot: string;
 	private readonly journalPath: string;
 	private readonly maxConcurrent: number;
@@ -236,6 +276,7 @@ export class ShowrunnerDownloadManager {
 		| { ok: false; code: string; message: string }
 	>();
 	private jobs: ShowrunnerDownloadJob[] = [];
+	private journalDegraded = false;
 	private readonly activeControllers = new Map<string, AbortController>();
 	private readonly runningIds = new Set<string>();
 	private readonly completionListeners = new Set<(job: ShowrunnerDownloadJob) => void>();
@@ -272,14 +313,35 @@ export class ShowrunnerDownloadManager {
 	}
 
 	private loadJournal(): void {
-		if (!existsSync(this.journalPath)) return;
+		let raw: string;
 		try {
-			const parsed = JSON.parse(readFileSync(this.journalPath, 'utf8')) as Partial<JournalFile>;
-			if (!Array.isArray(parsed.jobs)) return;
+			raw = readFileSync(this.journalPath, 'utf8');
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException | null)?.code === 'ENOENT') return;
+			this.journalDegraded = true;
+			this.jobs = [];
+			return;
+		}
+		try {
+			const parsed = JSON.parse(raw) as Partial<JournalFile>;
+			if (!Array.isArray(parsed.jobs)) {
+				this.journalDegraded = true;
+				this.jobs = [];
+				return;
+			}
 			const now = new Date().toISOString();
 			let changed = false;
 			let hasAutoResumable = false;
 			this.jobs = parsed.jobs.map((job) => {
+				if (process.env.MEDIA_STUDIO_WORKING_STORAGE) {
+					const localPath = currentIntakePath(this.intakeRoot, job.localPath);
+					const partPath = localPath ? currentIntakePath(this.intakeRoot, job.partPath) : null;
+					// Keep the original receipt for offline or previously archived files.
+					if (job.status !== 'completed' || (localPath && existsSync(localPath))) {
+						if (localPath !== job.localPath || partPath !== (job.partPath ?? null)) changed = true;
+						job = { ...job, localPath, partPath, fileName: localPath ? basename(localPath) : job.fileName };
+					}
+				}
 				if (job.status === 'downloading' || job.status === 'verifying' || job.status === 'queued') {
 					changed = true;
 					hasAutoResumable = true;
@@ -345,6 +407,7 @@ export class ShowrunnerDownloadManager {
 				timer.unref?.();
 			}
 		} catch {
+			this.journalDegraded = true;
 			this.jobs = [];
 		}
 	}
@@ -359,7 +422,7 @@ export class ShowrunnerDownloadManager {
 	private deduplicateJobs(): boolean {
 		const activeOrDoneKeys = new Set<string>();
 		for (const job of this.jobs) {
-			const key = `${job.contentDid}::${job.kind}`;
+			const key = `${didEquivalenceKey(job.contentDid)}::${job.kind}`;
 			if (
 				job.status === 'queued' ||
 				job.status === 'downloading' ||
@@ -372,7 +435,7 @@ export class ShowrunnerDownloadManager {
 		const seenTerminalKeys = new Set<string>();
 		const next: ShowrunnerDownloadJob[] = [];
 		for (const job of this.jobs) {
-			const key = `${job.contentDid}::${job.kind}`;
+			const key = `${didEquivalenceKey(job.contentDid)}::${job.kind}`;
 			if (job.status === 'failed' || job.status === 'cancelled') {
 				if (activeOrDoneKeys.has(key) || seenTerminalKeys.has(key)) {
 					continue;
@@ -387,19 +450,32 @@ export class ShowrunnerDownloadManager {
 	}
 
 	private persistJournal(force = false): void {
+		if (this.journalDegraded) return;
 		const now = Date.now();
 		if (!force && now - this.lastJournalWriteMs < 1500) return;
 		this.lastJournalWriteMs = now;
+		let tmp: string | null = null;
 		try {
-			mkdirSync(this.intakeRoot, { recursive: true, mode: 0o700 });
-			const tmp = `${this.journalPath}.${process.pid}.${randomUUID().slice(0, 6)}.tmp`;
+			// Configured workspaces are created by Storage Settings only.
+			if (!process.env.MEDIA_STUDIO_WORKING_STORAGE) {
+				mkdirSync(this.intakeRoot, { recursive: true, mode: 0o700 });
+			}
+			tmp = `${this.journalPath}.${process.pid}.${randomUUID().slice(0, 6)}.tmp`;
 			const payload: JournalFile = {
 				schemaVersion: 1,
 				jobs: this.jobs.slice(0, 250)
 			};
 			writeFileSync(tmp, `${JSON.stringify(payload, null, 2)}\n`, { mode: 0o600 });
 			renameSync(tmp, this.journalPath);
+			tmp = null;
 		} catch {
+			if (tmp) {
+				try {
+					rmSync(tmp, { force: true });
+				} catch {
+					// Best-effort temp cleanup
+				}
+			}
 			// Persistence failures must not crash active transfers.
 		}
 	}
@@ -514,7 +590,7 @@ export class ShowrunnerDownloadManager {
 			const kind = item.kind === 'branded' ? 'branded' : 'original';
 			const existing = this.jobs.find(
 				(job) =>
-					job.contentDid === contentDid &&
+					areWebvhDidsEquivalent(job.contentDid, contentDid) &&
 					job.kind === kind &&
 					(job.status === 'queued' ||
 						job.status === 'downloading' ||
@@ -534,7 +610,7 @@ export class ShowrunnerDownloadManager {
 			const job: ShowrunnerDownloadJob = {
 				id: `dl-${randomUUID().slice(0, 12)}`,
 				contentDid,
-				mediaDid: item.mediaDid?.trim() || contentDid.replace(':content:', ':media:'),
+				mediaDid: item.mediaDid?.trim() || deriveFallbackMediaDid(contentDid),
 				title: item.title?.trim() || contentDid,
 				creatorName: item.creatorName?.trim() || 'Unknown creator',
 				creatorEmail: item.creatorEmail?.trim() || '',
@@ -710,16 +786,26 @@ export class ShowrunnerDownloadManager {
 		return this.getSnapshot();
 	}
 
-	clearFinished(): DownloadSnapshot {
-		this.jobs = this.jobs.filter(
-			(job) => job.status === 'queued' || job.status === 'downloading' || job.status === 'verifying'
-		);
+	clearFinished(options?: { onlyErrorCodes?: string[] }): DownloadSnapshot {
+		const onlyCodes =
+			Array.isArray(options?.onlyErrorCodes) && options.onlyErrorCodes.length > 0
+				? new Set(options.onlyErrorCodes.filter((c): c is string => typeof c === 'string' && c.trim().length > 0))
+				: null;
+		this.jobs = this.jobs.filter((job) => {
+			if (job.status === 'queued' || job.status === 'downloading' || job.status === 'verifying') {
+				return true;
+			}
+			if (onlyCodes) {
+				return !(job.status === 'failed' && job.errorCode && onlyCodes.has(job.errorCode));
+			}
+			return false;
+		});
 		this.persistJournal(true);
 		return this.getSnapshot();
 	}
 
 	openFolder(targetPath?: string | null): { ok: boolean; path: string; message?: string } {
-		mkdirSync(this.intakeRoot, { recursive: true });
+		if (!process.env.MEDIA_STUDIO_WORKING_STORAGE) mkdirSync(this.intakeRoot, { recursive: true });
 		const canonicalRoot = realpathSync(this.intakeRoot);
 		let openTarget = canonicalRoot;
 		if (targetPath?.trim()) {
@@ -764,6 +850,23 @@ export class ShowrunnerDownloadManager {
 	}
 
 	private pumpQueue(): void {
+		if (this.runningIds.size >= this.maxConcurrent || !this.jobs.some((j) => j.status === 'queued'))
+			return;
+		if (!process.env.MEDIA_STUDIO_WORKING_STORAGE) return this.startQueuedJobs();
+		if (this.checkingStorage) return;
+		this.checkingStorage = true;
+		void workingStorageAvailable()
+			.catch(() => false)
+			.then((online) => {
+				this.checkingStorage = false;
+				if (online) return this.startQueuedJobs();
+				// Leave queued jobs untouched and try the same workspace after reconnection.
+				const timer = setTimeout(() => this.pumpQueue(), 10_000);
+				timer.unref?.();
+			});
+	}
+
+	private startQueuedJobs(): void {
 		while (this.runningIds.size < this.maxConcurrent) {
 			const next = [...this.jobs].reverse().find((job) => job.status === 'queued');
 			if (!next) break;
@@ -848,12 +951,10 @@ export class ShowrunnerDownloadManager {
 						// ignore
 					}
 				}
-				for (const plane of Object.values(PLANE_HOSTS)) {
-					try {
-						allowedOrigins.add(new URL(plane.ocmeco).origin);
-					} catch {
-						// ignore
-					}
+				try {
+					allowedOrigins.add(new URL(PLANE_HOSTS[storedSession.plane].ocmeco).origin);
+				} catch {
+					// ignore
 				}
 				if (job.showrunnerBaseUrl) {
 					let requestedOrigin = '';
@@ -986,7 +1087,10 @@ export class ShowrunnerDownloadManager {
 							targetUrl,
 							buildDownloadHeaders(rangeOffset)
 						);
-						if ((res.status === 401 || res.status === 403) && storedSession) {
+						// Only refresh on HTTP 401 (expired access token). A 403 is a permission denial
+						// (e.g. probing a Showrunner without an ocmeco share grant) and must not burn
+						// the single-use Sentinel refresh token.
+						if (res.status === 401 && storedSession) {
 							if (await refreshSessionOnce()) {
 								try {
 									await res.body?.cancel();
@@ -1097,7 +1201,7 @@ export class ShowrunnerDownloadManager {
 						} else {
 							const downloadUrl =
 								job.kind === 'branded'
-									? `${session.baseUrl}/api/showrunner/branded/stream?mediaDid=${encodeURIComponent(job.mediaDid)}&download=1`
+									? `${session.baseUrl}/api/showrunner/branded/stream?contentDid=${encodeURIComponent(job.contentDid)}&download=1`
 									: `${session.baseUrl}/api/download/${encodeURIComponent(job.contentDid)}`;
 							response = await fetchWithAuthRetry(downloadUrl);
 						}
@@ -1153,6 +1257,14 @@ export class ShowrunnerDownloadManager {
 							});
 						}
 
+						if (job.kind === 'branded' && response.headers.has('x-branded-media-fallback')) {
+							await response.body?.cancel().catch(() => undefined);
+							throw new ClassifiedError({
+								disposition: 'permanent',
+								code: 'showrunner_exact_branded_file_unavailable',
+								message: 'Showrunner returned the original media instead of the approved branded file.'
+							});
+						}
 						if (!response.body) {
 							throw new ClassifiedError({
 								disposition: 'transient',
@@ -1186,8 +1298,23 @@ export class ShowrunnerDownloadManager {
 							: headerLength;
 						job.totalBytes = expectedTotalBytes;
 
+						// A slow response can arrive after the volume was disconnected.
+						if (process.env.MEDIA_STUDIO_WORKING_STORAGE && !(await workingStorageAvailable())) {
+							await response.body.cancel().catch(() => undefined);
+							throw new ClassifiedError({
+								disposition: 'transient',
+								code: 'working_storage_offline',
+								message: STORAGE_OFFLINE
+							});
+						}
 						let finalPath = job.localPath;
-						if (!finalPath || !job.fileName) {
+						// Old failures may have journaled an oversized name before opening
+						// the file. Rebudget it on retry while preserving existing files and parts.
+						const retryNeedsShorterName =
+							finalPath && job.fileName &&
+							Buffer.byteLength(job.fileName) > MAX_DOWNLOAD_FILENAME_BYTES &&
+							!activePartPath && !existsSync(finalPath);
+						if (!finalPath || !job.fileName || retryNeedsShorterName) {
 							const dispositionName = parseContentDispositionFilename(
 								response.headers.get('content-disposition')
 							);
@@ -1196,7 +1323,7 @@ export class ShowrunnerDownloadManager {
 								dispositionName ? dispositionName.replace(/\.[^.]+$/u, '') : job.title,
 								'video'
 							);
-							const fileName = `${didSlug(job.contentDid)}__${baseTitle}${ext}`;
+							const fileName = buildDownloadFilename(job.contentDid, baseTitle, ext);
 							const targetDir = join(
 								this.intakeRoot,
 								hostSlug(session.baseUrl),
@@ -1503,6 +1630,7 @@ export class ShowrunnerDownloadManager {
 						...(job.keywords?.length ? { keywords: job.keywords } : {}),
 						showrunnerBaseUrl: job.showrunnerBaseUrl,
 						showrunnerName: job.showrunnerName,
+						sourceType: job.sourceType,
 						kind: job.kind,
 						bytes: job.bytesDownloaded,
 						sha256: job.sha256,

@@ -39,14 +39,17 @@ async function readJson<T>(file: string): Promise<T> {
 	return JSON.parse(await readFile(file, 'utf8')) as T;
 }
 
+const FFMPEG_BIN = process.env.MEDIA_STUDIO_FFMPEG_PATH?.trim() || 'ffmpeg';
+const FFPROBE_BIN = process.env.MEDIA_STUDIO_FFPROBE_PATH?.trim() || 'ffprobe';
+
 async function ffmpeg(args: string[]): Promise<void> {
-	await run('ffmpeg', ['-nostdin', '-hide_banner', '-loglevel', 'error', '-y', ...args], {
+	await run(FFMPEG_BIN, ['-nostdin', '-hide_banner', '-loglevel', 'error', '-y', ...args], {
 		maxBuffer: 16 * 1024 * 1024
 	});
 }
 
 async function probeStreams<T>(path: string, options: string[] = []): Promise<T[]> {
-	const { stdout } = await run('ffprobe', [
+	const { stdout } = await run(FFPROBE_BIN, [
 		'-v',
 		'error',
 		...options,
@@ -254,7 +257,7 @@ export async function renderComp(
 				await link(probe, probe + '.link');
 			} catch (error) {
 				const { code } = error as NodeJS.ErrnoException;
-				if (code !== 'ENOTSUP' && code !== 'EOPNOTSUPP') throw error;
+				if (code !== 'EXDEV' && code !== 'ENOTSUP' && code !== 'EOPNOTSUPP' && code !== 'EPERM') throw error;
 				keepSegmentCache = false;
 				console.log('The render volume does not support hard links. Using temporary render segments.');
 			} finally {
@@ -278,9 +281,11 @@ export async function renderComp(
 		const renderer = createHash('sha256')
 			.update(await readFile(fileURLToPath(import.meta.url)))
 			.digest('hex');
-		const { stdout: ffmpegBuild } = await run('ffmpeg', ['-version']);
+		const { stdout: ffmpegBuild } = await run(FFMPEG_BIN, ['-version']);
 		let reused = 0;
 		let rendered = 0;
+		const totalMediaSegments = plan.segments.filter((s) => s.kind !== 'pause').length;
+		let completedMediaSegments = 0;
 		for (const [index, segment] of plan.segments.entries()) {
 			if (segment.kind === 'pause') continue;
 			const next = plan.segments[index + 1];
@@ -336,8 +341,11 @@ export async function renderComp(
 					})
 				: undefined;
 			if (key) retained.add(key);
+			const segLabel = (media?.title || media?.name || segment.id || '').toString().slice(0, 60);
 			if (key && keepSegmentCache && (await reuseSegment(cacheRoot, key, videoPath, audioPath))) {
 				reused += 1;
+				completedMediaSegments += 1;
+				console.log(`segment ${completedMediaSegments}/${totalMediaSegments} cached: ${segLabel}`);
 			} else {
 				await renderSegment({
 					segment,
@@ -351,6 +359,8 @@ export async function renderComp(
 				});
 				await assertSource(segment.id);
 				rendered += 1;
+				completedMediaSegments += 1;
+				console.log(`segment ${completedMediaSegments}/${totalMediaSegments} rendered: ${segLabel}`);
 				if (key && keepSegmentCache) await saveSegment(cacheRoot, key, videoPath, audioPath);
 			}
 			const usesXfadeOut = Boolean(
@@ -590,6 +600,7 @@ export async function renderComp(
 			fps: plan.fps,
 			totalFrames: Number(video.nb_read_packets),
 			targetFrames: effectiveTargetFrames,
+			hasVisualXfade,
 			generatedSeconds: plan.generatedSeconds,
 			planDigest: plan.digest,
 			pcm: {
@@ -625,6 +636,9 @@ export async function renderComp(
 		await rename(readback, join(dir, 'compilation.json'));
 		await pruneSegments(cacheRoot, retained);
 		console.log(`segments reused=${reused} rendered=${rendered}`);
+		console.log(
+			`rendered ${basename(finalPath)} frames=${Number(video.nb_read_packets)} target=${effectiveTargetFrames} exact=${!hasVisualXfade} digest=${plan.digest}`
+		);
 		return finalPath;
 	} finally {
 		await rm(scratch, { recursive: true, force: true });
@@ -644,7 +658,7 @@ async function main(): Promise<void> {
 		const { catalog } = production;
 		const mixFile = arg('--audio-mix');
 		const mix = mixFile ? await readJson<AudioMix>(mixFile) : undefined;
-		const path = await renderComp(
+		await renderComp(
 			comp,
 			plan,
 			new Map(catalog.items.map((item) => [item.id, item])),
@@ -652,9 +666,6 @@ async function main(): Promise<void> {
 			{ review, verifyCurrent: async () => (await readSavedProduction(OUT)).requirePlan(compId, {
 				review, expectedDigest: plan.digest
 			}) }
-		);
-		console.log(
-			`rendered ${basename(path)} frames=${plan.totalFrames} exact=true digest=${plan.digest}`
 		);
 	} finally {
 		await release();

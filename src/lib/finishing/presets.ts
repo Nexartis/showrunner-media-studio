@@ -51,8 +51,9 @@ export const SHOW_FINISHING_PRESETS: readonly ShowFinishingPreset[] = [
 	},
 	{
 		id: 'short-episodic',
-		name: 'AIMVS short / episodic',
-		description: 'Inline title, creator, and platform attribution.'
+		name: 'Short Film / Episodic Short (Bottom-Center Slide)',
+		description:
+			'1920×1080 narrative treatment: single-line bottom-center attribution (Creator | Title | Handle) sliding in from right, holding 7s, sliding out left on intro & outro.'
 	},
 	{
 		id: 'film',
@@ -228,6 +229,37 @@ export function createShowFinishingProfile(input: {
 				fadeOutSeconds: 0.5
 			})
 		);
+	} else if (input.presetId === 'short-episodic') {
+		const introEnd = Math.min(8.2, input.durationSeconds);
+		const outroDuration = Math.min(8.2, input.durationSeconds);
+		const makeShortEpisodicCredit = (
+			id: string,
+			timing: TextOverlay['timing']
+		): TextOverlay => ({
+			...attributionOverlay(id, 'inline', timing, 'bottom-left'),
+			stylePreset: 'clean',
+			fontFamily: 'poppins',
+			fontWeight: 400,
+			fontSizePixels: 42,
+			align: 'center',
+			x: 0.5,
+			margin: 0.044
+		});
+		overlays.push(
+			makeShortEpisodicCredit('showrunner-short-episodic-opening-slide', {
+				startSeconds: 0,
+				endSeconds: introEnd,
+				fadeInSeconds: Math.min(0.6, introEnd / 3),
+				fadeOutSeconds: Math.min(0.6, introEnd / 3)
+			}),
+			makeShortEpisodicCredit('showrunner-short-episodic-closing-slide', {
+				startSeconds: 0,
+				startFromEndSeconds: outroDuration,
+				endBeforeEndSeconds: 0,
+				fadeInSeconds: Math.min(0.6, outroDuration / 3),
+				fadeOutSeconds: Math.min(0.6, outroDuration / 3)
+			})
+		);
 	} else if (input.presetId === 'film') {
 		overlays.push(
 			attributionOverlay(
@@ -302,13 +334,21 @@ export function selectFinishingPreset(metadata: {
 	if (metadata.premiere === 'world_premiere' || metadata.premiere === 'channel_premiere') {
 		return 'world-premiere';
 	}
-	if (metadata.format === 'feature_film' || metadata.format === 'short_film' || metadata.format === 'film' || metadata.format === 'movie') {
+	if (metadata.format === 'feature_film' || metadata.format === 'film' || metadata.format === 'movie') {
 		return 'film';
 	}
 	if (metadata.format === 'bumper') {
 		return 'bumper';
 	}
-	if (metadata.format === 'short-episodic' || metadata.format === 'interview' || metadata.format === 'documentary') {
+	if (
+		metadata.format === 'short-episodic' ||
+		metadata.format === 'short_film' ||
+		metadata.format === 'episodic_short' ||
+		metadata.format === 'episodic' ||
+		metadata.format === 'series' ||
+		metadata.format === 'interview' ||
+		metadata.format === 'documentary'
+	) {
 		return 'short-episodic';
 	}
 	if (metadata.format === 'music_video') {

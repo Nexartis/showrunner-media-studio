@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: MIT
 import { createHash, randomUUID } from 'node:crypto';
 import { constants, createReadStream } from 'node:fs';
-import { copyFile, link, mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { copyFile, link, lstat, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
-const mediaDid = /^did:[a-z0-9]+:[^\s]+$/u;
+const didPattern = /^did:[a-z0-9-]+:[^\s]+$/u;
+const forbiddenApexDid = /^did:webvh:(?:www\.)?ocmeregistry\.com:/iu;
+/** @param {string} value */
+const isValidDid = (value) => didPattern.test(value) && !forbiddenApexDid.test(value);
 /** @param {unknown} value */
 const clean = (value) => (typeof value === 'string' ? value.trim() : '');
 /** @param {unknown} value */
@@ -51,10 +54,19 @@ function buildCueSheet(plan, catalog, corrections) {
 		if (kind !== 'clip') return cue;
 		const contentDid = value('contentDid');
 		const creatorDid = value('creatorDid');
+		const mediaDid = value('mediaDid');
+		const splitSheetDid = value('splitSheetDid');
+		const splitSheetId = value('splitSheetId') || splitSheetDid;
+		const splitAllocationVersionId = value('splitAllocationVersionId');
+		const compiledContentHash = value('compiledContentHash');
+		const compiledMediaHash = value('compiledMediaHash');
+		const sourceType = value('sourceType');
+		const originAttribution =
+			correction?.originAttribution ?? item?.originAttribution ?? undefined;
 		const creatorName = value('creatorName') || value('artist');
 		const missing = [
-			...(!mediaDid.test(contentDid) ? ['content DID'] : []),
-			...(!mediaDid.test(creatorDid) ? ['creator DID'] : []),
+			...(!isValidDid(contentDid) ? ['content DID'] : []),
+			...(!isValidDid(creatorDid) ? ['creator DID'] : []),
 			...(!creatorName ? ['creator name'] : []),
 			...(correction?.review?.state === 'sent_back' ? ['review'] : [])
 		];
@@ -73,6 +85,14 @@ function buildCueSheet(plan, catalog, corrections) {
 			order: ++order,
 			contentDid,
 			creatorDid,
+			...(mediaDid ? { mediaDid } : {}),
+			...(splitSheetDid ? { splitSheetDid } : {}),
+			...(splitSheetId ? { splitSheetId } : {}),
+			...(splitAllocationVersionId ? { splitAllocationVersionId } : {}),
+			...(compiledContentHash ? { compiledContentHash } : {}),
+			...(compiledMediaHash ? { compiledMediaHash } : {}),
+			...(sourceType ? { sourceType } : {}),
+			...(originAttribution !== undefined ? { originAttribution } : {}),
 			creatorName,
 			handle: value('handle'),
 			genre: value('genre'),
@@ -172,6 +192,18 @@ function exactMaster(info, master) {
 	);
 }
 
+/** @param {import('node:fs').Stats} before @param {import('node:fs').Stats} after */
+function unchangedDuringRecheck(before, after) {
+	return (
+		after.isFile() &&
+		after.dev === before.dev &&
+		after.ino === before.ino &&
+		after.size === before.size &&
+		after.mtimeMs === before.mtimeMs &&
+		after.ctimeMs === before.ctimeMs
+	);
+}
+
 /** @param {{ out: string; compId: string; revision: number; correctionsRevision: number; plan: any; catalog: any; corrections: Record<string, any>; master: any }} params */
 export async function prepareDeliveryPackage({
 	out,
@@ -185,11 +217,12 @@ export async function prepareDeliveryPackage({
 }) {
 	const { cues, issues } = buildCueSheet(plan, catalog, corrections);
 	const entries = cues.filter((/** @type {any} */ entry) => entry.order !== undefined);
-	const proof = {
+	// Exclude editorRevision from the content-addressed version hash so editing
+	// an unrelated compilation does not force re-copying a multi-GB master.
+	const versionBasis = {
 		schema: 'aimvs-dj-sets-delivery/v1',
 		compId,
 		title: plan.title,
-		editorRevision: revision,
 		correctionsRevision,
 		planDigest: plan.digest,
 		fps: plan.fps,
@@ -204,7 +237,9 @@ export async function prepareDeliveryPackage({
 		entries,
 		timecodedProgramme: cues
 	};
-	const version = createHash('sha256').update(JSON.stringify(proof)).digest('hex');
+	const proof = { ...versionBasis, editorRevision: revision };
+	const versionBasisJson = JSON.stringify(versionBasis);
+	const version = createHash('sha256').update(versionBasisJson).digest('hex');
 	const collection = join(out, 'delivery-versions', compId);
 	const destination = join(collection, version);
 	const filename = `dj-sets-${compId}-${version.slice(0, 12)}-broadcast.mp4`;
@@ -218,22 +253,49 @@ export async function prepareDeliveryPackage({
 		cuesUrl: `/delivery-versions/${compId}/${version}/cues.json`
 	};
 
-	async function verifyExisting() {
-		let info;
+	/** @param {string} raw @param {string} candidate @param {string} expectedName */
+	function matchesProof(raw, candidate, expectedName) {
 		try {
-			info = await stat(masterPath);
+			const { editorRevision } = JSON.parse(raw);
+			if (!Number.isSafeInteger(editorRevision) || editorRevision < 0) return false;
+			// Legacy directories were keyed by the original proof, including the
+			// editor revision in its original field order. Never trust names from disk.
+			const { schema, compId, title, ...details } = versionBasis;
+			const saved = candidate === version
+				? { ...versionBasis, editorRevision }
+				: { schema, compId, title, editorRevision, ...details };
+			if (candidate !== version && createHash('sha256').update(JSON.stringify(saved)).digest('hex') !== candidate) {
+				return false;
+			}
+			const expected = { ...saved, version: candidate, master: { ...saved.master, filename: expectedName } };
+			return raw === JSON.stringify(expected, null, 2) + '\n';
+		} catch {
+			return false;
+		}
+	}
+
+	/** @param {string} directory @param {string} candidate @param {string} expectedName */
+	async function verifiedPackage(directory, candidate, expectedName) {
+		const cuesPath = join(directory, 'cues.json');
+		const csvPath = join(directory, 'showrunner-import.csv');
+		const file = join(directory, expectedName);
+		if (!(await lstat(directory)).isDirectory()) return false;
+		const [info, cuesInfo, csvInfo] = await Promise.all([lstat(file), lstat(cuesPath), lstat(csvPath)]);
+		if (!info.isFile() || info.size !== master.bytes || !cuesInfo.isFile() || !csvInfo.isFile()) return false;
+		const [savedCues, savedCsv] = await Promise.all([readFile(cuesPath, 'utf8'), readFile(csvPath, 'utf8')]);
+		if (savedCsv !== playlistCsv || !matchesProof(savedCues, candidate, expectedName)) return false;
+		if (!(master.bound && exactMaster(info, master)) && (await hash(file)) !== master.sha256) return false;
+		return unchangedDuringRecheck(info, await lstat(file));
+	}
+
+	async function verifyExisting() {
+		try {
+			await lstat(destination);
 		} catch (error) {
 			if (/** @type {NodeJS.ErrnoException} */ (error)?.code === 'ENOENT') return false;
 			throw error;
 		}
-		const [savedCues, savedCsv] = await Promise.all([
-			readFile(join(destination, 'cues.json'), 'utf8'),
-			readFile(join(destination, 'showrunner-import.csv'), 'utf8')
-		]);
-		const sameBytes =
-			exactMaster(info, master) ||
-			(info.isFile() && info.size === master.bytes && (await hash(masterPath)) === master.sha256);
-		if (!sameBytes || savedCues !== cueJson || savedCsv !== playlistCsv) {
+		if (!(await verifiedPackage(destination, version, filename))) {
 			throw new DeliveryPackageError(
 				'delivery_package_conflict',
 				'The existing version differs from its master or cue sheet.'
@@ -241,7 +303,42 @@ export async function prepareDeliveryPackage({
 		}
 		return true;
 	}
+
+	async function findReusablePriorVersion() {
+		let entriesList;
+		try {
+			entriesList = await readdir(collection);
+		} catch {
+			return null;
+		}
+		for (const priorVersion of entriesList) {
+			if (!/^[a-f0-9]{64}$/u.test(priorVersion) || priorVersion === version) continue;
+			const priorDir = join(collection, priorVersion);
+			const priorFilename = `dj-sets-${compId}-${priorVersion.slice(0, 12)}-broadcast.mp4`;
+			try {
+				if (!(await verifiedPackage(priorDir, priorVersion, priorFilename))) continue;
+			} catch {
+				// A missing or unreadable old copy cannot satisfy this request.
+				continue;
+			}
+			if (!exactMaster(await stat(master.path), master)) {
+				throw new DeliveryPackageError(
+					'delivery_master_changed',
+					'The broadcast master changed before its version was prepared.'
+				);
+			}
+			return {
+				version: priorVersion,
+				masterPath: join(priorDir, priorFilename),
+				playlistUrl: `/delivery-versions/${compId}/${priorVersion}/showrunner-import.csv`,
+				cuesUrl: `/delivery-versions/${compId}/${priorVersion}/cues.json`
+			};
+		}
+		return null;
+	}
 	if (await verifyExisting()) return result;
+	const reused = await findReusablePriorVersion();
+	if (reused) return reused;
 
 	await mkdir(collection, { recursive: true });
 	const scratch = join(collection, '.stage-' + randomUUID());
@@ -267,22 +364,48 @@ export async function prepareDeliveryPackage({
 		}
 		const staged = await stat(stagedMaster);
 		const identityMatches = copied ? staged.isFile() && staged.size === master.bytes : exactMaster(staged, master);
-		if (!identityMatches || ((copied || !master.bound) && (await hash(stagedMaster)) !== master.sha256)) {
+		const stagedDigest = identityMatches && (copied || !master.bound) ? await hash(stagedMaster) : null;
+		if (!identityMatches || (stagedDigest !== null && stagedDigest !== master.sha256)) {
+			console.warn(
+				'delivery_master_changed_stage',
+				JSON.stringify({ copied, identityMatches, stagedSize: staged.size, masterBytes: master.bytes, digestMismatch: stagedDigest !== null && stagedDigest !== master.sha256 })
+			);
 			throw new DeliveryPackageError(
 				'delivery_master_changed',
 				'The broadcast master changed while its version was being prepared.'
 			);
 		}
 		const [sourceAfter, stagedAfter] = await Promise.all([stat(master.path), stat(stagedMaster)]);
-		if (
-			!exactMaster(sourceAfter, master) ||
-			(copied && sourceAfter.ctimeMs !== sourceBefore.ctimeMs) ||
-			stagedAfter.dev !== staged.dev ||
-			stagedAfter.ino !== staged.ino ||
-			stagedAfter.size !== staged.size ||
-			stagedAfter.mtimeMs !== staged.mtimeMs ||
-			stagedAfter.ctimeMs !== staged.ctimeMs
-		) {
+		const sourceUnchanged = exactMaster(sourceAfter, master);
+		const stagedInodeMatches =
+			stagedAfter.dev === staged.dev &&
+			stagedAfter.ino === staged.ino &&
+			stagedAfter.size === staged.size;
+		let sourceCtimeMatches = !copied || sourceAfter.ctimeMs === sourceBefore.ctimeMs;
+		let stagedTimestampMatches =
+			stagedAfter.mtimeMs === staged.mtimeMs && stagedAfter.ctimeMs === staged.ctimeMs;
+		if (copied && sourceUnchanged && stagedInodeMatches && (!sourceCtimeMatches || !stagedTimestampMatches)) {
+			// SMB attribute caches can report timestamp drift during a copy. Rehash each
+			// affected file, including ctime-only changes, and require a stable recheck.
+			console.warn(
+				'delivery_smb_stat_drift',
+				JSON.stringify({
+					sourceCtimeChanged: !sourceCtimeMatches,
+					stagedMtimeChanged: stagedAfter.mtimeMs !== staged.mtimeMs,
+					stagedCtimeChanged: stagedAfter.ctimeMs !== staged.ctimeMs
+				})
+			);
+			const sourceVerified = sourceCtimeMatches || (await hash(master.path)) === master.sha256;
+			const stagedVerified = stagedTimestampMatches || (await hash(stagedMaster)) === master.sha256;
+			const [sourceFinal, stagedFinal] = await Promise.all([stat(master.path), stat(stagedMaster)]);
+			sourceCtimeMatches = sourceVerified && unchangedDuringRecheck(sourceAfter, sourceFinal);
+			stagedTimestampMatches = stagedVerified && unchangedDuringRecheck(stagedAfter, stagedFinal);
+		}
+		if (!sourceUnchanged || !sourceCtimeMatches || !stagedInodeMatches || !stagedTimestampMatches) {
+			console.warn(
+				'delivery_master_changed_post',
+				JSON.stringify({ copied, sourceUnchanged, sourceCtimeMatches, stagedInodeMatches, stagedTimestampMatches })
+			);
 			throw new DeliveryPackageError(
 				'delivery_master_changed',
 				'The broadcast master changed while its version was being prepared.'

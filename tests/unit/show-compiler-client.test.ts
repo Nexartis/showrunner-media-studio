@@ -1,13 +1,16 @@
 // SPDX-License-Identifier: MIT
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+	deliveryChannelStatus,
 	effectiveCatalogItem,
 	humanCueRoleLabel,
 	hydrateCompilationRecord,
 	loadWorkingCrates,
+	masterReviewStatus,
 	matchesCatalogSearch,
 	missingMetadataFields,
 	programmeMediaSegments,
+	stageLocalDelivery,
 	synthesizedTags,
 	type CatalogItem,
 	type CompilationPlan,
@@ -47,6 +50,25 @@ describe('show-compiler client helpers', () => {
 			}
 		});
 	});
+
+	it.each([false, true])(
+		'requires a matching render and current master for sign-off (approved=%s)',
+		(approved) => {
+			const master = { integratedLufs: -14, truePeakDbtp: -1, profileCurrent: true, bound: true };
+			expect(
+				masterReviewStatus({ matchesRender: false, broadcastMaster: master }, approved)
+			).toEqual({ current: false, label: 'Draft' });
+			for (const broadcastMaster of [null, { ...master, profileCurrent: false }]) {
+				expect(masterReviewStatus({ matchesRender: true, broadcastMaster }, approved)).toEqual({
+					current: false,
+					label: 'Needs master'
+				});
+			}
+			expect(
+				masterReviewStatus({ matchesRender: true, broadcastMaster: master }, approved)
+			).toEqual({ current: true, label: approved ? 'Dual QC approved' : 'Ready for sign-off' });
+		}
+	);
 
 	it('hydrates legacy compilation bookends and premiereChoices without stripping them', () => {
 		const legacy: CompilationRecord = {
@@ -129,5 +151,45 @@ describe('show-compiler client helpers', () => {
 		expect(humanCueRoleLabel('intro')).toBe('Opening');
 		expect(humanCueRoleLabel('premiere')).toBe('World Premiere ident');
 		expect(humanCueRoleLabel('end')).toBe('Show sign-off');
+	});
+});
+
+describe('Master and Deliver publishing', () => {
+	const channel = { id: 'alpha', name: 'Test channel', broadcasterDID: 'test', status: 'active' };
+	it('opts out of automatic branded sync for a local copy', async () => {
+		const post = vi.fn<typeof fetch>().mockResolvedValue(Response.json({ ok: true }));
+		vi.stubGlobal('fetch', post);
+		try {
+			const request = { compId: 'comp-01', revision: 4, expectedDigest: 'a'.repeat(64) };
+			await stageLocalDelivery(request);
+			expect(post).toHaveBeenCalledOnce();
+			const [url, options] = post.mock.calls[0];
+			expect(url).toMatch(/\/delivery-package$/u);
+			expect(JSON.parse(String(options?.body))).toEqual({ ...request, syncBrandedLibrary: false });
+		} finally {
+			vi.unstubAllGlobals();
+		}
+	});
+
+	it('never selects a missing or stale destination on behalf of the operator', () => {
+		expect(deliveryChannelStatus(null, [], 'alpha').channel).toBeNull();
+		expect(deliveryChannelStatus(null, [channel], '').channel).toBeNull();
+		expect(deliveryChannelStatus(null, [channel], 'beta').channel).toBeNull();
+		expect(deliveryChannelStatus(null, [channel], 'alpha').channel).toBe(channel);
+	});
+
+	it.each(['failed', 'none'] as const)('keeps a ready wheel with %s attachment out of live status', (status) => {
+		const pending = { phase: 'ready_for_broadcast', channelAttachStatus: status, channelId: null } as const;
+		expect(deliveryChannelStatus(pending, [channel], 'alpha')).toMatchObject({
+			isLive: false,
+			needsAttachment: true
+		});
+	});
+
+	it('requires confirmation for a published receipt', () => {
+		const rec = { phase: 'published_to_broadcaster', channelAttachStatus: 'published', channelId: 'alpha' } as const;
+		expect(deliveryChannelStatus(rec, [], '').isLive).toBe(true);
+		expect(deliveryChannelStatus({ ...rec, channelAttachStatus: 'failed' }, [], '').isLive).toBe(false);
+		expect(deliveryChannelStatus({ ...rec, channelId: null }, [], '').isLive).toBe(false);
 	});
 });

@@ -1,6 +1,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 <script lang="ts">
 	import { onMount } from 'svelte';
+	import { releaseMediaOnDestroy } from '$lib/studio/media-cleanup';
 	import { VideoScrubOverlay } from '$lib/components/shared';
 	import '$lib/components/studio/show-compiler/studio-controls.css';
 	import {
@@ -45,9 +46,11 @@
 	let videoError = $state('');
 
 	const catalogById = $derived(new Map(catalogItems.map((item) => [item.id, item])));
-	const planByCompId = $derived(new Map((planStatus?.comps ?? []).map((entry) => [entry.compId, entry])));
+	const planByCompId = $derived(
+		new Map((planStatus?.comps ?? []).map((entry) => [entry.compId, entry]))
+	);
 	const activeComp = $derived(comps.find((c) => c.id === activeCompId) ?? comps[0] ?? null);
-	const activeSummary = $derived(activeComp ? planByCompId.get(activeComp.id) ?? null : null);
+	const activeSummary = $derived(activeComp ? (planByCompId.get(activeComp.id) ?? null) : null);
 	const activeSegments = $derived(programmeMediaSegments(activeSummary?.plan));
 
 	const activeItems = $derived.by<CompItemRef[]>(() => {
@@ -192,13 +195,23 @@
 </script>
 
 <svelte:head>
-	<title>{activeComp ? `${activeComp.title || activeComp.name} · QC Player` : 'Show Compiler QC Player'}</title>
+	<title
+		>{activeComp
+			? `${activeComp.title || activeComp.name} · QC Player`
+			: 'Show Compiler QC Player'}</title
+	>
 </svelte:head>
 
 <div class="popout-shell">
 	<header class="popout-bar">
 		<div class="bar-left">
-			<span class="brand-tag">QC Player</span>
+			<a
+				class="brand-tag"
+				href={activeCompId
+					? '/?station=compiler&compId=' + encodeURIComponent(activeCompId)
+					: '/?station=compiler'}
+				aria-label="Back to Show Compiler">← Show Compiler</a
+			><span class="sr-only">QC Player</span>
 			{#if comps.length > 0}
 				<select
 					aria-label="Select compilation"
@@ -218,6 +231,7 @@
 				<button
 					type="button"
 					class="btn-ghost"
+					aria-pressed={playerSource === 'playlist'}
 					class:active-pill={playerSource === 'playlist'}
 					onclick={() => {
 						playerSource = 'playlist';
@@ -230,6 +244,7 @@
 					<button
 						type="button"
 						class="btn-ghost"
+						aria-pressed={playerSource === 'review'}
 						class:active-pill={playerSource === 'review'}
 						onclick={() => {
 							playerSource = 'review';
@@ -243,6 +258,7 @@
 					<button
 						type="button"
 						class="btn-ghost"
+						aria-pressed={playerSource === 'rendered'}
 						class:active-pill={playerSource === 'rendered'}
 						onclick={() => {
 							playerSource = 'rendered';
@@ -256,7 +272,12 @@
 		</div>
 		<div class="bar-right">
 			<span class="clock">{formatDuration(elapsedDuration)} / {formatDuration(totalDuration)}</span>
-			<button type="button" class="btn-ghost" onclick={() => stepChapter(-1)} disabled={activeChapterIndex <= 0}>
+			<button
+				type="button"
+				class="btn-ghost"
+				onclick={() => stepChapter(-1)}
+				disabled={activeChapterIndex <= 0}
+			>
 				Prev
 			</button>
 			<button
@@ -314,6 +335,7 @@
 					>
 						<video
 							bind:this={videoEl}
+							use:releaseMediaOnDestroy
 							src={activePlayerUrl}
 							muted={playerMuted}
 							playsinline
@@ -383,11 +405,14 @@
 									<strong>{item?.title || item?.name || cue.id}</strong>
 									<small>
 										{humanCueRoleLabel(cue.role) || (cue.kind === 'bumper' ? 'Bumper' : 'Video')}
-										{#if item?.creatorName || item?.artist} · {item.creatorName || item.artist}{/if}
+										{#if item?.creatorName || item?.artist}
+											· {item.creatorName || item.artist}{/if}
 									</small>
 								</span>
 								<span class="ch-time">
-									{seg ? formatTimecode(seg.startFrame / (activeSummary?.plan?.fps ?? 30)) : formatDuration(item?.durationSeconds)}
+									{seg
+										? formatTimecode(seg.startFrame / (activeSummary?.plan?.fps ?? 30))
+										: formatDuration(item?.durationSeconds)}
 								</span>
 							</button>
 						</li>

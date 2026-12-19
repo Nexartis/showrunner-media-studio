@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 import { createHash, randomUUID } from 'node:crypto';
+import { areWebvhDidsEquivalent, isCanonicalContentDid, isCanonicalMediaDid } from '../did/ocme-did';
+import { parseRetryAfterMs } from './resilience';
 import type {
 	PipelineProgressEvent,
 	PipelineResult,
@@ -11,38 +13,78 @@ import type {
 	UploadPipelineConfig
 } from '../platform/contracts/ric-types';
 
-const CANONICAL_CONTENT_DID_PREFIX = 'did:webvh:';
-const CONTENT_DID_SEGMENT = ':content:';
+interface UploadSource {
+	readonly size: number;
+	readonly name: string;
+	readonly type: string;
+	readonly expectedSha256?: string;
+	slice(start: number, end: number): { arrayBuffer(): Promise<ArrayBuffer> };
+}
+
 const MB = 1024 * 1024;
 const GB = 1024 * MB;
 const R2_MIN_PART_SIZE_BYTES = 5 * MB;
 const R2_MAX_PART_SIZE_BYTES = 5 * GB;
 const R2_MULTIPART_MAX_PARTS = 10_000;
 const PRESIGNED_REFRESH_AGE_MS = 6_900_000;
+const DEFAULT_REQUEST_TIMEOUT_MS = 60_000;
+const DEFAULT_PART_TIMEOUT_MS = 180_000;
+const DEFAULT_FINALIZE_POLL_BASE_TIMEOUT_MS = 90 * 60_000;
+const FINALIZE_POLL_EXTRA_MS_PER_GIB = 20 * 60_000;
+const MAX_FINALIZE_POLL_TIMEOUT_MS = 4 * 60 * 60_000;
+const DEFAULT_FINALIZE_POLL_INTERVAL_MS = 2_000;
+const MAX_FINALIZE_POLL_INTERVAL_MS = 30_000;
+const MAX_RETRY_AFTER_MS = 60_000;
+
+function computeDefaultFinalizePollTimeoutMs(fileSizeBytes: number): number {
+	const extraGib = Math.max(0, Math.ceil((Math.max(0, fileSizeBytes) - GB) / GB));
+	return Math.min(
+		MAX_FINALIZE_POLL_TIMEOUT_MS,
+		DEFAULT_FINALIZE_POLL_BASE_TIMEOUT_MS + extraGib * FINALIZE_POLL_EXTRA_MS_PER_GIB
+	);
+}
+
+interface FinalizePayloadData {
+	contentDid?: string;
+	draftId?: string;
+	mediaDid?: string;
+	storageKey?: string;
+	status?: string;
+	finalizeJobId?: string;
+	pollPath?: string;
+	jobId?: string;
+	pollUrl?: string;
+}
 
 interface RicGatewayEnvelope<T = unknown> {
 	success: boolean;
 	data?: T;
 	error?: string;
+	message?: string;
+	enrollUrl?: string;
 	requestId?: string;
 }
 
-class RicHttpError extends Error {
+export class RicHttpError extends Error {
 	readonly statusCode: number;
 	readonly requestId?: string;
+	readonly code?: string;
+	readonly enrollUrl?: string;
+	readonly retryAfterMs?: number;
 
-	constructor(message: string, statusCode: number, requestId?: string) {
+	constructor(
+		message: string,
+		statusCode: number,
+		options?: { requestId?: string; code?: string; enrollUrl?: string; retryAfterMs?: number }
+	) {
 		super(message);
 		this.name = 'RicHttpError';
 		this.statusCode = statusCode;
-		this.requestId = requestId;
+		this.requestId = options?.requestId;
+		this.code = options?.code;
+		this.enrollUrl = options?.enrollUrl;
+		this.retryAfterMs = options?.retryAfterMs;
 	}
-}
-
-function isCanonicalContentDid(value: unknown): value is string {
-	if (typeof value !== 'string' || !value.startsWith(CANONICAL_CONTENT_DID_PREFIX)) return false;
-	const idx = value.indexOf(CONTENT_DID_SEGMENT);
-	return idx > 0 && value.slice(idx + CONTENT_DID_SEGMENT.length).length > 0;
 }
 
 function getOptimalChunkSize(fileSize: number): number {
@@ -53,7 +95,7 @@ function getOptimalChunkSize(fileSize: number): number {
 }
 
 async function computeFileSha256(
-	file: File,
+	file: UploadSource,
 	chunkSize: number,
 	signal: AbortSignal,
 	onProgress: (ratio: number) => void
@@ -66,6 +108,9 @@ async function computeFileSha256(
 		}
 		const end = Math.min(offset + chunkSize, file.size);
 		const buf = Buffer.from(await file.slice(offset, end).arrayBuffer());
+		if (buf.length !== end - offset) {
+			throw new Error('Short read while hashing upload');
+		}
 		hash.update(buf);
 		offset = end;
 		onProgress(file.size > 0 ? offset / file.size : 1);
@@ -75,6 +120,30 @@ async function computeFileSha256(
 
 function isRetryableStatus(status: number | undefined): boolean {
 	return status === undefined || status === 408 || status === 429 || status >= 500;
+}
+
+function boundedRetryAfterMs(headerValue: string | null | undefined): number | undefined {
+	const parsed = parseRetryAfterMs(headerValue);
+	if (parsed === null || parsed === undefined || !Number.isFinite(parsed) || parsed < 0) {
+		return undefined;
+	}
+	return Math.min(MAX_RETRY_AFTER_MS, Math.max(250, parsed));
+}
+
+function combineAbortSignals(outer: AbortSignal | undefined, timeoutMs: number): AbortSignal {
+	const timeoutSignal = AbortSignal.timeout(timeoutMs);
+	return outer ? AbortSignal.any([outer, timeoutSignal]) : timeoutSignal;
+}
+
+function resolveSameOriginGatewayPath(rawPathOrUrl: string, gatewayUrl: string): string | null {
+	try {
+		const gatewayOrigin = new URL(gatewayUrl).origin;
+		const resolved = new URL(rawPathOrUrl, gatewayUrl);
+		if (resolved.origin !== gatewayOrigin) return null;
+		return `${resolved.pathname}${resolved.search}`;
+	} catch {
+		return null;
+	}
 }
 
 async function sleepWithAbort(ms: number, signal: AbortSignal): Promise<void> {
@@ -103,9 +172,13 @@ export class UploadPipeline {
 			| 'baseRetryDelayMs'
 			| 'dupCheckTimeoutMs'
 			| 'dupCheckRetries'
+			| 'requestTimeoutMs'
+			| 'partTimeoutMs'
 			| 'uploadCorrelationId'
 		>
 	> & {
+		finalizePollTimeoutMs?: number;
+		finalizePollIntervalMs?: number;
 		fetchFn: typeof fetch;
 		onPipelineProgress?: (event: PipelineProgressEvent) => void;
 	};
@@ -120,6 +193,10 @@ export class UploadPipeline {
 			baseRetryDelayMs: config.baseRetryDelayMs ?? 2000,
 			dupCheckTimeoutMs: config.dupCheckTimeoutMs ?? 30_000,
 			dupCheckRetries: config.dupCheckRetries ?? 1,
+			requestTimeoutMs: config.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS,
+			partTimeoutMs: config.partTimeoutMs ?? DEFAULT_PART_TIMEOUT_MS,
+			finalizePollTimeoutMs: config.finalizePollTimeoutMs,
+			finalizePollIntervalMs: config.finalizePollIntervalMs,
 			uploadCorrelationId: config.uploadCorrelationId ?? `ric-${randomUUID()}`,
 			onPipelineProgress: config.onPipelineProgress
 		};
@@ -146,7 +223,8 @@ export class UploadPipeline {
 		const response = await this.config.fetchFn(url, {
 			...init,
 			headers,
-			credentials: 'omit'
+			credentials: 'omit',
+			signal: init.signal ?? AbortSignal.timeout(this.config.requestTimeoutMs)
 		});
 
 		let body: RicGatewayEnvelope<T>;
@@ -164,16 +242,32 @@ export class UploadPipeline {
 		}
 
 		if (!response.ok) {
-			throw new RicHttpError(
-				body.error || `HTTP ${response.status} ${response.statusText}`,
-				response.status,
-				body.requestId
-			);
+			const code = typeof body.error === 'string' && body.error.trim() ? body.error.trim() : undefined;
+			const detailMessage =
+				typeof body.message === 'string' && body.message.trim() ? body.message.trim() : undefined;
+			const enrollUrl =
+				typeof body.enrollUrl === 'string' && body.enrollUrl.trim()
+					? body.enrollUrl.trim()
+					: undefined;
+			let message =
+				code && detailMessage && detailMessage !== code
+					? `${code}: ${detailMessage}`
+					: detailMessage || code || `HTTP ${response.status} ${response.statusText}`;
+			if (enrollUrl && !message.includes(enrollUrl)) {
+				message = `${message} (Initialize creator identity at ${enrollUrl})`;
+			}
+			const retryAfterMs = boundedRetryAfterMs(response.headers.get('retry-after'));
+			throw new RicHttpError(message, response.status, {
+				requestId: body.requestId,
+				code,
+				enrollUrl,
+				retryAfterMs
+			});
 		}
 		return body;
 	}
 
-	start(file: File, metadata: UploadMetadata) {
+	start(file: UploadSource, metadata: UploadMetadata) {
 		const progressCallbacks: Array<(event: PipelineProgressEvent) => void> = [];
 		if (this.config.onPipelineProgress) {
 			progressCallbacks.push(this.config.onPipelineProgress);
@@ -206,13 +300,21 @@ export class UploadPipeline {
 			() => paused
 		).catch((err) => {
 			if (!cancelled) {
+				const isPermanentAuth =
+					err instanceof RicHttpError &&
+					(err.statusCode === 401 ||
+						err.statusCode === 403 ||
+						err.code === 'CREATOR_DID_REQUIRED');
+				const isAsyncFinalizeFailed =
+					err instanceof RicHttpError && err.code === 'ASYNC_FINALIZE_FAILED';
 				emitProgress({
 					phase: 'error',
 					error: {
-						type: err instanceof RicHttpError && (err.statusCode === 401 || err.statusCode === 403)
-							? 'auth'
-							: 'unknown',
-						isRetryable: err instanceof RicHttpError ? isRetryableStatus(err.statusCode) : true,
+						type: isPermanentAuth ? 'auth' : 'unknown',
+						isRetryable:
+							err instanceof RicHttpError
+								? !isPermanentAuth && !isAsyncFinalizeFailed && isRetryableStatus(err.statusCode)
+								: true,
 						message: err instanceof Error ? err.message : String(err),
 						detail: err instanceof Error ? err.stack ?? err.message : String(err)
 					}
@@ -259,40 +361,32 @@ export class UploadPipeline {
 		});
 
 		if (isCanonicalContentDid(draftId)) {
-			try {
-				const existing = await this.gatewayRequest<{
-					mediaFiles?: Array<{ did?: string }>;
-					mediaIds?: string[];
-					splitSheetId?: string | null;
-				}>(`/api/content/${encodeURIComponent(draftId)}`);
-				if (existing.success && existing.data) {
-					const mediaDid =
-						existing.data.mediaFiles?.[0]?.did || existing.data.mediaIds?.[0] || '';
-					const res: PublishResponse = {
-						contentDid: draftId,
-						mediaDid,
-						splitSheetDid: existing.data.splitSheetId || null,
-						status: 'active'
-					};
-					this.config.onPipelineProgress?.({
-						phase: 'complete',
-						percent: 1,
-						bytesUploaded: 0,
-						bytesTotal: 0,
-						speedBps: 0,
-						etaSeconds: 0
-					});
-					return res;
-				}
-			} catch {
-				// Fall through to canonical stub response
+			// A canonical identifier addresses an existing record. Read it back once.
+			// A failed read is not permission to attempt another publication.
+			const existing = await this.gatewayRequest<{
+				did?: string;
+				status?: string;
+				isOwner?: boolean;
+				deactivated?: boolean;
+				permanentlyDeletedAt?: string | null;
+				mediaFiles?: Array<{ did?: string }>;
+				mediaIds?: string[];
+				splitSheetId?: string | null;
+			}>(`/api/content/${encodeURIComponent(draftId)}`);
+			const detail = existing.data;
+			const mediaDid = detail?.mediaFiles?.[0]?.did || detail?.mediaIds?.[0];
+			if (
+				existing.success !== true ||
+				!detail ||
+				!areWebvhDidsEquivalent(detail.did, draftId) ||
+				detail.isOwner !== true ||
+				detail.status !== 'active' ||
+				detail.deactivated ||
+				detail.permanentlyDeletedAt ||
+				!isCanonicalMediaDid(mediaDid)
+			) {
+				throw new Error('Cannot confirm the active Registry record and its media. Check the saved upload before continuing.');
 			}
-			const fallback: PublishResponse = {
-				contentDid: draftId,
-				mediaDid: '',
-				splitSheetDid: null,
-				status: 'active'
-			};
 			this.config.onPipelineProgress?.({
 				phase: 'complete',
 				percent: 1,
@@ -301,7 +395,12 @@ export class UploadPipeline {
 				speedBps: 0,
 				etaSeconds: 0
 			});
-			return fallback;
+			return {
+				contentDid: draftId,
+				mediaDid,
+				splitSheetDid: detail.splitSheetId || null,
+				status: 'active'
+			};
 		}
 
 		const result = await this.gatewayRequest<PublishResponse>(
@@ -326,7 +425,7 @@ export class UploadPipeline {
 	}
 
 	private async executePipeline(
-		file: File,
+		file: UploadSource,
 		metadata: UploadMetadata,
 		signal: AbortSignal,
 		emitProgress: (partial: Partial<PipelineProgressEvent> & { phase: PipelineProgressEvent['phase'] }) => void,
@@ -336,6 +435,13 @@ export class UploadPipeline {
 		if (file.size === 0) {
 			throw new Error('Cannot upload a 0-byte file');
 		}
+		if ((metadata.finalizeMode as string | undefined) === 'replacement-stage') {
+			throw new RicHttpError(
+				'finalizeMode "replacement-stage" was retired by RIC Gateway (Train M); use "draft".',
+				400,
+				{ code: 'RETIRED_FINALIZE_MODE' }
+			);
+		}
 
 		// 1. Hash
 		emitProgress({ phase: 'hashing', percent: 0 });
@@ -343,6 +449,10 @@ export class UploadPipeline {
 		const fileHash = await computeFileSha256(file, hashChunkSize, signal, (ratio) => {
 			emitProgress({ phase: 'hashing', percent: ratio * 0.15 });
 		});
+
+		if (file.expectedSha256 !== undefined && fileHash !== file.expectedSha256) {
+			throw new Error('Upload hash differs from the verified master');
+		}
 
 		// 2. Duplicate preflight
 		emitProgress({ phase: 'checking', percent: 0.15 });
@@ -354,7 +464,9 @@ export class UploadPipeline {
 			signal
 		);
 		if (dup.isDuplicate) {
-			const existingKey = dup.existingFiles[0];
+			const existingKey =
+				(Array.isArray(dup.existingFiles) ? dup.existingFiles[0] : undefined) ||
+				dup.existingStorageKey;
 			if (!existingKey) {
 				throw new Error('Duplicate detected but no existing file reference found.');
 			}
@@ -371,38 +483,20 @@ export class UploadPipeline {
 			}
 
 			emitProgress({ phase: 'finalizing', percent: 0.8, isDuplicate: true });
-			const dupFinalize = await this.gatewayRequest<{
-				contentDid?: string;
-				draftId?: string;
-				storageKey?: string;
-			}>('/api/upload/finalize', {
-				method: 'POST',
-				body: JSON.stringify({
-					uploadId: 'existing',
-					storageKey: resumeStorageKey,
-					parts: [],
-					metadata: {
-						title: metadata.title,
-						filename: file.name,
-						mimeType: file.type || metadata.mimeType,
-						fileSize: file.size,
-						fileHash,
-						...(metadata.durationSeconds !== undefined
-							? { durationSeconds: metadata.durationSeconds }
-							: {}),
-						...(metadata.thumbnailBase64 ? { thumbnailBase64: metadata.thumbnailBase64 } : {}),
-						...(metadata.identityContext ? { identityContext: metadata.identityContext } : {}),
-						...(metadata.finalizeMode ? { finalizeMode: metadata.finalizeMode } : {})
-					}
-				})
-			});
-			if (!dupFinalize.success || !dupFinalize.data) {
-				throw new Error('Failed to create draft from existing file.');
-			}
+			const dupFin = await this.finalizeWithMetadata(
+				'existing',
+				resumeStorageKey,
+				[],
+				file,
+				metadata,
+				fileHash,
+				signal,
+				emitProgress
+			);
 			emitProgress({ phase: 'complete', percent: 1, isDuplicate: true });
 			return {
-				contentDid: dupFinalize.data.draftId || dupFinalize.data.contentDid || '',
-				storageKey: dupFinalize.data.storageKey || resumeStorageKey,
+				contentDid: dupFin.draftId || dupFin.contentDid || '',
+				storageKey: dupFin.storageKey || resumeStorageKey,
 				fileHash,
 				isDuplicate: false,
 				reusedExistingBytes: true
@@ -427,7 +521,7 @@ export class UploadPipeline {
 				clientProfile: 'desktop',
 				fileHash
 			}),
-			signal
+			signal: combineAbortSignals(signal, this.config.requestTimeoutMs)
 		});
 		if (!initRes.success || !initRes.data) {
 			throw new Error(initRes.error || 'Upload init failed');
@@ -437,7 +531,16 @@ export class UploadPipeline {
 
 		if (init.uploadId === 'existing') {
 			emitProgress({ phase: 'finalizing', percent: 0.9 });
-			const fin = await this.finalizeWithMetadata(init.uploadId, init.storageKey, [], file, metadata, fileHash);
+			const fin = await this.finalizeWithMetadata(
+				init.uploadId,
+				init.storageKey,
+				[],
+				file,
+				metadata,
+				fileHash,
+				signal,
+				emitProgress
+			);
 			emitProgress({ phase: 'complete', percent: 0.95 });
 			return {
 				contentDid: fin.draftId || fin.contentDid || '',
@@ -484,11 +587,27 @@ export class UploadPipeline {
 						storageKey: init.storageKey,
 						totalChunks,
 						remainingParts
-					})
+					}),
+					signal: combineAbortSignals(signal, this.config.requestTimeoutMs)
 				})
 					.then((res) => {
-						if (res.data?.presignedUrls?.length) {
-							presignedUrls = res.data.presignedUrls;
+						const refreshed = res.data?.presignedUrls;
+						if (refreshed?.length) {
+							if (refreshed.length === totalChunks) {
+								presignedUrls = refreshed;
+							} else if (refreshed.length === remainingParts.length) {
+								const next =
+									presignedUrls.length === totalChunks
+										? [...presignedUrls]
+										: new Array<string>(totalChunks).fill('');
+								for (let idx = 0; idx < remainingParts.length; idx += 1) {
+									const partNum = remainingParts[idx]!;
+									next[partNum - 1] = refreshed[idx] ?? '';
+								}
+								presignedUrls = next;
+							} else {
+								presignedUrls = refreshed;
+							}
 							urlsIssuedAtMs = Date.now();
 						}
 					})
@@ -511,6 +630,7 @@ export class UploadPipeline {
 			const end = Math.min(start + chunkSize, file.size);
 			bytesUploaded += end - start;
 		}
+		let sessionBytesUploaded = 0;
 		const startMs = Date.now();
 
 		const uploadSinglePart = async (partNumber: number): Promise<void> => {
@@ -520,18 +640,23 @@ export class UploadPipeline {
 			const start = (partNumber - 1) * chunkSize;
 			const end = Math.min(start + chunkSize, file.size);
 			const chunkBuf = Buffer.from(await file.slice(start, end).arrayBuffer());
+			if (chunkBuf.length !== end - start) {
+				throw new Error('Short read while uploading part');
+			}
 
 			let lastErr: unknown;
 			for (let attempt = 1; attempt <= this.config.maxRetries + 1; attempt++) {
 				if (signal.aborted) throw new DOMException('Pipeline cancelled', 'AbortError');
 				await ensureFreshPresignedUrls();
 				const presignedUrl = presignedUrls[partNumber - 1];
+				const usedPresignedUrl = Boolean(presignedUrl);
+				const partSignal = combineAbortSignals(signal, this.config.partTimeoutMs);
 				try {
 					if (presignedUrl) {
 						const r2Res = await globalThis.fetch(presignedUrl, {
 							method: 'PUT',
 							body: chunkBuf,
-							signal,
+							signal: partSignal,
 							credentials: 'omit'
 						});
 						if (!r2Res.ok) {
@@ -540,7 +665,8 @@ export class UploadPipeline {
 							}
 							throw new RicHttpError(
 								`Direct R2 upload failed for part ${partNumber}: HTTP ${r2Res.status}`,
-								r2Res.status
+								r2Res.status,
+								{ retryAfterMs: boundedRetryAfterMs(r2Res.headers.get('retry-after')) }
 							);
 						}
 						const etag = r2Res.headers.get('etag')?.replace(/"/g, '');
@@ -564,7 +690,7 @@ export class UploadPipeline {
 									'x-request-id': this.config.uploadCorrelationId
 								},
 								body: chunkBuf,
-								signal,
+								signal: partSignal,
 								credentials: 'omit'
 							}
 						);
@@ -576,7 +702,8 @@ export class UploadPipeline {
 						if (!chunkRes.ok) {
 							throw new RicHttpError(
 								chunkJson.error || `Chunk upload HTTP ${chunkRes.status}`,
-								chunkRes.status
+								chunkRes.status,
+								{ retryAfterMs: boundedRetryAfterMs(chunkRes.headers.get('retry-after')) }
 							);
 						}
 						const etag = (chunkJson.data?.etag || chunkJson.etag || '').replace(/"/g, '');
@@ -587,8 +714,9 @@ export class UploadPipeline {
 					}
 
 					bytesUploaded += chunkBuf.byteLength;
+					sessionBytesUploaded += chunkBuf.byteLength;
 					const elapsedSec = Math.max((Date.now() - startMs) / 1000, 0.1);
-					const speedBps = bytesUploaded / elapsedSec;
+					const speedBps = sessionBytesUploaded / elapsedSec;
 					const remaining = Math.max(0, file.size - bytesUploaded);
 					const etaSeconds = speedBps > 0 ? remaining / speedBps : 0;
 					const ratio = file.size > 0 ? bytesUploaded / file.size : 1;
@@ -604,11 +732,17 @@ export class UploadPipeline {
 					lastErr = err;
 					if (signal.aborted) throw err;
 					const status = err instanceof RicHttpError ? err.statusCode : undefined;
-					if (!isRetryableStatus(status) && status !== 403) {
+					// Only retry 403 for expired direct-R2 presigned PUT URLs; Gateway /api/upload/chunk
+					// returns 403 for permanent storage-key ownership mismatches (#543).
+					const retryableExpiredPresign = usedPresignedUrl && status === 403;
+					if (!isRetryableStatus(status) && !retryableExpiredPresign) {
 						throw err;
 					}
 					if (attempt <= this.config.maxRetries) {
-						const delayMs = Math.min(30_000, this.config.baseRetryDelayMs * 2 ** (attempt - 1));
+						const retryAfter = err instanceof RicHttpError ? err.retryAfterMs : undefined;
+						const baseBackoff = Math.min(30_000, this.config.baseRetryDelayMs * 2 ** (attempt - 1));
+						const jitter = Math.floor(Math.random() * Math.min(500, Math.max(50, baseBackoff * 0.25)));
+						const delayMs = retryAfter ?? baseBackoff + jitter;
 						await sleepWithAbort(delayMs, signal);
 					}
 				}
@@ -644,7 +778,9 @@ export class UploadPipeline {
 			orderedParts,
 			file,
 			metadata,
-			fileHash
+			fileHash,
+			signal,
+			emitProgress
 		);
 		emitProgress({ phase: 'complete', percent: 0.95, bytesUploaded: file.size });
 		return {
@@ -659,15 +795,13 @@ export class UploadPipeline {
 		uploadId: string,
 		storageKey: string,
 		parts: Array<{ partNumber: number; etag: string }>,
-		file: File,
+		file: UploadSource,
 		metadata: UploadMetadata,
-		fileHash: string
-	): Promise<{ contentDid?: string; draftId?: string; storageKey?: string }> {
-		const finRes = await this.gatewayRequest<{
-			contentDid?: string;
-			draftId?: string;
-			storageKey?: string;
-		}>('/api/upload/finalize', {
+		fileHash: string,
+		signal: AbortSignal,
+		emitProgress: (partial: Partial<PipelineProgressEvent> & { phase: PipelineProgressEvent['phase'] }) => void
+	): Promise<{ contentDid?: string; draftId?: string; mediaDid?: string; storageKey?: string }> {
+		const finRes = await this.gatewayRequest<FinalizePayloadData>('/api/upload/finalize', {
 			method: 'POST',
 			body: JSON.stringify({
 				uploadId,
@@ -680,9 +814,114 @@ export class UploadPipeline {
 					fileSize: metadata.fileSize || file.size,
 					fileHash
 				}
-			})
+			}),
+			signal: combineAbortSignals(signal, this.config.requestTimeoutMs)
 		});
-		return finRes.data ?? {};
+		const data = finRes.data ?? {};
+		if (data.draftId || data.contentDid) {
+			return data;
+		}
+		// Gateway P09 (#543): uploads >= 500 MiB return HTTP 202 with
+		// `{ status: 'processing', finalizeJobId, pollPath }`. Poll same-origin
+		// status endpoint with finalizing heartbeats until resolved or failed.
+		const rawPoll =
+			data.pollPath?.trim() ||
+			data.pollUrl?.trim() ||
+			(data.finalizeJobId?.trim()
+				? `/api/upload/finalize/status?jobId=${encodeURIComponent(data.finalizeJobId.trim())}`
+				: data.jobId?.trim()
+					? `/api/upload/finalize/status?jobId=${encodeURIComponent(data.jobId.trim())}`
+					: '');
+		if (!rawPoll) {
+			return data;
+		}
+		const pollPath = resolveSameOriginGatewayPath(rawPoll, this.config.gatewayUrl);
+		if (!pollPath) {
+			throw new RicHttpError(
+				'RIC Gateway async finalize returned a cross-origin poll URL; refusing to forward credentials.',
+				502,
+				{ code: 'ASYNC_FINALIZE_INVALID_POLL_URL' }
+			);
+		}
+		const pollTimeoutMs =
+			this.config.finalizePollTimeoutMs ?? computeDefaultFinalizePollTimeoutMs(file.size);
+		const deadline = Date.now() + pollTimeoutMs;
+		const fixedIntervalMs = this.config.finalizePollIntervalMs;
+		let nextIntervalMs = fixedIntervalMs ?? DEFAULT_FINALIZE_POLL_INTERVAL_MS;
+		while (Date.now() < deadline) {
+			if (signal.aborted) throw new DOMException('Pipeline cancelled', 'AbortError');
+			emitProgress({ phase: 'finalizing', percent: 0.94, bytesUploaded: file.size });
+			try {
+				const pollRes = await this.gatewayRequest<{
+					status?: string;
+					error?: string;
+					contentDid?: string;
+					draftId?: string;
+					mediaDid?: string;
+					storageKey?: string;
+					result?: {
+						contentDid?: string;
+						draftId?: string;
+						mediaDid?: string;
+						storageKey?: string;
+					};
+				}>(pollPath, {
+					method: 'GET',
+					signal: combineAbortSignals(signal, Math.min(this.config.requestTimeoutMs, 30_000))
+				});
+				const pd = pollRes.data;
+				if (pd?.status === 'failed') {
+					const detail = pd.error?.trim();
+					throw new RicHttpError(
+						detail
+							? `RIC Gateway async finalize failed: ${detail}`
+							: 'RIC Gateway async finalize failed.',
+						500,
+						{ code: 'ASYNC_FINALIZE_FAILED', requestId: pollRes.requestId }
+					);
+				}
+				const resolved = pd?.result ?? pd;
+				if (resolved?.draftId || resolved?.contentDid) {
+					return {
+						contentDid: resolved.contentDid,
+						draftId: resolved.draftId,
+						mediaDid: resolved.mediaDid,
+						storageKey: resolved.storageKey || data.storageKey || storageKey
+					};
+				}
+				if (pd?.status === 'succeeded') {
+					throw new RicHttpError(
+						'RIC Gateway async finalize succeeded but returned neither draftId nor contentDid.',
+						502,
+						{ code: 'ASYNC_FINALIZE_EMPTY_RESULT', requestId: pollRes.requestId }
+					);
+				}
+			} catch (err) {
+				if (signal.aborted) throw err;
+				if (err instanceof RicHttpError) {
+					if (
+						err.code === 'ASYNC_FINALIZE_FAILED' ||
+						err.code === 'ASYNC_FINALIZE_EMPTY_RESULT' ||
+						!isRetryableStatus(err.statusCode)
+					) {
+						throw err;
+					}
+					if (err.retryAfterMs) {
+						await sleepWithAbort(err.retryAfterMs, signal);
+						continue;
+					}
+				}
+			}
+			await sleepWithAbort(nextIntervalMs, signal);
+			if (fixedIntervalMs === undefined) {
+				nextIntervalMs = Math.min(MAX_FINALIZE_POLL_INTERVAL_MS, Math.round(nextIntervalMs * 1.5));
+			}
+		}
+		throw new RicHttpError(
+			`RIC Gateway async finalize timed out after ${Math.round(pollTimeoutMs / 1000)}s.`,
+			504,
+			{ code: 'ASYNC_FINALIZE_TIMEOUT' }
+		);
 	}
 
 	private async checkDuplicateWithRetry(
@@ -728,7 +967,8 @@ export class UploadPipeline {
 				const status = err instanceof RicHttpError ? err.statusCode : undefined;
 				if (!isRetryableStatus(status)) break;
 				if (i < maxAttempts - 1) {
-					await sleepWithAbort(2000, signal);
+					const retryAfter = err instanceof RicHttpError ? err.retryAfterMs : undefined;
+					await sleepWithAbort(retryAfter ?? 2000, signal);
 				}
 			}
 		}

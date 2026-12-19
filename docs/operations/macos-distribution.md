@@ -23,18 +23,26 @@ only builds the bundle, stages the DMG, and reads the result back.
 ## Run it
 
 ```sh
+export OZZYDEV_WORKSPACE_ROOT="<workspace containing nexartis-ozzydev>"
 export APPLE_SIGNING_IDENTITY="Developer ID Application: <Your Name> (<APPLE_TEAM_ID>)"
 export APPLE_NOTARY_PROFILE="<your-notarytool-keychain-profile>"
 
-pnpm run package:macos            # self-contained MIT DMG (ad-hoc, signed, or notarized)
+pnpm run desktop:package:plan
+pnpm run package:macos
 ```
 
-`--sign-only` builds, signs and produces a signed DMG but skips notarization.
-It prints a loud `NOT DISTRIBUTABLE` banner and exits 0; it exists so the
-signing leg stays provable while a notary credential or the Apple Developer
-Program agreement is blocked. It is never a release path.
+Use a clean packaging checkout with the shared signing tool and a Developer ID
+Application identity. The build refuses to replace an existing app or versioned
+image. It verifies the signing tool’s JSON response for every runtime binary, the app
+and the disk image. Both distribution artifacts require successful notarization,
+staple validation and Gatekeeper assessment before the release copies are written.
 
-Artifacts land in `desktop/dist/` (gitignored):
+`bash desktop/package/build-dmg.sh --sign-only` writes a separate
+`.sign-only.dmg` and receipt under `desktop/dist`. These files are for internal
+verification only. This mode never updates `dist/macos`. A hosted runner without
+the house signing tools and identity must stop before producing a release image.
+
+The full distribution build writes these files under `desktop/dist`.
 
 - `Showrunner-MediaStudio-<version>.dmg` — the distributable
 - `Showrunner-MediaStudio-<version>.receipt.json` — schema

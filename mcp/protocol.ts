@@ -1003,7 +1003,7 @@ export function createMediaStudioMcpServer(options: {
 	}
 	const toolsByName = new Map(tools.map((tool) => [tool.name, tool]));
 	const server = new Server(
-		{ name: 'showrunner-media-studio', version: '1.0.0' },
+		{ name: 'showrunner-media-studio', version: '1.1.0' },
 		{ capabilities: { tools: {} } }
 	);
 

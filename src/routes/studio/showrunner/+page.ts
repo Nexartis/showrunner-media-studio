@@ -1,10 +1,4 @@
 // SPDX-License-Identifier: MIT
-import { redirect } from '@sveltejs/kit';
+import { stationRedirect } from '$lib/studio/legacy-route';
 import type { PageLoad } from './$types';
-
-export const load: PageLoad = ({ url }) => {
-	const params = new URLSearchParams(url.searchParams);
-	params.set('station', 'inbox');
-	params.set('tab', 'submissions');
-	redirect(307, `/?${params.toString()}`);
-};
+export const load: PageLoad = stationRedirect('inbox', 'submissions');

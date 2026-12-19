@@ -117,7 +117,7 @@ export const POST: RequestHandler = async (event) => {
 	const durationLimitSeconds = input.durationLimitSeconds as number | undefined;
 
 	try {
-		const runtime = { ...env, ...event.platform?.env };
+		const runtime = { ...process.env, ...env, ...event.platform?.env };
 		const { artifactRoot, roots } = resolveMediaRoots(runtime);
 		const service = createDjMixDraftService(context.store, context.tenantRef, roots);
 		const { draft, record } = service.get(projectId);
@@ -163,7 +163,18 @@ export const POST: RequestHandler = async (event) => {
 				typeof runtime.MEDIA_STUDIO_FFPROBE_PATH === 'string'
 					? runtime.MEDIA_STUDIO_FFPROBE_PATH
 					: undefined,
-			fontFile: resolve(process.cwd(), 'static/fonts/inter-700-normal.ttf'),
+			fontFile: resolve(
+				typeof runtime.MEDIA_STUDIO_FONT_DIR === 'string' && runtime.MEDIA_STUDIO_FONT_DIR.trim()
+					? runtime.MEDIA_STUDIO_FONT_DIR.trim()
+					: typeof (runtime as Record<string, unknown>).MEDIA_STUDIO_RUNTIME_ROOT === 'string' &&
+						  String((runtime as Record<string, unknown>).MEDIA_STUDIO_RUNTIME_ROOT).trim()
+						? resolve(
+								String((runtime as Record<string, unknown>).MEDIA_STUDIO_RUNTIME_ROOT).trim(),
+								'static/fonts'
+							)
+						: resolve(process.cwd(), 'static/fonts'),
+				'inter-700-normal.ttf'
+			),
 			timeoutMs: 21_600_000,
 			durationLimitSeconds,
 			...(durationLimitSeconds === undefined ? { chunkSeconds } : {})

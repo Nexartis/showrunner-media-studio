@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Nexartis, LLC. All rights reserved.
 
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -12,7 +12,11 @@ import {
 	resolveSignalDeskUrl,
 	saveSignalDeskUrl
 } from '../../src/lib/server/research-validation';
-import { polishArtist, polishTitle, ShowrunnerAutopilot } from '../../src/lib/server/showrunner-autopilot';
+import {
+	polishArtist,
+	polishTitle,
+	ShowrunnerAutopilot
+} from '../../src/lib/server/showrunner-autopilot';
 
 describe('showrunner-autopilot & SIGNAL desk config', () => {
 	let tempDir = '';
@@ -22,6 +26,8 @@ describe('showrunner-autopilot & SIGNAL desk config', () => {
 		tempDir = mkdtempSync(join(tmpdir(), 'aimvs-autopilot-test-'));
 		for (const key of [
 			'MEDIA_STUDIO_AUTOPILOT_CONFIG_PATH',
+			'MEDIA_STUDIO_DESKTOP_RUNTIME',
+			'MEDIA_STUDIO_DB_PATH',
 			'MEDIA_STUDIO_SIGNAL_CONFIG_PATH',
 			'SIGNAL_RESEARCH_URL',
 			'SIGNAL_OZZYDEV_CONSOLE_URL'
@@ -79,9 +85,9 @@ describe('showrunner-autopilot & SIGNAL desk config', () => {
 	});
 
 	it('cleans upload filenames, emojis, apostrophe caps, ALL-CAPS, and redundant artist prefixes', () => {
-		expect(polishTitle('Saints of the Sage - Desert Moon (1) Full Quality', 'Saints of the Sage')).toBe(
-			'Desert Moon'
-		);
+		expect(
+			polishTitle('Saints of the Sage - Desert Moon (1) Full Quality', 'Saints of the Sage')
+		).toBe('Desert Moon');
 		expect(polishTitle('Midnight Pulse Full Quality', 'Nova')).toBe('Midnight Pulse');
 		expect(polishTitle('Saints of the Sage', 'Saints of the Sage')).toBe('Saints of the Sage');
 		expect(polishTitle('Mary’S Holy Baby', 'dbarbatti')).toBe("Mary's Holy Baby");
@@ -121,6 +127,7 @@ describe('showrunner-autopilot & SIGNAL desk config', () => {
 
 			const resumed = pilot.updateConfig({ enabled: true, intervalMinutes: 5 });
 			expect(resumed.config.enabled).toBe(true);
+			expect(resumed.state).toBe('idle');
 			expect(resumed.config.intervalMinutes).toBe(5);
 			expect(resumed.nextPollAt).not.toBeNull();
 		} finally {
@@ -128,6 +135,29 @@ describe('showrunner-autopilot & SIGNAL desk config', () => {
 		}
 	});
 
+	it('a linked director desk cannot enable unlimited branding or automatic upload, even while paused', () => {
+		process.env.MEDIA_STUDIO_DB_PATH = join(tempDir, 'control-plane.db');
+		process.env.MEDIA_STUDIO_DESKTOP_RUNTIME = '1';
+		writeFileSync(
+			join(tempDir, 'director-intake.json'),
+			JSON.stringify({ enabled: false, brandAimv: true })
+		);
+		const pilot = new ShowrunnerAutopilot();
+		try {
+			expect(pilot.getSnapshot()).toMatchObject({
+				directorManaged: true,
+				config: { autoBrand: false, autoUploadBranded: false }
+			});
+			const saved = pilot.updateConfig({
+				enabled: false,
+				autoBrand: true,
+				autoUploadBranded: true
+			});
+			expect(saved.config).toMatchObject({ autoBrand: false, autoUploadBranded: false });
+		} finally {
+			pilot.stop();
+		}
+	});
 	it('does not increment totalPolls when disconnected', async () => {
 		const pilot = new ShowrunnerAutopilot();
 		try {

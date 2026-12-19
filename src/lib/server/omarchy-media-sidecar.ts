@@ -173,7 +173,7 @@ function buildSidecarPayload(mediaPath: string, input: OmarchyMediaSidecarEmitIn
 		},
 		lineage: {
 			studio_app: 'showrunner-media-studio',
-			studio_version: input.studioVersion?.trim() || '1.0.0',
+			studio_version: input.studioVersion?.trim() || '1.1.0',
 			project_slug: normalizeProjectSlug(input.projectSlug),
 			take_group_id: rawTg,
 			take_number: rawTn,

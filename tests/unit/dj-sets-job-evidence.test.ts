@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: MIT
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { spawn, type ChildProcess } from 'node:child_process';
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { once } from 'node:events';
-import { inspectRenderJob, recoverActiveJobs } from '../../scripts/dj-sets-job-evidence.mjs';
+import { inspectRenderJob, listRenderJobs, recoverActiveJobs } from '../../scripts/dj-sets-job-evidence.mjs';
 
 describe('durable DJ Sets render job evidence', () => {
 	let root: string;
@@ -70,5 +70,18 @@ describe('durable DJ Sets render job evidence', () => {
 	});
 	it('does not invent active jobs when no job directory exists', async () => {
 		expect(await recoverActiveJobs(join(root, 'absent'))).toEqual(new Map());
+	});
+	it('accepts a receipt whose logFile points to the same file via a symlinked artifacts root', async () => {
+		const aliasRoot = join(root, 'alias-out');
+		await symlink(join(root, 'render-jobs'), aliasRoot, 'dir');
+		const aliasLog = join(aliasRoot, filename);
+		await writeFile(log, '# aimvs-render-job/v1 old job\n# done 2026-11-27T20:01:00Z ok\n');
+		await writeFile(
+			log + '.json',
+			JSON.stringify({ schema: 'aimvs-render-job/v1', at: '2026-11-27T20:00:00Z', comps: ['comp-01'], logFile: aliasLog })
+		);
+		const listed = await listRenderJobs(root, new Set());
+		const entry = listed.find((item) => item.log === 'render-jobs/' + filename);
+		expect(entry).toMatchObject({ status: 'complete', comps: ['comp-01'] });
 	});
 });

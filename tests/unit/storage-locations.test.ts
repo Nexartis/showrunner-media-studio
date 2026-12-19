@@ -1,10 +1,21 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Nexartis, LLC. All rights reserved.
 
-import { existsSync, linkSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import {
+	existsSync,
+	linkSync,
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	rmSync,
+	statSync,
+	symlinkSync,
+	writeFileSync
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
 	addOrUpdateStorageLocation,
 	getEnabledStorageLocationsForRole,
@@ -23,6 +34,7 @@ const tempDirs: string[] = [];
 const prevEnv = process.env.MEDIA_STUDIO_STORAGE_CONFIG_PATH;
 
 afterEach(() => {
+	vi.unstubAllEnvs();
 	if (prevEnv === undefined) delete process.env.MEDIA_STUDIO_STORAGE_CONFIG_PATH;
 	else process.env.MEDIA_STUDIO_STORAGE_CONFIG_PATH = prevEnv;
 	while (tempDirs.length) {
@@ -43,9 +55,17 @@ describe('user-configured storage locations and role wiring', () => {
 		expect(addOrUpdateStorageLocation({ path: '/etc', label: 'Bad' }).ok).toBe(false);
 		expect(addOrUpdateStorageLocation({ path: '/System/Library', label: 'Bad2' }).ok).toBe(false);
 		expect(addOrUpdateStorageLocation({ path: '/Volumes', label: 'Bad3' }).ok).toBe(false);
+		if (process.platform === 'darwin') {
+			expect(addOrUpdateStorageLocation({ path: '/system/library', label: 'BadCase' }).ok).toBe(false);
+		}
+		const etcAlias = join(root, 'etc-alias');
+		symlinkSync('/etc', etcAlias, 'dir');
+		expect(addOrUpdateStorageLocation({ path: etcAlias, label: 'BadSymlink' }).ok).toBe(false);
 
 		// Embedded passwords in SMB URLs must be stripped before persistence
-		expect(sanitizeSmbUrl('smb://tony:supersecret@nas.local/media')).toBe('smb://tony@nas.local/media');
+		expect(sanitizeSmbUrl('smb://tony:supersecret@nas.local/media')).toBe(
+			'smb://tony@nas.local/media'
+		);
 
 		const added = addOrUpdateStorageLocation({
 			label: 'Synology DS923+',
@@ -82,9 +102,8 @@ describe('user-configured storage locations and role wiring', () => {
 		const archiveDir = join(root, 'synology-archive');
 		const outDir = join(root, 'dj-sets-drafts-v2');
 		const compDir = join(outDir, 'comp-09');
-		const delDir = join(outDir, 'delivery-versions', 'comp-09', 'rev1');
+		vi.stubEnv('MEDIA_STUDIO_DISABLE_AUTOPILOT', '0');
 		mkdirSync(compDir, { recursive: true });
-		mkdirSync(delDir, { recursive: true });
 
 		// Configure archive volume BEFORE it exists (simulating offline NAS)
 		addOrUpdateStorageLocation({
@@ -94,16 +113,72 @@ describe('user-configured storage locations and role wiring', () => {
 			roles: ['published_archive']
 		});
 
+		const compId = 'comp-09';
 		const master = join(compDir, 'dj-sets-comp-09-mastered-broadcast.mp4');
-		const delMaster = join(delDir, 'dj-sets-comp-09-rev1-broadcast.mp4');
-		writeFileSync(master, Buffer.alloc(4096, 0x42));
+		const media = Buffer.alloc(4096, 0x42);
+		const sha256 = createHash('sha256').update(media).digest('hex');
+		const planDigest = 'a'.repeat(64);
+		const proof = {
+			schema: 'aimvs-dj-sets-delivery/v1',
+			compId,
+			planDigest,
+			master: { sha256, bytes: media.length }
+		};
+		const version = createHash('sha256').update(JSON.stringify(proof)).digest('hex');
+		const delDir = join(outDir, 'delivery-versions', compId, version);
+		mkdirSync(delDir, { recursive: true });
+		const filename = `dj-sets-${compId}-${version.slice(0, 12)}-broadcast.mp4`;
+		const delMaster = join(delDir, filename);
+		writeFileSync(master, media);
 		linkSync(master, delMaster);
-		writeFileSync(join(compDir, 'compilation.json'), '{"id":"comp-09"}\n');
-		writeFileSync(join(compDir, 'render-plan.json'), '{"digest":"abc"}\n');
+		writeFileSync(join(compDir, 'compilation.json'), JSON.stringify({ compId, planDigest }));
+		writeFileSync(join(compDir, 'render-plan.json'), JSON.stringify({ digest: planDigest }));
+		writeFileSync(
+			join(delDir, 'cues.json'),
+			JSON.stringify({ ...proof, version, master: { ...proof.master, filename } })
+		);
+		writeFileSync(
+			join(outDir, 'mastering-report-broadcast-comp-09.json'),
+			JSON.stringify({
+				comps: [
+					{
+						comp: compId,
+						output: master,
+						planDigest,
+						sha256,
+						bytes: media.length,
+						mtimeMs: statSync(master).mtimeMs
+					}
+				]
+			})
+		);
+		writeFileSync(
+			join(outDir, 'broadcast-publish-state.json'),
+			JSON.stringify({
+				schema: 'aimvs-broadcast-publish-state/v1',
+				records: {
+					[compId]: {
+						compId,
+						planDigest,
+						masterPath: delMaster,
+						masterSha256: sha256,
+						phase: 'published_to_broadcaster',
+						hlsStatus: 'ready',
+						channelAttachStatus: 'published',
+						playlistId: 'local',
+						playlistDid: 'did:example:playlist',
+						broadcastDid: 'did:example:airing'
+					}
+				}
+			})
+		);
 
 		// Sync prune must refuse to delete local SSD master while published_archive is configured
 		const syncAttempt = prunePublishedWheelArtifacts(outDir, 'comp-09');
 		expect(syncAttempt.skippedAwaitingArchive).toBe(true);
+		expect(
+			prunePublishedWheelArtifacts(outDir, compId, { archiveCompleted: true }).removedFiles
+		).toEqual([]);
 		expect(existsSync(master)).toBe(true);
 
 		// Async archive + prune must ALSO fail closed while NAS path is offline!
@@ -118,7 +193,9 @@ describe('user-configured storage locations and role wiring', () => {
 		expect(res.archivedTo).toBeTruthy();
 		expect(existsSync(master)).toBe(false);
 		expect(existsSync(delMaster)).toBe(false);
-		expect(existsSync(join(res.archivedTo!, 'dj-sets-comp-09-mastered-broadcast.mp4'))).toBe(true);
+		expect(readFileSync(join(res.archivedTo!, 'dj-sets-comp-09-mastered-broadcast.mp4'))).toEqual(
+			media
+		);
 		expect(existsSync(join(res.archivedTo!, 'compilation.json'))).toBe(true);
 	});
 });

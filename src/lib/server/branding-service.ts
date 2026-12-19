@@ -1,30 +1,42 @@
 // SPDX-License-Identifier: MIT
+import { directorManaged } from './director-guard';
+import { workstationStateDir } from './working-storage-plan.ts';
 import {
 	closeSync,
 	existsSync,
+	lstatSync,
 	mkdirSync,
 	openSync,
 	readFileSync,
 	readdirSync,
+	realpathSync,
 	renameSync,
-	rmSync,
 	statSync,
 	statfsSync,
 	writeFileSync
 } from 'node:fs';
-import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { basename, isAbsolute, join, relative, resolve } from 'node:path';
 import { spawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import Database from 'better-sqlite3';
 import { checkContainment, resolveMediaRoots, type MediaRoots } from './media-boundary';
 import { logger } from './logger';
 import {
+	BRANDING_CONTENT_TAGS,
+	BRANDING_CONTEXT_FLAGS,
 	BRANDING_DECISIONS,
 	BRANDING_HANDLE_ERROR_MESSAGE,
 	BrandingReviewError,
 	isValidBrandingHandle,
 	nextUpdatedAt,
+	normalizeBrandingContentTags,
+	normalizeBrandingContextFlags,
 	openBrandingReviewStore,
+	resolveBrandingDatabasePath,
+	parseBrandingContentTags,
+	parseBrandingContextFlags,
+	type BrandingContentTag,
+	type BrandingContextFlag,
 	type BrandingDecision,
 	type BrandingResearchStatus,
 	type BrandingReviewRecord,
@@ -32,6 +44,7 @@ import {
 } from './branding-reviews';
 import {
 	findBrandedPath,
+	indexBrandedPaths,
 	scanIncomingVideos,
 	sha256FileSync,
 	type BrandingInventoryItem
@@ -54,10 +67,13 @@ export interface BrandingReviewItem extends BrandingInventoryItem {
 	note: string;
 	reviewerName: string;
 	isPremiere: boolean;
+	contentTags: BrandingContentTag[];
+	dismissedFlags: BrandingContextFlag[];
 	updatedAt: string | null;
 }
 
 export interface BrandingReviewList {
+	excluded?: { audioOnly: number; previewOnly: number };
 	root: string;
 	manifestPath: string | null;
 	items: BrandingReviewItem[];
@@ -68,6 +84,8 @@ export interface BrandingReviewList {
 		needsCorrection: number;
 		held: number;
 		premiere: number;
+		shortFilm: number;
+		episodicShort: number;
 		verified: number;
 		needsReview: number;
 		unverified: number;
@@ -85,6 +103,8 @@ export interface RebrandJob {
 	 * second batch (NEE-P-IDEMPOTENT).
 	 */
 	requestKey?: string;
+	/** Present only for batches launched with worker exit receipts. */
+	manifestSha256?: string;
 	itemCount: number;
 	manifestPath: string;
 	outDir: string;
@@ -178,13 +198,6 @@ export function projectRebrandJob(job: RebrandJob): RebrandJob {
 
 let storeSingleton: BrandingReviewStore | null = null;
 
-function brandingDatabasePath(): string {
-	return (
-		process.env.MEDIA_STUDIO_BRANDING_DB_PATH ??
-		resolve(process.cwd(), '.media-studio/branding-reviews.db')
-	);
-}
-
 function staleReviewError(): BrandingReviewError {
 	return new BrandingReviewError(
 		'branding_review_stale',
@@ -200,6 +213,8 @@ function assertCasInput(input: {
 	artist: string;
 	handle?: string;
 	decision?: BrandingDecision;
+	contentTags?: readonly string[];
+	dismissedFlags?: readonly string[];
 }): void {
 	if (!/^[a-f0-9]{64}$/.test(input.sourceSha256)) {
 		throw new BrandingReviewError(
@@ -222,6 +237,28 @@ function assertCasInput(input: {
 	if (input.handle && !isValidBrandingHandle(input.handle)) {
 		throw new BrandingReviewError('branding_handle_invalid', BRANDING_HANDLE_ERROR_MESSAGE);
 	}
+	if (input.contentTags !== undefined) {
+		if (!Array.isArray(input.contentTags)) {
+			throw new BrandingReviewError('branding_content_tag_invalid', 'contentTags must be an array');
+		}
+		const valid = new Set<string>(BRANDING_CONTENT_TAGS);
+		for (const tag of input.contentTags) {
+			if (!valid.has(String(tag ?? '').trim().toLowerCase())) {
+				throw new BrandingReviewError('branding_content_tag_invalid', `Unknown content tag: ${String(tag)}`);
+			}
+		}
+	}
+	if (input.dismissedFlags !== undefined) {
+		if (!Array.isArray(input.dismissedFlags)) {
+			throw new BrandingReviewError('branding_dismissed_flag_invalid', 'dismissedFlags must be an array');
+		}
+		const validFlags = new Set<string>(BRANDING_CONTEXT_FLAGS);
+		for (const flag of input.dismissedFlags) {
+			if (!validFlags.has(String(flag ?? '').trim().toLowerCase())) {
+				throw new BrandingReviewError('branding_dismissed_flag_invalid', `Unknown context flag: ${String(flag)}`);
+			}
+		}
+	}
 }
 
 /**
@@ -243,16 +280,20 @@ function compareAndSetBrandingReview(input: {
 	note?: string;
 	reviewerName?: string;
 	isPremiere?: boolean;
+	contentTags?: readonly string[];
+	dismissedFlags?: readonly string[];
 	expectedUpdatedAt?: string | null;
 }): BrandingReviewRecord {
 	assertCasInput(input);
-	const db = new Database(brandingDatabasePath());
+	// Ensure schema migrations (including content_tags_json and dismissed_flags_json) have run before raw CAS SQL.
+	brandingStore();
+	const db = new Database(resolveBrandingDatabasePath());
 	db.pragma('busy_timeout = 5000');
 	try {
 		const write = db.transaction(() => {
 			const current = db
 				.prepare(
-					'SELECT updated_at, research_status, research_json, is_premiere FROM branding_reviews WHERE source_sha256 = ?'
+					'SELECT updated_at, research_status, research_json, is_premiere, content_tags_json, dismissed_flags_json FROM branding_reviews WHERE source_sha256 = ?'
 				)
 				.get(input.sourceSha256) as
 				| {
@@ -260,6 +301,8 @@ function compareAndSetBrandingReview(input: {
 						research_status: BrandingResearchStatus;
 						research_json: string;
 						is_premiere: number;
+						content_tags_json?: string;
+						dismissed_flags_json?: string;
 				  }
 				| undefined;
 			if (
@@ -290,13 +333,23 @@ function compareAndSetBrandingReview(input: {
 						? 1
 						: 0
 					: Number(current?.is_premiere ?? 0);
+			const contentTagsValue = Array.isArray(input.contentTags)
+				? JSON.stringify(normalizeBrandingContentTags(input.contentTags))
+				: JSON.stringify(parseBrandingContentTags(current?.content_tags_json));
+			const dismissedFlagsValue = Array.isArray(input.dismissedFlags)
+				? JSON.stringify(normalizeBrandingContextFlags(input.dismissedFlags))
+				: JSON.stringify(parseBrandingContextFlags(current?.dismissed_flags_json));
 			const values = {
 				source_sha256: input.sourceSha256,
 				source_path: input.sourcePath,
 				title: input.title.trim(),
 				artist: input.artist.trim(),
 				handle: input.handle?.trim() ?? '',
-				platform: input.platform?.trim() || 'X',
+				platform:
+					input.handle
+						?.trim()
+						.match(/^(X|IG|YT|Suno|Udio|TikTok|Instagram|YouTube|Spotify|FB):/u)?.[1] ??
+					(input.platform?.trim() || 'X'),
 				template: input.template?.trim() || 'collection-standard',
 				decision: input.decision ?? 'pending',
 				note: input.note?.slice(0, 2000) ?? '',
@@ -304,6 +357,8 @@ function compareAndSetBrandingReview(input: {
 				research_status: researchStatus,
 				research_json: research,
 				is_premiere: isPremiereValue,
+				content_tags_json: contentTagsValue,
+				dismissed_flags_json: dismissedFlagsValue,
 				updated_at: nextUpdatedAt(current?.updated_at)
 			};
 			if (current) {
@@ -314,7 +369,9 @@ function compareAndSetBrandingReview(input: {
 						  handle = @handle, platform = @platform, template = @template,
 						  decision = @decision, note = @note, reviewer_name = @reviewer_name,
 						  research_status = @research_status, research_json = @research_json,
-						  is_premiere = @is_premiere, updated_at = @updated_at
+						  is_premiere = @is_premiere, content_tags_json = @content_tags_json,
+						  dismissed_flags_json = @dismissed_flags_json,
+						  updated_at = @updated_at
 						 WHERE source_sha256 = @source_sha256 AND updated_at = @expected_updated_at`
 					)
 					.run({ ...values, expected_updated_at: current.updated_at });
@@ -323,10 +380,10 @@ function compareAndSetBrandingReview(input: {
 				db.prepare(
 					`INSERT INTO branding_reviews (
 					  source_sha256, source_path, title, artist, handle, platform, template,
-					  decision, note, reviewer_name, research_status, research_json, is_premiere, updated_at
+					  decision, note, reviewer_name, research_status, research_json, is_premiere, content_tags_json, dismissed_flags_json, updated_at
 					) VALUES (
 					  @source_sha256, @source_path, @title, @artist, @handle, @platform, @template,
-					  @decision, @note, @reviewer_name, @research_status, @research_json, @is_premiere, @updated_at
+					  @decision, @note, @reviewer_name, @research_status, @research_json, @is_premiere, @content_tags_json, @dismissed_flags_json, @updated_at
 					)`
 				).run(values);
 			}
@@ -376,13 +433,20 @@ function incomingRoot(roots: MediaRoots): string {
 function itemFrom(
 	inventory: BrandingInventoryItem,
 	saved: BrandingReviewRecord | null,
-	root?: string
+	root: string,
+	brandedPaths: ReadonlyMap<string, string>
 ): BrandingReviewItem {
 	const brandedPath =
 		inventory.brandedPath ??
-		(root && saved?.sourcePath ? findBrandedPath(root, basename(saved.sourcePath)) : null);
+		(root && saved?.sourcePath
+			? findBrandedPath(root, basename(saved.sourcePath), brandedPaths)
+			: null);
+	const dismissedFlags = saved?.dismissedFlags ?? [];
+	const dismissedSet = new Set<string>(dismissedFlags);
+	const contextFlags = (inventory.contextFlags ?? []).filter((flag) => !dismissedSet.has(flag));
 	return {
 		...inventory,
+		contextFlags,
 		brandedPath,
 		label: saved
 			? {
@@ -400,6 +464,8 @@ function itemFrom(
 		note: saved?.note ?? '',
 		reviewerName: saved?.reviewerName ?? '',
 		isPremiere: Boolean(saved?.isPremiere),
+		contentTags: saved?.contentTags ?? inventory.suggestedContentTags ?? [],
+		dismissedFlags,
 		updatedAt: saved?.updatedAt ?? null
 	};
 }
@@ -407,9 +473,15 @@ function itemFrom(
 export function listBrandingReviews(runtime: Record<string, unknown> = {}): BrandingReviewList {
 	const mediaRoots = resolveMediaRoots(runtime);
 	const root = incomingRoot(mediaRoots);
-	const inventory = scanIncomingVideos(root, { artifactRoot: mediaRoots.artifactRoot });
+	const brandedPaths = indexBrandedPaths(root);
+	const inventory = scanIncomingVideos(root, {
+		artifactRoot: mediaRoots.artifactRoot,
+		brandedPaths
+	});
 	const store = brandingStore();
-	const items = inventory.items.map((item) => itemFrom(item, store.get(item.sourceSha256), root));
+	const items = inventory.items.map((item) =>
+		itemFrom(item, store.get(item.sourceSha256), root, brandedPaths)
+	);
 	const summary = {
 		total: items.length,
 		approved: items.filter((item) => item.decision === 'approved').length,
@@ -417,13 +489,52 @@ export function listBrandingReviews(runtime: Record<string, unknown> = {}): Bran
 		needsCorrection: items.filter((item) => item.decision === 'needs_correction').length,
 		held: items.filter((item) => item.decision === 'held').length,
 		premiere: items.filter((item) => !item.isTest && item.isPremiere).length,
+		shortFilm: items.filter((item) => !item.isTest && item.contentTags.includes('short_film'))
+			.length,
+		episodicShort: items.filter(
+			(item) => !item.isTest && item.contentTags.includes('episodic_short')
+		).length,
 		verified: items.filter((item) => item.researchStatus === 'verified').length,
 		needsReview: items.filter((item) => item.researchStatus === 'needs_review').length,
 		unverified: items.filter((item) => item.researchStatus === 'unverified').length,
 		unavailable: items.filter((item) => item.researchStatus === 'unavailable').length,
 		test: items.filter((item) => item.isTest).length
 	};
-	return { root, manifestPath: inventory.manifestPath, items, summary };
+	return {
+		root,
+		manifestPath: inventory.manifestPath,
+		items,
+		summary,
+		excluded: inventory.excluded
+	};
+}
+
+// A restored database may refer to old files, audio-only masters, or to an OCME
+// twin. Only the current, eligible original may receive a label or a render.
+function eligibleOriginals(root: string) {
+	if (!directorManaged()) return null;
+	const inventory = scanIncomingVideos(root);
+	return new Map(
+		inventory.items.map((row) => {
+			let canonical = row.filePath;
+			try {
+				canonical = realpathSync(row.filePath);
+			} catch {
+				// Keep inventory path when unreadable; requireEligible handles mismatch.
+			}
+			return [row.sourceSha256, canonical];
+		})
+	);
+}
+
+function requireEligible(originals: Map<string, string> | null, sha: string, canonical: string) {
+	if (originals !== null && originals.get(sha)?.normalize('NFC') !== canonical.normalize('NFC')) {
+		throw new BrandingReviewError(
+			'branding_ineligible_source',
+			'This file is outside the current video queue. OCME remains preview only. Refresh Brand & Label to see eligible originals.',
+			422
+		);
+	}
 }
 
 export function saveBrandingReview(
@@ -440,6 +551,8 @@ export function saveBrandingReview(
 		note?: string;
 		reviewerName?: string;
 		isPremiere?: boolean;
+		contentTags?: readonly string[];
+		dismissedFlags?: readonly string[];
 		expectedUpdatedAt?: string | null;
 	}
 ) {
@@ -458,6 +571,11 @@ export function saveBrandingReview(
 			422
 		);
 	}
+	requireEligible(
+		eligibleOriginals(incomingRoot(mediaRoots)),
+		input.sourceSha256,
+		containment.canonical
+	);
 	const actualSha256 = sha256FileSync(containment.canonical);
 	if (actualSha256 !== input.sourceSha256) {
 		throw new BrandingReviewError(
@@ -755,16 +873,37 @@ function jobsRoot(): string {
  * review revisions. Changing an approval or its research status is new work;
  * retrying the same set is a replay.
  */
+export function resolveEffectiveBrandingPreset(row: {
+	template: string;
+	contentTags?: readonly string[];
+}): 'bumper' | 'short-episodic' | 'music-video' | 'collection-standard' {
+	if (row.template === 'bumper' || row.contentTags?.includes('bumper')) return 'bumper';
+	if (row.template === 'short-episodic') return 'short-episodic';
+	const hasNarrativeTag =
+		Array.isArray(row.contentTags) &&
+		(row.contentTags.includes('short_film') || row.contentTags.includes('episodic_short'));
+	if (hasNarrativeTag && row.template !== 'music-video') return 'short-episodic';
+	if (row.template === 'music-video') return 'music-video';
+	return 'collection-standard';
+}
+
 function rebrandRequestKey(rows: BrandingReviewRecord[]): string {
 	const identity = rows
-		.map((row) => ({
-			sourceSha256: row.sourceSha256,
-			updatedAt: row.updatedAt,
-			decision: row.decision,
-			researchStatus: row.researchStatus,
-			template: row.template,
-			renderSpec: 'aimvs-collection-standard-v3'
-		}))
+		.map((row) => {
+			const preset = resolveEffectiveBrandingPreset(row);
+			return {
+				sourceSha256: row.sourceSha256,
+				updatedAt: row.updatedAt,
+				decision: row.decision,
+				researchStatus: row.researchStatus,
+				template: row.template,
+				contentTags: [...(row.contentTags ?? [])].sort(),
+				renderSpec:
+					preset === 'short-episodic'
+						? 'aimvs-short-episodic-v1'
+						: 'aimvs-collection-standard-v3'
+			};
+		})
 		.sort((a, b) => a.sourceSha256.localeCompare(b.sourceSha256));
 	return createHash('sha256').update(JSON.stringify(identity)).digest('hex');
 }
@@ -779,10 +918,16 @@ function findReplayableRebrandJob(requestKey: string): RebrandJob | null {
 		if (!existsSync(jobPath)) continue;
 		try {
 			const job = JSON.parse(readFileSync(jobPath, 'utf8')) as RebrandJob;
-			if (job.requestKey !== requestKey || job.status === 'failed') continue;
+			if (
+				job.requestKey !== requestKey ||
+				job.status === 'failed' ||
+				job.status === 'completed_with_errors'
+			)
+				continue;
 			const live = readRebrandJob(job.id);
-			if (live.status === 'failed') continue;
-			if (live.status === 'completed' && !existsSync(live.outDir)) continue;
+			if (live.status === 'failed' || live.status === 'completed_with_errors') continue;
+			// The projected record only exposes a basename.
+			if (live.status === 'completed' && !existsSync(job.outDir)) continue;
 			candidates.push(live);
 		} catch {
 			// A malformed job record cannot prove identity; a new job is created.
@@ -791,14 +936,99 @@ function findReplayableRebrandJob(requestKey: string): RebrandJob | null {
 	return candidates.sort((a, b) => b.startedAt.localeCompare(a.startedAt))[0] ?? null;
 }
 
-function writeJsonAtomic(path: string, value: unknown): void {
+function writeJsonAtomic(path: string, value: unknown): string {
 	const temp = `${path}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
-	writeFileSync(temp, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
+	const payload = `${JSON.stringify(value, null, 2)}\n`;
+	writeFileSync(temp, payload, { mode: 0o600 });
 	renameSync(temp, path);
+	return payload;
 }
 
 function writeJobRecord(jobPath: string, job: RebrandJob): void {
 	writeJsonAtomic(jobPath, job);
+}
+
+function workerRun(job: RebrandJob): string {
+	// The PID is not identity. Studio may record it after the worker has exited.
+	return createHash('sha256')
+		.update(
+			JSON.stringify([
+				job.id,
+				job.startedAt,
+				job.requestKey,
+				job.itemCount,
+				job.outDir,
+				job.manifestPath,
+				job.manifestSha256,
+				job.resultsPath
+			])
+		)
+		.digest('hex');
+}
+
+// Inspect only local, regular files. Keep the parent's receipt intact and
+// never use elapsed time, counters alone or a persisted PID to infer exit.
+function workerOutcome(job: RebrandJob, dir: string): Partial<RebrandJob> | null {
+	if (job.status !== 'running' || !job.manifestSha256) return null;
+	try {
+		const receipt = join(dir, 'worker-exit.json');
+		if (
+			job.id !== basename(dir) ||
+			job.manifestPath !== join(dir, 'manifest.json') ||
+			job.resultsPath !== join(dir, 'results.json') ||
+			!lstatSync(dir).isDirectory() ||
+			!lstatSync(join(dir, 'job.json')).isFile() ||
+			!lstatSync(receipt).isFile()
+		)
+			return null;
+		const proof = JSON.parse(readFileSync(receipt, 'utf8'));
+		const { exitCode, completedAt, finished } = proof;
+		if (
+			proof.run !== workerRun(job) ||
+			proof.manifestSha256 !== job.manifestSha256 ||
+			!Number.isInteger(exitCode) ||
+			exitCode < 0 ||
+			exitCode > 255 ||
+			typeof finished !== 'boolean' ||
+			typeof completedAt !== 'string' ||
+			!(Date.parse(completedAt) >= Date.parse(job.startedAt)) ||
+			!lstatSync(job.manifestPath).isFile() ||
+			createHash('sha256').update(readFileSync(job.manifestPath)).digest('hex') !==
+				job.manifestSha256
+		)
+			return null;
+
+		const resultsFile = lstatSync(job.resultsPath, { throwIfNoEntry: false });
+		if (resultsFile && !resultsFile.isFile()) return null;
+		const bytes = resultsFile ? readFileSync(job.resultsPath) : null;
+		const digest = bytes && createHash('sha256').update(bytes).digest('hex');
+		if (digest !== proof.resultsSha256) return null;
+		if (!finished) {
+			return exitCode === 0
+				? null
+				: { status: 'failed', completedAt, error: `branding_job_exited: ${exitCode}` };
+		}
+		if (!bytes) return null;
+		const { ok, failed, results } = JSON.parse(bytes.toString('utf8'));
+		if (
+			!Number.isSafeInteger(ok) ||
+			ok < 0 ||
+			!Number.isSafeInteger(failed) ||
+			failed < 0 ||
+			ok + failed !== job.itemCount ||
+			!Array.isArray(results) ||
+			results.length !== job.itemCount ||
+			exitCode !== (failed ? 1 : 0)
+		)
+			return null;
+		return {
+			status: failed ? (ok ? 'completed_with_errors' : 'failed') : 'completed',
+			completedAt,
+			...(failed ? { error: `branding_job_partial: ${ok} succeeded, ${failed} failed` } : {})
+		};
+	} catch {
+		return null;
+	}
 }
 
 function persistJobOutcome(
@@ -817,7 +1047,6 @@ function persistJobOutcome(
 	writeJobRecord(jobPath, { ...current, ...patch });
 }
 
-const BRANDED_SUFFIX_RE = /__(?:bumper|collection-standard|music-video)\.mp4$/iu;
 const DEFAULT_MIN_FREE_DISK_BYTES = Math.round(1.5 * 1024 * 1024 * 1024);
 
 function resolveMinFreeDiskBytes(): number {
@@ -840,98 +1069,86 @@ export function getAvailableDiskBytes(targetPath: string): number | null {
 }
 
 /**
- * Safely garbage-collect strictly superseded `_branded_curated_*` renders inside
- * `root`. Never touches raw original incoming videos, never deletes the newest
- * non-empty branded copy for any source stem, and never touches directories owned
- * by active running re-brand jobs.
+ * @deprecated Compatibility guard. Matching filenames, nonzero size and even
+ * a successful batch do not prove that an older master is safe to discard.
+ * Leave reclamation to disk hygiene with independent verification.
  */
 export function pruneSupersededBrandedOutputs(
 	root: string,
 	activeOutDirs: Iterable<string> = []
 ): { removedFiles: number; removedDirs: number; reclaimedBytes: number } {
-	let removedFiles = 0;
-	let removedDirs = 0;
-	let reclaimedBytes = 0;
-	if (!existsSync(root)) return { removedFiles, removedDirs, reclaimedBytes };
-
-	const activeSet = new Set([...activeOutDirs].map((p) => resolve(p)));
-	let dirNames: string[];
-	try {
-		dirNames = readdirSync(root, { withFileTypes: true })
-			.filter((entry) => entry.isDirectory() && entry.name.startsWith('_branded_curated_'))
-			.map((entry) => entry.name)
-			// Newest directory first — mirrors `findBrandedPath` precedence in branding-inventory.ts
-			.sort((a, b) => b.localeCompare(a));
-	} catch {
-		return { removedFiles, removedDirs, reclaimedBytes };
-	}
-
-	const keptStems = new Set<string>();
-	for (const dirName of dirNames) {
-		const dirPath = resolve(root, dirName);
-		const isActive = activeSet.has(dirPath);
-		let files: string[];
-		try {
-			files = readdirSync(dirPath);
-		} catch {
-			continue;
-		}
-		for (const file of files) {
-			if (!BRANDED_SUFFIX_RE.test(file)) continue;
-			const filePath = join(dirPath, file);
-			let size: number;
-			try {
-				const st = statSync(filePath);
-				if (!st.isFile()) continue;
-				size = st.size;
-			} catch {
-				continue;
-			}
-			const stem = file.replace(BRANDED_SUFFIX_RE, '');
-			if (size === 0) {
-				if (!isActive) {
-					try {
-						rmSync(filePath, { force: true });
-						removedFiles += 1;
-					} catch {
-						// Ignore transient removal errors
-					}
-				}
-				continue;
-			}
-			if (!keptStems.has(stem)) {
-				keptStems.add(stem);
-				continue;
-			}
-			// Strictly superseded by a newer non-empty branded file for the exact same stem.
-			if (!isActive) {
-				try {
-					rmSync(filePath, { force: true });
-					removedFiles += 1;
-					reclaimedBytes += size;
-				} catch {
-					// Ignore transient removal errors
-				}
-			}
-		}
-		if (!isActive) {
-			try {
-				if (readdirSync(dirPath).length === 0) {
-					rmSync(dirPath, { recursive: true, force: true });
-					removedDirs += 1;
-				}
-			} catch {
-				// Best-effort empty directory cleanup
-			}
-		}
-	}
-	return { removedFiles, removedDirs, reclaimedBytes };
+	void root;
+	void activeOutDirs;
+	return { removedFiles: 0, removedDirs: 0, reclaimedBytes: 0 };
 }
 
-function runningRebrandOutDirs(): string[] {
-	return listRebrandJobs()
-		.filter((job) => job.status === 'running' && job.outDir)
-		.map((job) => job.outDir);
+function protectedPath(value: unknown): string {
+	if (typeof value !== 'string' || !isAbsolute(value) || value.includes('\0')) {
+		throw new Error('branding_job_protection_unverified');
+	}
+	return resolve(value);
+}
+
+// Cleanup needs local paths and a complete inventory. The public list projects
+// basenames and skips unreadable records, either of which would lose protection.
+function unresolvedRebrandJobs(): RebrandJob[] {
+	const root = jobsRoot();
+	if (!lstatSync(root, { throwIfNoEntry: false })) return [];
+	const jobs: RebrandJob[] = [];
+	for (const entry of readdirSync(root, { withFileTypes: true })) {
+		if (!entry.name.startsWith('brand-')) continue;
+		const path = join(root, entry.name, 'job.json');
+		if (!entry.isDirectory() || !lstatSync(path).isFile()) {
+			throw new Error('branding_job_protection_unverified');
+		}
+		const job = JSON.parse(readFileSync(path, 'utf8')) as RebrandJob;
+		if (job?.id !== entry.name) throw new Error('branding_job_protection_unverified');
+		// Older reads could write this failure without observing an exit.
+		const interrupted = job.status === 'failed' && job.error === 'branding_job_interrupted';
+		// Retain failures and partial outputs. Only a verified full completion
+		// can release the extra protection on an orphaned batch.
+		if (workerOutcome(job, join(root, entry.name))?.status === 'completed') continue;
+		if (job.status === 'running' || interrupted) jobs.push(job);
+		else if (!['completed', 'completed_with_errors', 'failed'].includes(job.status)) {
+			throw new Error('branding_job_protection_unverified');
+		}
+	}
+	return jobs;
+}
+
+/** A partial set is unsafe. Callers must skip the sweep if collection fails. */
+export function getActiveRebrandProtectedPaths(): string[] {
+	const paths = new Set<string>();
+	try {
+		for (const job of unresolvedRebrandJobs()) {
+			const manifest = join(jobsRoot(), job.id, 'manifest.json');
+			if (job.manifestPath !== manifest || !lstatSync(manifest).isFile()) {
+				throw new Error('branding_job_manifest_invalid');
+			}
+			const parsed = JSON.parse(readFileSync(manifest, 'utf8'));
+			const items = Array.isArray(parsed) ? parsed : parsed?.items;
+			if (!Array.isArray(items) || !items.length || items.length !== job.itemCount) {
+				throw new Error('branding_job_items_invalid');
+			}
+			for (const item of items) {
+				const source = Array.isArray(parsed) ? item?.source : item?.sourcePath;
+				paths.add(protectedPath(source));
+				if (item.outputPath !== undefined) paths.add(protectedPath(item.outputPath));
+			}
+			// The current worker chooses output names at render time. Protect the
+			// directory even before creation and the files already visible to eviction.
+			const outDir = protectedPath(job.outDir);
+			paths.add(outDir);
+			const output = lstatSync(outDir, { throwIfNoEntry: false });
+			if (output) {
+				if (!output.isDirectory()) throw new Error('branding_job_output_invalid');
+				for (const name of readdirSync(outDir)) paths.add(join(outDir, name));
+			}
+		}
+	} catch {
+		throw new Error('branding_job_protection_unverified');
+	}
+	return [...paths];
 }
 
 export function startRebrandJob(
@@ -942,11 +1159,28 @@ export function startRebrandJob(
 	const mediaRoots = resolveMediaRoots(runtime);
 	const root = incomingRoot(mediaRoots);
 	const store = brandingStore();
+	if (
+		sourceShas !== undefined &&
+		(sourceShas.length === 0 || sourceShas.some((sha) => !/^[a-f0-9]{64}$/u.test(sha)))
+	) {
+		throw new BrandingReviewError(
+			'branding_selection_invalid',
+			'Select one or more valid video files.',
+			400
+		);
+	}
 	const selected = sourceShas?.length
-		? sourceShas
+		? [...new Set(sourceShas)]
 				.map((sha) => store.get(sha))
 				.filter((row): row is BrandingReviewRecord => Boolean(row))
 		: store.list();
+	if (sourceShas && selected.length !== new Set(sourceShas).size) {
+		throw new BrandingReviewError(
+			'branding_selection_changed',
+			'A selected label is missing. Refresh the queue before rendering.',
+			409
+		);
+	}
 	const eligibleByDecision = selected.filter(
 		(row) =>
 			row.decision === 'approved' ||
@@ -988,9 +1222,11 @@ export function startRebrandJob(
 	// absolute path skips symlink canonicalisation).
 	// Batch isolation: when multiple approved clips are queued, skip any single
 	// missing/outside-root clip with a warning instead of aborting healthy siblings.
+	const originals = eligibleOriginals(root);
 	const canonicalSources = new Map<string, string>();
 	const validApproved: BrandingReviewRecord[] = [];
 	const skippedOutsideRoots: BrandingReviewRecord[] = [];
+	const skippedIneligible: BrandingReviewRecord[] = [];
 	for (const row of approved) {
 		const candidate = isAbsolute(row.sourcePath) ? row.sourcePath : resolve(root, row.sourcePath);
 		const containment = checkContainment(candidate, mediaRoots.roots);
@@ -998,16 +1234,46 @@ export function startRebrandJob(
 			skippedOutsideRoots.push(row);
 			continue;
 		}
+		if (sourceShas === undefined) {
+			try {
+				requireEligible(originals, row.sourceSha256, containment.canonical);
+			} catch (err) {
+				if (err instanceof BrandingReviewError && err.code === 'branding_ineligible_source') {
+					skippedIneligible.push(row);
+					continue;
+				}
+				throw err;
+			}
+		} else {
+			requireEligible(originals, row.sourceSha256, containment.canonical);
+		}
 		canonicalSources.set(row.sourceSha256, containment.canonical);
 		validApproved.push(row);
 	}
 	if (validApproved.length === 0) {
+		if (skippedIneligible.length > 0 && skippedOutsideRoots.length === 0) {
+			throw new BrandingReviewError(
+				'branding_ineligible_source',
+				'This file is outside the current video queue. OCME remains preview only. Refresh Brand & Label to see eligible originals.',
+				422
+			);
+		}
 		const outside = skippedOutsideRoots[0];
 		throw new BrandingReviewError(
 			'branding_source_outside_media_roots',
 			`The branding source is outside the media roots: ${outside?.sourcePath ?? 'unknown'}`,
 			422
 		);
+	}
+	if (skippedIneligible.length > 0) {
+		logger.warn('branding_batch_skipped_ineligible_sources', {
+			skippedCount: skippedIneligible.length,
+			remainingCount: validApproved.length,
+			skippedPaths: skippedIneligible
+				.slice(0, 5)
+				.map((r) => r.sourcePath)
+				.join(', ')
+		});
 	}
 	if (skippedOutsideRoots.length > 0) {
 		logger.warn('branding_batch_skipped_missing_or_outside_sources', {
@@ -1023,17 +1289,18 @@ export function startRebrandJob(
 	const replay = findReplayableRebrandJob(requestKey);
 	if (replay) return replay;
 
-	// Pre-flight disk guard: reclaim superseded `_branded_curated_*` outputs first
-	// if free disk space is low, and fail loudly before spawning FFmpeg if the disk
-	// still cannot safely accommodate new renders.
+	// Never reclaim previous renders to make room for a new, unverified batch.
 	const minFreeBytes = resolveMinFreeDiskBytes();
 	if (minFreeBytes > 0) {
-		let available = getAvailableDiskBytes(root);
-		if (available !== null && available < minFreeBytes) {
-			pruneSupersededBrandedOutputs(root, runningRebrandOutDirs());
-			available = getAvailableDiskBytes(root);
+		const available = getAvailableDiskBytes(root);
+		if (available === null) {
+			throw new BrandingReviewError(
+				'insufficient_disk_space',
+				'Cannot verify free disk space for branding. Check the media volume and retry.',
+				507
+			);
 		}
-		if (available !== null && available < minFreeBytes) {
+		if (available < minFreeBytes) {
 			const availGib = (available / 1024 ** 3).toFixed(2);
 			const reqGib = (minFreeBytes / 1024 ** 3).toFixed(2);
 			throw new BrandingReviewError(
@@ -1046,7 +1313,8 @@ export function startRebrandJob(
 
 	const id = safeJobId();
 	const dir = join(jobsRoot(), id);
-	mkdirSync(dir, { recursive: true });
+	mkdirSync(jobsRoot(), { recursive: true });
+	mkdirSync(dir); // Never inherit evidence from an existing job directory.
 	const manifestPath = join(dir, 'manifest.json');
 	const resultsPath = join(dir, 'results.json');
 	const logPath = join(dir, 'brand.log');
@@ -1076,20 +1344,16 @@ export function startRebrandJob(
 				creator: row.artist,
 				handles: verbatimHandle,
 				platform: resolvedPlatform,
-				preset:
-					row.template === 'bumper'
-						? 'bumper'
-						: row.template === 'music-video'
-							? 'music-video'
-							: 'collection-standard'
+				preset: resolveEffectiveBrandingPreset(row)
 			};
 		})
 		.sort((a, b) => a.source.localeCompare(b.source));
-	writeJsonAtomic(manifestPath, entries);
+	const manifest = writeJsonAtomic(manifestPath, entries);
 	const job: RebrandJob = {
 		id,
 		status: 'running',
 		requestKey,
+		manifestSha256: createHash('sha256').update(manifest).digest('hex'),
 		itemCount: entries.length,
 		manifestPath,
 		outDir,
@@ -1127,8 +1391,9 @@ export function startRebrandJob(
 				'--results',
 				resultsPath
 			];
+	childArgs.push('--studio-run', workerRun(job));
 	const explicitWatermark = process.env.SHOWRUNNER_WATERMARK_LOGO_PATH?.trim();
-	const dataDirWatermark = join(dirname(resolve(resolveDesktopIntakeRoot())), 'brand-watermark.png');
+	const dataDirWatermark = join(workstationStateDir(resolveDesktopIntakeRoot()), 'brand-watermark.png');
 	const resolvedWatermarkPath =
 		explicitWatermark && existsSync(explicitWatermark)
 			? explicitWatermark
@@ -1158,35 +1423,17 @@ export function startRebrandJob(
 		notifyRebrandJobCompleted(id);
 	});
 	child.on('exit', (code, signal) => {
-		const maybePruneSuperseded = () => {
-			try {
-				const gc = pruneSupersededBrandedOutputs(root, runningRebrandOutDirs());
-				if (gc.removedFiles > 0) {
-					logger.info('branding_superseded_outputs_pruned', {
-						jobId: id,
-						removedFiles: gc.removedFiles,
-						removedDirs: gc.removedDirs,
-						reclaimedBytes: gc.reclaimedBytes
-					});
-				}
-			} catch {
-				// Superseded cleanup is best-effort and never invalidates a completed render.
-			}
-		};
-
 		if (code === 0 && !signal) {
 			persistJobOutcome(
 				jobPath,
 				{ status: 'completed', completedAt: new Date().toISOString() },
 				true
 			);
-			maybePruneSuperseded();
 			notifyRebrandJobCompleted(id);
 			return;
 		}
 
-		// Inspect results.json so partial batch successes still prune superseded outputs
-		// and classify clearly as `completed_with_errors` instead of hiding completed clips.
+		// Report partial successes without treating their outputs as replacements.
 		let partialOk = 0;
 		let partialFailed = 0;
 		if (existsSync(resultsPath)) {
@@ -1217,9 +1464,6 @@ export function startRebrandJob(
 			},
 			true
 		);
-		if (partialOk > 0) {
-			maybePruneSuperseded();
-		}
 		notifyRebrandJobCompleted(id);
 	});
 	child.unref();
@@ -1249,7 +1493,8 @@ export function readRebrandJob(id: string): RebrandJob {
 			job.completed = completed;
 			job.failed = failed;
 			job.progress = job.itemCount ? Math.min(1, completed / job.itemCount) : 0;
-			if (failed > 0) {
+			// Only legacy jobs used per-item progress to project terminal status.
+			if (!job.manifestSha256 && failed > 0) {
 				if (recordedStatus === 'running' && completed + failed < job.itemCount) {
 					job.status = 'running';
 					delete job.completedAt;
@@ -1257,7 +1502,7 @@ export function readRebrandJob(id: string): RebrandJob {
 					job.status = completed > 0 ? 'completed_with_errors' : 'failed';
 					job.completedAt = statSync(resultsPath).mtime.toISOString();
 				}
-			} else if (completed >= job.itemCount) {
+			} else if (!job.manifestSha256 && completed >= job.itemCount) {
 				job.status = 'completed';
 				job.completedAt = statSync(resultsPath).mtime.toISOString();
 			} else if (recordedStatus === 'running') {
@@ -1276,55 +1521,8 @@ export function readRebrandJob(id: string): RebrandJob {
 	} catch {
 		job.logTail = '';
 	}
-	if (job.status === 'running') {
-		let staleOrDead = false;
-		let latestActivityMs = Date.parse(job.startedAt) || 0;
-		for (const candidatePath of [job.logPath, resultsPath, jobPath]) {
-			try {
-				const mtime = statSync(candidatePath).mtimeMs;
-				if (mtime > latestActivityMs) latestActivityMs = mtime;
-			} catch {
-				// File may not exist yet
-			}
-		}
-		if (typeof job.pid === 'number' && job.pid > 0) {
-			try {
-				process.kill(job.pid, 0);
-				// Even if the PID is alive, a wedged FFmpeg worker with zero log/result
-				// progress for 20 minutes must be terminated so future batches aren't blocked.
-				const HUNG_PID_STALE_MS = 20 * 60 * 1000;
-				if (latestActivityMs > 0 && Date.now() - latestActivityMs > HUNG_PID_STALE_MS) {
-					try {
-						process.kill(job.pid, 'SIGTERM');
-					} catch {
-						// Ignore if already exited
-					}
-					staleOrDead = true;
-				}
-			} catch (err) {
-				const code = (err as NodeJS.ErrnoException)?.code;
-				if (code === 'ESRCH') staleOrDead = true;
-			}
-		} else {
-			// Legacy job.json recorded before PID tracking: if neither job.json nor brand.log
-			// has been touched in over 5 minutes, the detached worker is no longer running.
-			const STALE_MS = 5 * 60 * 1000;
-			if (latestActivityMs > 0 && Date.now() - latestActivityMs > STALE_MS) {
-				staleOrDead = true;
-			}
-		}
-		if (staleOrDead) {
-			const completedAt = new Date().toISOString();
-			job.status = 'failed';
-			job.completedAt = completedAt;
-			job.error = 'branding_job_interrupted';
-			persistJobOutcome(
-				jobPath,
-				{ status: 'failed', completedAt, error: 'branding_job_interrupted' },
-				true
-			);
-		}
-	}
+	const outcome = workerOutcome(job, dir);
+	if (outcome) Object.assign(job, outcome);
 	return projectRebrandJob(job);
 }
 

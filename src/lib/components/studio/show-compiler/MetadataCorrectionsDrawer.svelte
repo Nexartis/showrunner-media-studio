@@ -716,7 +716,7 @@
 								class="mono-input"
 								bind:value={contentDid}
 								maxlength="300"
-								placeholder="did:ric:…"
+								placeholder="did:webvh:…"
 								disabled={readOnly}
 								oninput={scheduleAutoSave}
 								onblur={() => void persistNow()}

@@ -55,12 +55,12 @@ export const INITIAL_TEAM_MEMBERS: ShowrunnerTeamMember[] = [
 
 export const INITIAL_SHOWRUNNER_CONTENT: ShowrunnerContentItem[] = [
 	{
-		contentDid: 'did:webvh:scid001zarthion:prod.ocmeregistry.com:content:the-explorer-of-zarthion',
-		mediaDid: 'did:webvh:scid001zarthion:prod.ocmeregistry.com:media:the-explorer-of-zarthion',
+		contentDid: 'did:webvh:did.ocmeregistry.com:content:the-explorer-of-zarthion',
+		mediaDid: 'did:webvh:did.ocmeregistry.com:media:the-explorer-of-zarthion',
 		title: 'The Explorer Of Zarthion',
 		creatorName: 'Paradox',
 		creatorEmail: 'paradox@fadedrealitys.art',
-		creatorDid: 'did:webvh:prod.ocmeregistry.com:creator:paradox',
+		creatorDid: 'did:webvh:did.ocmeregistry.com:creator:paradox',
 		durationSeconds: 184,
 		genre: 'Cyberpunk / Synthwave',
 		format: 'music_video',
@@ -76,7 +76,7 @@ export const INITIAL_SHOWRUNNER_CONTENT: ShowrunnerContentItem[] = [
 				{
 					creatorEmail: 'paradox@fadedrealitys.art',
 					creatorName: 'Paradox',
-					creatorDid: 'did:webvh:prod.ocmeregistry.com:creator:paradox',
+					creatorDid: 'did:webvh:did.ocmeregistry.com:creator:paradox',
 					percentage: 75,
 					role: 'primary'
 				},
@@ -92,12 +92,12 @@ export const INITIAL_SHOWRUNNER_CONTENT: ShowrunnerContentItem[] = [
 		createdAt: '2026-09-17T02:15:00.000Z'
 	},
 	{
-		contentDid: 'did:webvh:scid002drippy:prod.ocmeregistry.com:content:drippy',
-		mediaDid: 'did:webvh:scid002drippy:prod.ocmeregistry.com:media:drippy',
+		contentDid: 'did:webvh:did.ocmeregistry.com:content:drippy',
+		mediaDid: 'did:webvh:did.ocmeregistry.com:media:drippy',
 		title: 'Drippy',
 		creatorName: 'NahPlaya',
 		creatorEmail: 'contact@nahplaya.xyz',
-		creatorDid: 'did:webvh:prod.ocmeregistry.com:creator:nahplaya',
+		creatorDid: 'did:webvh:did.ocmeregistry.com:creator:nahplaya',
 		durationSeconds: 142,
 		genre: 'Hip-Hop / Bass',
 		format: 'music_video',
@@ -113,7 +113,7 @@ export const INITIAL_SHOWRUNNER_CONTENT: ShowrunnerContentItem[] = [
 				{
 					creatorEmail: 'contact@nahplaya.xyz',
 					creatorName: 'NahPlaya',
-					creatorDid: 'did:webvh:prod.ocmeregistry.com:creator:nahplaya',
+					creatorDid: 'did:webvh:did.ocmeregistry.com:creator:nahplaya',
 					percentage: 100,
 					role: 'primary'
 				}
@@ -122,14 +122,12 @@ export const INITIAL_SHOWRUNNER_CONTENT: ShowrunnerContentItem[] = [
 		createdAt: '2026-09-17T03:30:00.000Z'
 	},
 	{
-		contentDid:
-			'did:webvh:scid003saints:prod.ocmeregistry.com:content:i-dont-know-if-im-coming-or-going',
-		mediaDid:
-			'did:webvh:scid003saints:prod.ocmeregistry.com:media:i-dont-know-if-im-coming-or-going',
+		contentDid: 'did:webvh:did.ocmeregistry.com:content:i-dont-know-if-im-coming-or-going',
+		mediaDid: 'did:webvh:did.ocmeregistry.com:media:i-dont-know-if-im-coming-or-going',
 		title: "I Don't Know If I'm Coming Or Going",
 		creatorName: 'Saints Of The Sage',
 		creatorEmail: 'sage@saintsofthesage.band',
-		creatorDid: 'did:webvh:prod.ocmeregistry.com:creator:saints-of-the-sage',
+		creatorDid: 'did:webvh:did.ocmeregistry.com:creator:saints-of-the-sage',
 		durationSeconds: 210,
 		genre: 'Indie Rock / Cinematic',
 		format: 'music_video',
@@ -145,7 +143,7 @@ export const INITIAL_SHOWRUNNER_CONTENT: ShowrunnerContentItem[] = [
 				{
 					creatorEmail: 'allthesaints@neoncross.audio',
 					creatorName: 'All The Saints',
-					creatorDid: 'did:webvh:prod.ocmeregistry.com:creator:allthesaints',
+					creatorDid: 'did:webvh:did.ocmeregistry.com:creator:allthesaints',
 					percentage: 90,
 					role: 'primary'
 				},
@@ -161,12 +159,12 @@ export const INITIAL_SHOWRUNNER_CONTENT: ShowrunnerContentItem[] = [
 		createdAt: '2026-09-17T03:50:00.000Z'
 	},
 	{
-		contentDid: 'did:webvh:scid004horizon:prod.ocmeregistry.com:content:horizon',
-		mediaDid: 'did:webvh:scid004horizon:prod.ocmeregistry.com:media:horizon',
+		contentDid: 'did:webvh:did.ocmeregistry.com:content:horizon',
+		mediaDid: 'did:webvh:did.ocmeregistry.com:media:horizon',
 		title: 'Neon Horizon',
 		creatorName: 'MindAltMusic',
 		creatorEmail: 'connect@mindaltmusic.com',
-		creatorDid: 'did:webvh:prod.ocmeregistry.com:creator:mindaltmusic',
+		creatorDid: 'did:webvh:did.ocmeregistry.com:creator:mindaltmusic',
 		durationSeconds: 165,
 		genre: 'Synthpop / Ambient',
 		format: 'music_video',
@@ -182,7 +180,7 @@ export const INITIAL_SHOWRUNNER_CONTENT: ShowrunnerContentItem[] = [
 				{
 					creatorEmail: 'connect@mindaltmusic.com',
 					creatorName: 'MindAltMusic',
-					creatorDid: 'did:webvh:prod.ocmeregistry.com:creator:mindaltmusic',
+					creatorDid: 'did:webvh:did.ocmeregistry.com:creator:mindaltmusic',
 					percentage: 100,
 					role: 'primary'
 				}
@@ -191,12 +189,12 @@ export const INITIAL_SHOWRUNNER_CONTENT: ShowrunnerContentItem[] = [
 		createdAt: '2026-09-17T04:45:00.000Z'
 	},
 	{
-		contentDid: 'did:webvh:scid005revolting:prod.ocmeregistry.com:content:revolting',
-		mediaDid: 'did:webvh:scid005revolting:prod.ocmeregistry.com:media:revolting',
+		contentDid: 'did:webvh:did.ocmeregistry.com:content:revolting',
+		mediaDid: 'did:webvh:did.ocmeregistry.com:media:revolting',
 		title: 'Revolting',
 		creatorName: 'SpartanAIart',
 		creatorEmail: 'spartan@aiartcollective.net',
-		creatorDid: 'did:webvh:prod.ocmeregistry.com:creator:spartanaiart',
+		creatorDid: 'did:webvh:did.ocmeregistry.com:creator:spartanaiart',
 		durationSeconds: 198,
 		genre: 'Industrial / Metal',
 		format: 'music_video',
@@ -212,7 +210,7 @@ export const INITIAL_SHOWRUNNER_CONTENT: ShowrunnerContentItem[] = [
 				{
 					creatorEmail: 'spartan@aiartcollective.net',
 					creatorName: 'SpartanAIart',
-					creatorDid: 'did:webvh:prod.ocmeregistry.com:creator:spartanaiart',
+					creatorDid: 'did:webvh:did.ocmeregistry.com:creator:spartanaiart',
 					percentage: 80,
 					role: 'primary'
 				},
@@ -232,8 +230,8 @@ export const INITIAL_SHOWRUNNER_CONTENT: ShowrunnerContentItem[] = [
 export const INITIAL_DOWNLOAD_QUEUE: ShowrunnerDownloadQueueItem[] = [
 	{
 		id: 'dl-1',
-		contentDid: 'did:webvh:scid001zarthion:prod.ocmeregistry.com:content:the-explorer-of-zarthion',
-		mediaDid: 'did:webvh:scid001zarthion:prod.ocmeregistry.com:media:the-explorer-of-zarthion',
+		contentDid: 'did:webvh:did.ocmeregistry.com:content:the-explorer-of-zarthion',
+		mediaDid: 'did:webvh:did.ocmeregistry.com:media:the-explorer-of-zarthion',
 		title: 'The Explorer Of Zarthion',
 		creatorName: 'Paradox',
 		kind: 'original',
@@ -242,8 +240,8 @@ export const INITIAL_DOWNLOAD_QUEUE: ShowrunnerDownloadQueueItem[] = [
 	},
 	{
 		id: 'dl-2',
-		contentDid: 'did:webvh:scid002drippy:prod.ocmeregistry.com:content:drippy',
-		mediaDid: 'did:webvh:scid002drippy:prod.ocmeregistry.com:media:drippy',
+		contentDid: 'did:webvh:did.ocmeregistry.com:content:drippy',
+		mediaDid: 'did:webvh:did.ocmeregistry.com:media:drippy',
 		title: 'Drippy',
 		creatorName: 'NahPlaya',
 		kind: 'branded',

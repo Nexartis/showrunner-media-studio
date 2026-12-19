@@ -10,7 +10,8 @@ export const SURFACE_CLASSES = [
 ] as const;
 
 export type SurfaceClass = (typeof SURFACE_CLASSES)[number];
-export type FinalizeMode = 'draft' | 'replacement-stage';
+/** Train M retired `replacement-stage`; only `draft` is accepted by RIC Gateway. */
+export type FinalizeMode = 'draft';
 
 export interface UploadIdentityContext {
 	surfaceClass: SurfaceClass;
@@ -113,5 +114,9 @@ export interface UploadPipelineConfig {
 	uploadCorrelationId?: string;
 	dupCheckTimeoutMs?: number;
 	dupCheckRetries?: number;
+	requestTimeoutMs?: number;
+	partTimeoutMs?: number;
+	finalizePollTimeoutMs?: number;
+	finalizePollIntervalMs?: number;
 	onPipelineProgress?: (event: PipelineProgressEvent) => void;
 }

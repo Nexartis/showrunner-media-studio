@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: MIT
 import { existsSync, readFileSync } from 'node:fs';
+import { deriveFallbackMediaDid, didEquivalenceKey } from '../did/ocme-did';
 import type { ShowrunnerContentItem } from '$lib/showrunner/contracts';
 import { readBoundedJsonResponse, validateSiteOrigin } from './showrunner-directory';
 import {
 	absorbDesktopSetCookieRotation,
 	buildDesktopAuthHeaders,
 	buildDesktopCookieHeader,
+	ensureFreshDesktopSession,
 	readStoredDesktopSession,
 	refreshDesktopShowrunnerTokens,
 	type StoredDesktopShowrunnerSession
@@ -24,6 +26,8 @@ export interface LiveCommandResult {
 		| 'showrunner_unresolved'
 		| 'showrunner_response_invalid';
 	message?: string;
+	/** True when `content/list` succeeded while `assignments` returned HTTP 403 (degraded partial read). */
+	assignmentsUnavailable?: boolean;
 	checkedAt: string;
 	teamPreview: boolean;
 }
@@ -86,7 +90,7 @@ function resolveBaseUrl(
 	if (!raw) {
 		return {
 			state: 'invalid',
-			message: 'The selected Showrunner plane has no resolved base URL.'
+			message: 'Connect a Showrunner in Settings to load submissions.'
 		};
 	}
 	if (cloud) {
@@ -190,7 +194,8 @@ function resolveCookieHeader(showrunnerHost: string): CookieResolution {
 }
 
 export function resolveLocalShowrunnerSession(baseUrl?: string, sessionPath?: string) {
-	const explicitBaseUrl = typeof baseUrl === 'string' && baseUrl.trim() ? baseUrl.trim() : undefined;
+	const explicitBaseUrl =
+		typeof baseUrl === 'string' && baseUrl.trim() ? baseUrl.trim() : undefined;
 	const stored = readStoredDesktopSession(sessionPath);
 	const hasExplicitEnvCreds = Boolean(
 		process.env.SHOWRUNNER_COOKIE_HEADER?.trim() || process.env.SHOWRUNNER_STORAGE_STATE?.trim()
@@ -224,11 +229,19 @@ export function resolveLocalShowrunnerSession(baseUrl?: string, sessionPath?: st
 	}
 	const cookie = resolveCookieHeader(base.host);
 	if (cookie.state === 'unreadable') {
-		return { ok: false, code: 'showrunner_state_unreadable', message: 'Reconnect the local Showrunner session.' } as const;
+		return {
+			ok: false,
+			code: 'showrunner_state_unreadable',
+			message: 'Reconnect the local Showrunner session.'
+		} as const;
 	}
 	if (cookie.state === 'unset') {
-		return { ok: false, code: 'showrunner_auth_required',
-			message: 'Connect a local Showrunner session to browse the cloud library. Cached media stays available locally.' } as const;
+		return {
+			ok: false,
+			code: 'showrunner_auth_required',
+			message:
+				'Connect a local Showrunner session to browse the cloud library. Cached media stays available locally.'
+		} as const;
 	}
 	return { ok: true, baseUrl: base.baseUrl, cookie: cookie.header } as const;
 }
@@ -314,7 +327,7 @@ function mediaDid(content: LiveContent): string {
 	} catch {
 		// A malformed mediaIds value falls back to the content DID derivation.
 	}
-	return String(content.did ?? '').replace(':content:', ':media:');
+	return deriveFallbackMediaDid(content.did);
 }
 
 function createdAt(value: LiveContent['createdAt']): string {
@@ -327,7 +340,11 @@ export function mapLiveCommand(
 	contents: LiveContent[],
 	assignments: LiveAssignment[]
 ): ShowrunnerContentItem[] {
-	const byContent = new Map(assignments.map((assignment) => [assignment.contentDid, assignment]));
+	const byContent = new Map(
+		assignments
+			.filter((assignment) => Boolean(assignment.contentDid))
+			.map((assignment) => [didEquivalenceKey(assignment.contentDid), assignment])
+	);
 	return contents
 		.filter((content): content is LiveContent & { did: string } => {
 			if (!content.did) return false;
@@ -338,7 +355,7 @@ export function mapLiveCommand(
 			return true;
 		})
 		.map((content) => {
-			const assignment = byContent.get(content.did);
+			const assignment = byContent.get(didEquivalenceKey(content.did));
 			const tags = parseContentTags(content);
 			return {
 				contentDid: content.did,
@@ -394,6 +411,7 @@ export async function fetchLiveShowrunnerCommand(
 		return preview('showrunner_unresolved', base.message);
 	}
 
+	const fetchFn = options.fetchFn ?? fetch;
 	let headers: Record<string, string>;
 	let transport: LiveCommandResult['transport'];
 	if (mode === 'cloud') {
@@ -401,8 +419,16 @@ export async function fetchLiveShowrunnerCommand(
 		headers = { accept: 'application/json', authorization: `Bearer ${token}` };
 		transport = 'bearer';
 	} else if (desktopSession && desktopSession.showrunnerBaseUrl) {
+		const ensured = await ensureFreshDesktopSession({
+			session: desktopSession,
+			sessionPath: options.sessionPath,
+			fetchFn
+		});
+		if (ensured.ok) {
+			desktopSession = ensured.session;
+		}
 		headers = buildDesktopAuthHeaders(desktopSession);
-		transport = 'cookie';
+		transport = 'bearer';
 	} else {
 		const resolution = resolveCookieHeader(base.host);
 		if (resolution.state === 'unset') {
@@ -419,7 +445,6 @@ export async function fetchLiveShowrunnerCommand(
 		transport = 'cookie';
 	}
 
-	const fetchFn = options.fetchFn ?? fetch;
 	const fetchJsonEndpoint = async (
 		url: string,
 		requestHeaders: Record<string, string>
@@ -468,11 +493,15 @@ export async function fetchLiveShowrunnerCommand(
 				options.sessionPath
 			);
 		}
-		if (
-			desktopSession &&
-			([401, 403].includes(contentResponse.status) ||
-				[401, 403].includes(assignmentResponse.status))
-		) {
+		// Only refresh on 401 (either endpoint) or content/list 403. When content/list
+		// is 200 and only /assignments returns 403 (e.g. role gate), do not burn the
+		// single-use Sentinel refresh token on every poll.
+		const needsAuthRefresh =
+			contentResponse.status === 401 ||
+			contentResponse.status === 403 ||
+			assignmentResponse.status === 401 ||
+			(!contentResponse.ok && assignmentResponse.status === 403);
+		if (desktopSession && needsAuthRefresh) {
 			const refreshed = await refreshDesktopShowrunnerTokens({
 				session: desktopSession,
 				sessionPath: options.sessionPath,
@@ -487,17 +516,33 @@ export async function fetchLiveShowrunnerCommand(
 					desktopSession,
 					options.sessionPath
 				);
+				desktopSession = absorbDesktopSetCookieRotation(
+					assignmentResponse,
+					desktopSession,
+					options.sessionPath
+				);
+				headers = buildDesktopAuthHeaders(desktopSession);
 			}
 		}
+		const assignmentsForbiddenOnly = contentResponse.ok && assignmentResponse.status === 403;
 		if (
-			[401, 403].includes(contentResponse.status) ||
-			[401, 403].includes(assignmentResponse.status)
+			contentResponse.status === 401 ||
+			contentResponse.status === 403 ||
+			assignmentResponse.status === 401 ||
+			(!contentResponse.ok && assignmentResponse.status === 403)
 		) {
 			return preview(
 				'showrunner_auth_required',
 				'The Showrunner session is no longer authorized. Sign in again to load live submissions.',
 				transport
 			);
+		}
+		if (assignmentsForbiddenOnly) {
+			try {
+				await assignmentResponse.body?.cancel();
+			} catch {
+				// ignore
+			}
 		}
 		if (!contentResponse.ok) {
 			return preview(
@@ -527,7 +572,7 @@ export async function fetchLiveShowrunnerCommand(
 			);
 		}
 		const allContents: LiveContent[] = [...contentBody.data];
-		const seenDids = new Set(allContents.map((c) => c.did).filter(Boolean));
+		const seenDids = new Set(allContents.map((c) => didEquivalenceKey(c.did)).filter(Boolean));
 		// Paginate automatically when a Showrunner fills the initial 200-row page
 		// (e.g., active channels like musicvideoshow.ai), stopping early on short pages.
 		const PAGE_SIZE = 200;
@@ -545,6 +590,7 @@ export async function fetchLiveShowrunnerCommand(
 						desktopSession,
 						options.sessionPath
 					);
+					headers = buildDesktopAuthHeaders(desktopSession);
 				}
 				if (!pageRes.ok) {
 					throw new Error(`Showrunner content page ${page} returned HTTP ${pageRes.status}.`);
@@ -558,8 +604,9 @@ export async function fetchLiveShowrunnerCommand(
 				}
 				let added = 0;
 				for (const row of pageBody.data) {
-					if (row.did && seenDids.has(row.did)) continue;
-					if (row.did) seenDids.add(row.did);
+					const rowKey = didEquivalenceKey(row.did);
+					if (rowKey && seenDids.has(rowKey)) continue;
+					if (rowKey) seenDids.add(rowKey);
 					allContents.push(row);
 					added += 1;
 				}
@@ -569,7 +616,9 @@ export async function fetchLiveShowrunnerCommand(
 		// Paginate assignments across all pages too so older branded_approved rows
 		// beyond page 0 never fall back to `draft` and re-enter the branding review queue.
 		const allAssignments: LiveAssignment[] = [...(assignmentBody.data ?? [])];
-		const seenAssignmentDids = new Set(allAssignments.map((a) => a.contentDid).filter(Boolean));
+		const seenAssignmentDids = new Set(
+			allAssignments.map((a) => didEquivalenceKey(a.contentDid)).filter(Boolean)
+		);
 		const MAX_EXTRA_ASSIGNMENT_PAGES = 10;
 		if ((assignmentBody.data?.length ?? 0) >= PAGE_SIZE) {
 			for (let page = 1; page <= MAX_EXTRA_ASSIGNMENT_PAGES; page += 1) {
@@ -579,20 +628,26 @@ export async function fetchLiveShowrunnerCommand(
 					headers
 				);
 				if (desktopSession) {
-					desktopSession = absorbDesktopSetCookieRotation(aRes, desktopSession, options.sessionPath);
+					desktopSession = absorbDesktopSetCookieRotation(
+						aRes,
+						desktopSession,
+						options.sessionPath
+					);
+					headers = buildDesktopAuthHeaders(desktopSession);
 				}
 				if (!aRes.ok) {
 					throw new Error(`Showrunner assignments page ${page} returned HTTP ${aRes.status}.`);
 				}
-				const aBody = (await readBoundedJsonResponse(
-					aRes,
-					SHOWRUNNER_LIVE_MAX_BODY_BYTES
-				)) as { success?: boolean; data?: LiveAssignment[] };
+				const aBody = (await readBoundedJsonResponse(aRes, SHOWRUNNER_LIVE_MAX_BODY_BYTES)) as {
+					success?: boolean;
+					data?: LiveAssignment[];
+				};
 				if (!aBody.success || !Array.isArray(aBody.data) || aBody.data.length === 0) break;
 				let added = 0;
 				for (const row of aBody.data) {
-					if (row.contentDid && seenAssignmentDids.has(row.contentDid)) continue;
-					if (row.contentDid) seenAssignmentDids.add(row.contentDid);
+					const rowKey = didEquivalenceKey(row.contentDid);
+					if (rowKey && seenAssignmentDids.has(rowKey)) continue;
+					if (rowKey) seenAssignmentDids.add(rowKey);
 					allAssignments.push(row);
 					added += 1;
 				}
@@ -604,6 +659,13 @@ export async function fetchLiveShowrunnerCommand(
 			source: 'live',
 			transport,
 			items: mapLiveCommand(allContents, allAssignments),
+			...(assignmentsForbiddenOnly
+				? {
+						assignmentsUnavailable: true,
+						message:
+							'Loaded live submissions, but Showrunner assignments returned HTTP 403 (team role required).'
+					}
+				: {}),
 			checkedAt: new Date().toISOString(),
 			teamPreview: true
 		};
