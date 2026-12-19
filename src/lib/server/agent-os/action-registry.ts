@@ -4735,8 +4735,8 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 			name: 'master_start_render',
 			family: 'master',
 			description:
-				'Start a native FFmpeg compilation render + mastering job (auto-resolves state revision & plan digests). Requires 1-click operator approval in Co-Drive mode.',
-			authorityTier: 'operator_confirm',
+				'Start a native FFmpeg compilation render + mastering job (auto-resolves state revision & plan digests). Non-destructive; runs directly in Co-Drive and Autopilot modes.',
+			authorityTier: 'codrive_safe',
 			timeoutMs: 600_000,
 			drivesUi: true,
 			spotlightTarget: (args) => ({
@@ -4833,8 +4833,8 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 			name: 'master_prepare_delivery_package',
 			family: 'master',
 			description:
-				'Build the verified broadcast delivery package (playlist CSV, cues, custody manifest, and optional Showrunner branded library sync) for a mastered compilation (operator confirmed).',
-			authorityTier: 'operator_confirm',
+				'Build the verified broadcast delivery package (playlist CSV, cues, custody manifest, and optional Showrunner branded library sync) for a mastered compilation. Non-destructive; runs directly in Co-Drive and Autopilot modes.',
+			authorityTier: 'codrive_safe',
 			timeoutMs: 600_000,
 			drivesUi: true,
 			spotlightTarget: (args) => ({
@@ -5021,9 +5021,8 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 			name: 'master_broadcast_publish',
 			family: 'master',
 			description:
-				'Upload a mastered compilation wheel to Showrunner, trigger HLS encoding & broadcaster publish (`publish`), or attach an already-published wheel to a broadcaster channel (`attach_channel`). Operator confirmed.',
-			authorityTier: 'operator_confirm',
-			alwaysConfirm: true,
+				'Upload a mastered compilation wheel to Showrunner, trigger HLS encoding & ready-to-schedule broadcaster registration (`publish`), or attach an already-published wheel to a broadcaster channel (`attach_channel`). Wheels do not air until scheduled by an operator; runs directly in Co-Drive and Autopilot modes.',
+			authorityTier: 'codrive_safe',
 			timeoutMs: 600_000,
 			drivesUi: true,
 			spotlightTarget: (args) => ({
