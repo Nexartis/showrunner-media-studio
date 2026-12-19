@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { expect, it } from 'vitest';
@@ -26,7 +26,7 @@ it('boots the Windows adapter from a foreign directory with bundled fonts and pe
 		});
 		expect(probe.status, probe.stderr).toBe(0);
 		expect(JSON.parse(probe.stdout)).toEqual([
-			data, join(runtime, 'static', 'fonts'), join(data, 'control-plane.db'),
+			realpathSync(data), join(runtime, 'static', 'fonts'), join(data, 'control-plane.db'),
 			join(data, 'artifacts'), '1', 'local'
 		]);
 	} finally {
