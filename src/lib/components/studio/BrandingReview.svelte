@@ -11,6 +11,7 @@
 	import type { AutopilotSnapshot } from '$lib/server/showrunner-autopilot';
 	import type { SignalDeskHealth } from '$lib/server/research-validation';
 	import { formatDuration } from '$lib/studio/shared';
+	import { pauseAllDocumentMedia, releaseMediaOnDestroy } from '$lib/studio/media-cleanup';
 	import { formatBytes } from '$lib/utils/format';
 	import { publishOperatorContext } from '$lib/agent/telemetry';
 	import type { AgentUiCommand } from '$lib/server/agent-os/types';
@@ -1024,6 +1025,7 @@
 		}, 30_000);
 	});
 	onDestroy(() => {
+		pauseAllDocumentMedia();
 		if (autosaveTimer) clearTimeout(autosaveTimer);
 		if (jobTimer) clearTimeout(jobTimer);
 		if (toastTimer) clearTimeout(toastTimer);
@@ -2625,6 +2627,7 @@
 							{#key previewSrc}
 								<video
 									bind:this={previewVideoEl}
+									use:releaseMediaOnDestroy
 									src={previewSrc}
 									autoplay={autoPlayOnSwitch}
 									muted={playerMuted}

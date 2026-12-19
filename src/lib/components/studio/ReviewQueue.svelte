@@ -12,6 +12,7 @@
 	} from '$lib/review-queue/contracts';
 	import { Badge, Button } from '$lib/components/ui';
 	import { errorMessage } from '$lib/studio/shared';
+	import { releaseMediaOnDestroy } from '$lib/studio/media-cleanup';
 
 	interface Props {
 		embedded?: boolean;
@@ -394,7 +395,12 @@
 						<article>
 							<h3>Custodied source</h3>
 							{#if selected.job.rawArtifact}
-								<video controls preload="metadata" src={selected.job.rawArtifact.mediaUrl}>
+								<video
+									use:releaseMediaOnDestroy
+									controls
+									preload="metadata"
+									src={selected.job.rawArtifact.mediaUrl}
+								>
 									<track kind="captions" />
 								</video>
 								<code>{selected.job.rawArtifact.sha256}</code>
@@ -405,7 +411,12 @@
 						<article>
 							<h3>Finished delivery</h3>
 							{#if selected.job.deliveryArtifact}
-								<video controls preload="metadata" src={selected.job.deliveryArtifact.mediaUrl}>
+								<video
+									use:releaseMediaOnDestroy
+									controls
+									preload="metadata"
+									src={selected.job.deliveryArtifact.mediaUrl}
+								>
 									<track kind="captions" />
 								</video>
 								<code>{selected.job.deliveryArtifact.sha256}</code>
