@@ -534,48 +534,63 @@ class ShowrunnerWheelPublishManager {
 	async recordExternalFailure(
 		outDir: string,
 		compId: string,
-		message: string
+		message: string,
+		context?: {
+			planDigest?: string;
+			title?: string;
+			channelId?: string | null;
+			channelName?: string | null;
+		}
 	): Promise<void> {
 		const existing =
 			this.activeJobs.get(this.jobKey(outDir, compId)) ?? readBroadcastStateFile(outDir)[compId];
-		// Auto-publish reports start failures here. Keep the original create receipt.
-		if (existing && hasUnresolvedPlaylist(existing)) return;
+		const samePlan = Boolean(
+			existing &&
+				(!context?.planDigest || !existing.planDigest || existing.planDigest === context.planDigest)
+		);
+		// Auto-publish reports start failures here. Keep the original create receipt for the same plan.
+		if (samePlan && existing && hasUnresolvedPlaylist(existing)) return;
 		const now = new Date().toISOString();
-		const record: CompilationBroadcastRecord = existing
-			? {
-					...structuredClone(existing),
-					phase: 'failed',
-					error: message,
-					message: `Auto-publish failed: ${message}`,
-					updatedAt: now
-				}
-			: {
-					compId,
-					title: compId,
-					planDigest: '',
-					masterSha256: '',
-					masterPath: '',
-					phase: 'failed',
-					percent: 0,
-					message: `Auto-publish failed: ${message}`,
-					error: message,
-					playlistId: null,
-					playlistDid: null,
-					wheelContentDid: null,
-					wheelMediaDid: null,
-					wheelStorageKey: null,
-					hlsStatus: null,
-					hlsPercent: null,
-					hlsStageLabel: null,
-					hlsEtaLabel: null,
-					channelId: null,
-					channelName: null,
-					channelAttachStatus: 'failed',
-					showrunnerBaseUrl: null,
-					startedAt: now,
-					updatedAt: now,
-					completedAt: null
-				};
+		const record: CompilationBroadcastRecord =
+			samePlan && existing
+				? {
+						...structuredClone(existing),
+						planDigest: existing.planDigest || context?.planDigest || '',
+						title: existing.title && existing.title !== compId ? existing.title : (context?.title || existing.title),
+						channelId: existing.channelId ?? context?.channelId ?? null,
+						channelName: existing.channelName ?? context?.channelName ?? null,
+						phase: 'failed',
+						error: message,
+						message: `Auto-publish failed: ${message}`,
+						updatedAt: now
+					}
+				: {
+						compId,
+						title: context?.title || compId,
+						planDigest: context?.planDigest || '',
+						masterSha256: '',
+						masterPath: '',
+						phase: 'failed',
+						percent: 0,
+						message: `Auto-publish failed: ${message}`,
+						error: message,
+						playlistId: null,
+						playlistDid: null,
+						wheelContentDid: null,
+						wheelMediaDid: null,
+						wheelStorageKey: null,
+						hlsStatus: null,
+						hlsPercent: null,
+						hlsStageLabel: null,
+						hlsEtaLabel: null,
+						channelId: context?.channelId ?? null,
+						channelName: context?.channelName ?? null,
+						channelAttachStatus: 'failed',
+						showrunnerBaseUrl: null,
+						startedAt: now,
+						updatedAt: now,
+						completedAt: null
+					};
 		await this.persistRecord(outDir, record);
 	}
 

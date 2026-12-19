@@ -406,6 +406,24 @@ export interface CompilationBroadcastRecord {
 	completedAt: string | null;
 }
 
+/**
+ * Returns true when a persisted broadcast record belongs to the current
+ * compilation plan rather than an older compilation that previously occupied
+ * the same `compId` slot.
+ */
+export function isBroadcastRecordCurrent(
+	record: CompilationBroadcastRecord | null | undefined,
+	compDigest: string | null | undefined,
+	options?: { matchesRender?: boolean }
+): record is CompilationBroadcastRecord {
+	if (!record) return false;
+	if (compDigest && record.planDigest && record.planDigest !== compDigest) return false;
+	if (!record.planDigest && options?.matchesRender === false && record.phase !== 'published_to_broadcaster') {
+		return false;
+	}
+	return true;
+}
+
 export interface ShowrunnerPlaylistResult {
 	ok: boolean;
 	compId: string;

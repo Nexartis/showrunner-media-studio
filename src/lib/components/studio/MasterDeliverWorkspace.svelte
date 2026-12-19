@@ -6,6 +6,7 @@
 	import './show-compiler/studio-controls.css';
 	import {
 		formatDuration,
+		isBroadcastRecordCurrent,
 		showCompilerApi,
 		type CompPlanSummary,
 		type CompilationBroadcastRecord,
@@ -200,8 +201,17 @@
 		}
 	}
 
+	function currentBroadcastRecord(comp: CompPlanSummary): CompilationBroadcastRecord | null {
+		const record = broadcastRecords[comp.compId];
+		return isBroadcastRecordCurrent(record, comp.plan?.digest, {
+			matchesRender: comp.matchesRender
+		})
+			? record
+			: null;
+	}
+
 	function buildOcmeHandoffPayload(comp: CompPlanSummary) {
-		const record = broadcastRecords[comp.compId] ?? null;
+		const record = currentBroadcastRecord(comp);
 		const signoff = getSignoff(comp);
 		return {
 			schema: 'showrunner-playlist-handoff@2.0',
@@ -681,7 +691,7 @@
 				<div class="review-grid">
 					{#each plan.comps as comp (comp.compId)}
 						{@const master = comp.broadcastMaster}
-						{@const pub = broadcastRecords[comp.compId] ?? null}
+						{@const pub = currentBroadcastRecord(comp)}
 						{@const signoff = getSignoff(comp)}
 						{@const bothApproved =
 							signoff.operatorDecision === 'approved' && signoff.curatorDecision === 'approved'}
@@ -965,7 +975,7 @@
 				)}
 				{@const isMastered = Boolean(comp.matchesRender && master?.profileCurrent)}
 				{@const pkg = deliveries[comp.compId]}
-				{@const bcast = broadcastRecords[comp.compId]}
+				{@const bcast = currentBroadcastRecord(comp)}
 				<div
 					class="delivery-card-slot"
 					data-oaei-target="master-delivery-card"

@@ -1473,7 +1473,8 @@
 		if (
 			playerSource === 'rendered' &&
 			activeComp &&
-			broadcastRecords[activeComp.id]?.phase === 'published_to_broadcaster'
+			activePubCurrent &&
+			activePub?.phase === 'published_to_broadcaster'
 		) {
 			videoErrorReason = null;
 			videoError =

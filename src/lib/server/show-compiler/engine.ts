@@ -5356,8 +5356,14 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 								} catch (err) {
 									const msg = err instanceof Error ? err.message : String(err);
 									console.error('[show-compiler] autoPublish failed:', compId, err);
+									const compMeta = state.comps.find((c: { id?: string; title?: string; name?: string }) => c.id === compId);
 									await getShowrunnerWheelPublishManager()
-										.recordExternalFailure(OUT, compId, msg)
+										.recordExternalFailure(OUT, compId, msg, {
+											planDigest: plans.get(compId)?.plan.digest,
+											title: compMeta?.title || compMeta?.name,
+											channelId: autoChannelId,
+											channelName: autoChannelName
+										})
 										.catch(() => {});
 								}
 							}
@@ -5482,8 +5488,14 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 								} catch (err) {
 									const msg = err instanceof Error ? err.message : String(err);
 									console.error('[show-compiler] autoPublish after render failed:', compId, err);
+									const compMeta = state.comps.find((c: { id?: string; title?: string; name?: string }) => c.id === compId);
 									await getShowrunnerWheelPublishManager()
-										.recordExternalFailure(OUT, compId, msg)
+										.recordExternalFailure(OUT, compId, msg, {
+											planDigest: plans.get(compId)?.plan.digest,
+											title: compMeta?.title || compMeta?.name,
+											channelId: autoChannelId,
+											channelName: autoChannelName
+										})
 										.catch(() => {});
 								}
 							}
