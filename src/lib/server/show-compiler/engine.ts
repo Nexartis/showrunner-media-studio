@@ -69,7 +69,8 @@ import {
 } from '../branding-reviews.ts';
 import {
 	fetchBroadcastChannels,
-	getShowrunnerWheelPublishManager
+	getShowrunnerWheelPublishManager,
+	readBroadcastStateFile
 } from '../showrunner-wheel-publish.ts';
 import {
 	absorbDesktopSetCookieRotation,
@@ -486,6 +487,33 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 		return value;
 	}
 
+	// Only seed when stat confirms ENOENT, and write with O_EXCL ('wx') so a transient
+	// EMFILE/EIO/ESTALE from existsSync can never clobber an existing state or catalog file.
+	async function seedJsonIfMissing(file: string, payload: unknown): Promise<boolean> {
+		try {
+			await stat(file);
+			return false;
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') throw error;
+		}
+		try {
+			await writeFile(file, `${JSON.stringify(payload, null, 2)}\n`, { flag: 'wx' });
+			jsonCache.delete(file);
+			return true;
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException)?.code === 'EEXIST') return false;
+			throw error;
+		}
+	}
+
+	function nextCompilationNumber(comps: Array<{ id?: string }>): number {
+		const publishedIds = Object.keys(readBroadcastStateFile(OUT, true));
+		const numbers = [...comps.map((c) => (typeof c?.id === 'string' ? c.id : '')), ...publishedIds]
+			.filter((id) => /^comp-\d+$/u.test(id))
+			.map((id) => Number(id.slice(5)));
+		return Math.max(0, ...numbers) + 1;
+	}
+
 	let initInFlight: Promise<void> | null = null;
 	async function ensureInitialized(): Promise<void> {
 		if (existsSync(CATALOG_FILE) && existsSync(STATE_FILE)) return;
@@ -493,23 +521,17 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 			initInFlight = (async () => {
 				await mkdir(OUT, { recursive: true });
 				const now = new Date().toISOString();
-				if (!existsSync(CATALOG_FILE)) {
-					await writeJsonAtomic(CATALOG_FILE, {
-						schema: 'aimvs-dj-sets-catalog/v2',
-						generatedAt: now,
-						items: []
-					});
-					jsonCache.delete(CATALOG_FILE);
-				}
-				if (!existsSync(STATE_FILE)) {
-					await writeJsonAtomic(STATE_FILE, {
-						schema: 'aimvs-dj-sets-state/v2',
-						revision: 0,
-						updatedAt: now,
-						comps: []
-					});
-					jsonCache.delete(STATE_FILE);
-				}
+				await seedJsonIfMissing(CATALOG_FILE, {
+					schema: 'aimvs-dj-sets-catalog/v2',
+					generatedAt: now,
+					items: []
+				});
+				await seedJsonIfMissing(STATE_FILE, {
+					schema: 'aimvs-dj-sets-state/v2',
+					revision: 0,
+					updatedAt: now,
+					comps: []
+				});
 			})().finally(() => {
 				initInFlight = null;
 			});
@@ -2070,7 +2092,7 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 			if (body.revision !== current.revision) {
 				return { status: 409, body: { ok: false, error: 'state_revision_mismatch', revision: current.revision } };
 			}
-			const number = Math.max(0, ...current.comps.map(({ id }: any) => Number(id.slice(5)))) + 1;
+			const number = nextCompilationNumber(current.comps);
 			if (number > 99) {
 				return {
 					status: 409,
@@ -2826,20 +2848,19 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 							await writeFile(tmp, `${JSON.stringify(payload, null, 2)}\n`);
 							await rename(tmp, targetPath);
 						};
-						if (!existsSync(STATE_FILE)) {
-							await writeAtomicJson(STATE_FILE, {
-								schema: 'aimvs-dj-sets-state/v2',
-								revision: 0,
-								updatedAt: now,
-								comps: []
-							});
-						}
-						const existingCatalog = existsSync(CATALOG_FILE)
-							? ((await readJson(CATALOG_FILE)) as {
-									schema?: string;
-									items?: Array<Record<string, unknown>>;
-								})
-							: { schema: 'aimvs-dj-sets-catalog/v2', items: [] };
+						await seedJsonIfMissing(STATE_FILE, {
+							schema: 'aimvs-dj-sets-state/v2',
+							revision: 0,
+							updatedAt: now,
+							comps: []
+						});
+						const existingCatalog = ((await readJson(CATALOG_FILE)) ?? {
+							schema: 'aimvs-dj-sets-catalog/v2',
+							items: []
+						}) as {
+							schema?: string;
+							items?: Array<Record<string, unknown>>;
+						};
 						const existingItems = Array.isArray(existingCatalog?.items)
 							? [...existingCatalog.items]
 							: [];
@@ -3814,7 +3835,7 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 					let compId: string;
 
 					if (mode === 'create') {
-						const number = Math.max(0, ...nextComps.map(({ id }: any) => Number(id.slice(5)))) + 1;
+						const number = nextCompilationNumber(nextComps);
 						if (number > 99) throw new Error('compilation_capacity_exhausted');
 						compId = `comp-${String(number).padStart(2, '0')}`;
 						const candidate = normalizeComp(
@@ -4025,7 +4046,7 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 					let compId: string;
 
 					if (mode === 'create') {
-						const number = Math.max(0, ...nextComps.map(({ id }: any) => Number(id.slice(5)))) + 1;
+						const number = nextCompilationNumber(nextComps);
 						if (number > 99) throw new Error('compilation_capacity_exhausted');
 						compId = `comp-${String(number).padStart(2, '0')}`;
 						const candidate = normalizeComp(

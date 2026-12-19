@@ -576,4 +576,96 @@ describe('showrunner-wheel-publish autonomous 1-approval pipeline', () => {
 			})
 		).rejects.toThrow(/Invalid originAttribution/);
 	});
+
+	it('clears playlistCreateUnconfirmed and surfaces SvelteKit 403 { message } without success field', async () => {
+		const outDir = join(workDir, 'out-403-message');
+		const { mkdirSync } = await import('node:fs');
+		mkdirSync(outDir, { recursive: true });
+		const masterPath = join(workDir, 'master-403.mp4');
+		writeFileSync(masterPath, Buffer.alloc(1));
+		let posts = 0;
+		const fetchFn: typeof fetch = async (input) => {
+			if (String(input).endsWith('/api/session-binding')) {
+				return wheelBinding('aimv', 'laura@musicvideoshow.ai');
+			}
+			posts += 1;
+			return Response.json(
+				{ message: 'Playlist content must be shared with this site first' },
+				{ status: 403 }
+			);
+		};
+		const mgr = getShowrunnerWheelPublishManager();
+		await mgr.startPublish({
+			outDir,
+			compId: 'comp-403-msg',
+			title: 'Unshared Clip Wheel',
+			planDigest: 'a'.repeat(64),
+			masterSha256: 'b'.repeat(64),
+			masterPath,
+			entries: [],
+			fetchFn
+		});
+		await vi.waitFor(async () => {
+			const rec = (await mgr.getStatus(outDir, 'comp-403-msg', { pollRemoteHls: false }))['comp-403-msg'];
+			expect(rec?.phase).toBe('failed');
+			expect(rec?.playlistCreateUnconfirmed).toBe(false);
+			expect(rec?.error).toContain('Playlist content must be shared with this site first');
+		});
+		expect(posts).toBe(1);
+	});
+
+	it('does not blindly retry POST /add-to-channel on HTTP 502 and includes the response error body', async () => {
+		const outDir = join(workDir, 'out-attach-502');
+		const { mkdirSync } = await import('node:fs');
+		mkdirSync(outDir, { recursive: true });
+		const playlistDid = 'did:webvh:prod.ocmeregistry.com:playlist:attach-502-pl';
+		writeFileSync(
+			join(outDir, 'broadcast-publish-state.json'),
+			JSON.stringify({
+				schema: 'aimvs-broadcast-publish-state/v1',
+				updatedAt: new Date().toISOString(),
+				records: {
+					'comp-attach-502': {
+						compId: 'comp-attach-502',
+						title: 'Attach 502 Wheel',
+						planDigest: 'e'.repeat(64),
+						masterSha256: 'f'.repeat(64),
+						masterPath: join(outDir, 'master.mp4'),
+						phase: 'ready_for_broadcast',
+						percent: 90,
+						hlsStatus: 'ready',
+						playlistId: playlistDid,
+						playlistDid,
+						playlistCreateUnconfirmed: false,
+						showrunnerBaseUrl: 'https://musicvideoshow.ai',
+						startedAt: new Date().toISOString(),
+						updatedAt: new Date().toISOString()
+					}
+				}
+			})
+		);
+		let attachCalls = 0;
+		const fetchFn: typeof fetch = async (input) => {
+			const url = String(input);
+			if (url.endsWith('/api/showrunner/playlists/add-to-channel')) {
+				attachCalls += 1;
+				return Response.json(
+					{ success: false, error: 'enable the fetch_redirect_error compatibility flag' },
+					{ status: 502 }
+				);
+			}
+			throw new Error(`Unexpected URL: ${url}`);
+		};
+		const mgr = getShowrunnerWheelPublishManager();
+		await expect(
+			mgr.attachChannel({
+				outDir,
+				compId: 'comp-attach-502',
+				channelId: 'channel-45b16b46-d3ae-4622-9700-9c54d85189d8',
+				channelName: 'The AI Music and Video Channel',
+				fetchFn
+			})
+		).rejects.toThrow(/fetch_redirect_error/);
+		expect(attachCalls).toBe(1);
+	});
 });

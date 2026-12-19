@@ -36,13 +36,13 @@ export const OAUTH_SCOPE_DESCRIPTIONS: Record<
 	'studio:codrive': {
 		label: 'Co-Drive Safe Actions & Navigation',
 		summary:
-			'Navigate stations, spotlight clips, control playback, run QC/research, and edit drafts when Co-Drive or Autopilot is active.',
+			'Navigate stations, spotlight clips, control playback, edit drafts, and render/stage/publish ready-to-schedule wheels when Co-Drive or Autopilot is active.',
 		tier: 'codrive_safe'
 	},
 	'studio:confirm': {
 		label: 'Request High-Impact Confirmations',
 		summary:
-			'Propose high-impact actions (master render, broadcast publish, settings changes) — always gated by your in-app approval card.',
+			'Propose destructive or high-impact actions (deletes, branding uploads, SIGNAL publish, storage/settings, self-dev) — gated by your in-app approval card.',
 		tier: 'operator_confirm'
 	}
 };
