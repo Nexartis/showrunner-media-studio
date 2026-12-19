@@ -526,6 +526,7 @@ export const showCompilerApi = {
 		channelId?: string | null;
 		channelName?: string | null;
 		publishToBroadcaster?: boolean;
+		syncBrandedLibrary?: boolean;
 		description?: string;
 	}) =>
 		apiJson<{

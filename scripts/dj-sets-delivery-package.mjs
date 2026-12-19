@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 import { createHash, randomUUID } from 'node:crypto';
 import { constants, createReadStream } from 'node:fs';
-import { copyFile, link, mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { copyFile, link, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 const didPattern = /^did:[a-z0-9-]+:[^\s]+$/u;
@@ -205,11 +205,12 @@ export async function prepareDeliveryPackage({
 }) {
 	const { cues, issues } = buildCueSheet(plan, catalog, corrections);
 	const entries = cues.filter((/** @type {any} */ entry) => entry.order !== undefined);
-	const proof = {
+	// Exclude editorRevision from the content-addressed version hash so editing
+	// an unrelated compilation does not force re-copying a multi-GB master.
+	const versionBasis = {
 		schema: 'aimvs-dj-sets-delivery/v1',
 		compId,
 		title: plan.title,
-		editorRevision: revision,
 		correctionsRevision,
 		planDigest: plan.digest,
 		fps: plan.fps,
@@ -224,7 +225,9 @@ export async function prepareDeliveryPackage({
 		entries,
 		timecodedProgramme: cues
 	};
-	const version = createHash('sha256').update(JSON.stringify(proof)).digest('hex');
+	const proof = { ...versionBasis, editorRevision: revision };
+	const versionBasisJson = JSON.stringify(versionBasis);
+	const version = createHash('sha256').update(versionBasisJson).digest('hex');
 	const collection = join(out, 'delivery-versions', compId);
 	const destination = join(collection, version);
 	const filename = `dj-sets-${compId}-${version.slice(0, 12)}-broadcast.mp4`;
@@ -237,6 +240,36 @@ export async function prepareDeliveryPackage({
 		playlistUrl: `/delivery-versions/${compId}/${version}/showrunner-import.csv`,
 		cuesUrl: `/delivery-versions/${compId}/${version}/cues.json`
 	};
+
+	/** @param {string} raw */
+	function parseMatchingBasis(raw) {
+		try {
+			const parsed = JSON.parse(raw);
+			const normalized = {
+				schema: parsed.schema,
+				compId: parsed.compId,
+				title: parsed.title,
+				correctionsRevision: parsed.correctionsRevision,
+				planDigest: parsed.planDigest,
+				fps: parsed.fps,
+				targetFrames: parsed.targetFrames,
+				advisories: parsed.advisories,
+				master: parsed.master
+					? {
+							sha256: parsed.master.sha256,
+							bytes: parsed.master.bytes,
+							integratedLufs: parsed.master.integratedLufs,
+							truePeakDbtp: parsed.master.truePeakDbtp
+						}
+					: null,
+				entries: parsed.entries,
+				timecodedProgramme: parsed.timecodedProgramme
+			};
+			return JSON.stringify(normalized) === versionBasisJson ? parsed : null;
+		} catch {
+			return null;
+		}
+	}
 
 	async function verifyExisting() {
 		let info;
@@ -253,7 +286,7 @@ export async function prepareDeliveryPackage({
 		const sameBytes =
 			exactMaster(info, master) ||
 			(info.isFile() && info.size === master.bytes && (await hash(masterPath)) === master.sha256);
-		if (!sameBytes || savedCues !== cueJson || savedCsv !== playlistCsv) {
+		if (!sameBytes || !parseMatchingBasis(savedCues) || savedCsv !== playlistCsv) {
 			throw new DeliveryPackageError(
 				'delivery_package_conflict',
 				'The existing version differs from its master or cue sheet.'
@@ -261,7 +294,52 @@ export async function prepareDeliveryPackage({
 		}
 		return true;
 	}
+
+	async function findReusablePriorVersion() {
+		let entriesList;
+		try {
+			entriesList = await readdir(collection);
+		} catch {
+			return null;
+		}
+		for (const priorVersion of entriesList) {
+			if (!priorVersion || priorVersion.startsWith('.') || priorVersion === version) continue;
+			const priorDir = join(collection, priorVersion);
+			try {
+				const [savedCues, savedCsv] = await Promise.all([
+					readFile(join(priorDir, 'cues.json'), 'utf8'),
+					readFile(join(priorDir, 'showrunner-import.csv'), 'utf8')
+				]);
+				if (savedCsv !== playlistCsv) continue;
+				const parsed = parseMatchingBasis(savedCues);
+				const priorFilename = typeof parsed?.master?.filename === 'string' ? parsed.master.filename : '';
+				if (!parsed || !priorFilename || priorFilename.includes('/') || priorFilename.includes('\\')) continue;
+				const priorMasterPath = join(priorDir, priorFilename);
+				const info = await stat(priorMasterPath);
+				if (!info.isFile() || info.size !== master.bytes) continue;
+				const sourceCheck = await stat(master.path);
+				if (!exactMaster(sourceCheck, master)) {
+					throw new DeliveryPackageError(
+						'delivery_master_changed',
+						'The broadcast master changed before its version was prepared.'
+					);
+				}
+				return {
+					version: priorVersion,
+					masterPath: priorMasterPath,
+					playlistUrl: `/delivery-versions/${compId}/${priorVersion}/showrunner-import.csv`,
+					cuesUrl: `/delivery-versions/${compId}/${priorVersion}/cues.json`
+				};
+			} catch (error) {
+				if (error instanceof DeliveryPackageError) throw error;
+			}
+		}
+		return null;
+	}
+
 	if (await verifyExisting()) return result;
+	const reused = await findReusablePriorVersion();
+	if (reused) return reused;
 
 	await mkdir(collection, { recursive: true });
 	const scratch = join(collection, '.stage-' + randomUUID());
