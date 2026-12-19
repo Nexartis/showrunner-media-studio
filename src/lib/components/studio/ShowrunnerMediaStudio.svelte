@@ -143,6 +143,7 @@
 	import ConnectAgentModal from './ConnectAgentModal.svelte';
 	import { studioLayout } from '$lib/studio/workspace-preferences.svelte';
 	import { setStudioShellHeaderContext } from '$lib/studio/shell-header-context';
+	import { pauseAllDocumentMedia } from '$lib/studio/media-cleanup';
 	import AgentPresenceOverlay from './AgentPresenceOverlay.svelte';
 	import {
 		createOperatorTelemetryController,
@@ -1182,6 +1183,7 @@
 			if (!remote && siteUrl && pairCode && ephemeralKey) {
 				pendingPairing = { siteUrl, pairCode, ephemeralKey };
 			}
+			if (currentStation !== 'inbox') pauseAllDocumentMedia();
 			currentStation = 'inbox';
 			stationNotice = '';
 			if (typeof window !== 'undefined') admittedUrl = '';
@@ -1196,6 +1198,7 @@
 				desktopConnectOpen = true;
 			}
 			replaceUrlSafely(cleanStationUrl());
+			if (currentStation !== 'inbox') pauseAllDocumentMedia();
 			currentStation = 'inbox';
 			stationNotice = '';
 			if (typeof window !== 'undefined') admittedUrl = '';
@@ -1234,6 +1237,7 @@
 			return;
 		}
 		const prevStation = currentStation;
+		const prevTab = activeTabForUrl(prevStation);
 		const prevInboxTab = inboxSubTab;
 		// An unqualified URL represents the first tab even after visiting another tab.
 		if (!tabParam && !aliasFromUrl?.tab) {
@@ -1244,6 +1248,9 @@
 			if (requested === 'signal' && !normalized.signalSubTab) signalSubTab = 'research';
 		}
 		applyNormalizedSubTabs(normalized);
+		if (requested !== prevStation || activeTabForUrl(requested) !== prevTab) {
+			pauseAllDocumentMedia();
+		}
 		updateInboxPendingSubSwap(prevStation, prevInboxTab, requested, inboxSubTab);
 		currentStation = requested;
 		if (unknownStation) {
@@ -1398,7 +1405,9 @@
 		const bootWindow = window as Window & { __studioBoots?: number };
 		bootWindow.__studioBoots = (bootWindow.__studioBoots ?? 0) + 1;
 		syncFromUrl();
+		const handlePageHide = () => pauseAllDocumentMedia();
 		window.addEventListener('popstate', syncFromUrl);
+		window.addEventListener('pagehide', handlePageHide);
 		window.addEventListener('keydown', handleGlobalKeys);
 		window.addEventListener('agent-os:station-ready', handleStationReady);
 		window.addEventListener('agent-os:station-unmounted', handleStationUnmounted);
@@ -1431,6 +1440,10 @@
 			}, 2500);
 		}
 		return () => {
+			if (typeof window !== 'undefined') {
+				window.removeEventListener('pagehide', handlePageHide);
+			}
+			pauseAllDocumentMedia();
 			if (!remote && typeof window !== 'undefined') {
 				window.removeEventListener('focus', handleConnectionFocus);
 				document.removeEventListener('visibilitychange', handleConnectionFocus);
@@ -1514,6 +1527,19 @@
 		}
 		const prevStation = currentStation;
 		const prevInboxTab = inboxSubTab;
+		const subTabChanged =
+			(station === 'inbox' && Boolean(normalized.inboxSubTab && normalized.inboxSubTab !== inboxSubTab)) ||
+			(station === 'compiler' &&
+				Boolean(normalized.compilerSubView && normalized.compilerSubView !== compilerSubView)) ||
+			(station === 'master' &&
+				Boolean(normalized.masterSubTab && normalized.masterSubTab !== masterSubTab)) ||
+			(station === 'signal' &&
+				Boolean(normalized.signalSubTab && normalized.signalSubTab !== signalSubTab)) ||
+			(station === 'settings' &&
+				Boolean(normalized.settingsSubTab && normalized.settingsSubTab !== settingsSubTab));
+		if (station !== prevStation || subTabChanged) {
+			pauseAllDocumentMedia();
+		}
 		applyNormalizedSubTabs(normalized);
 		updateInboxPendingSubSwap(prevStation, prevInboxTab, station, inboxSubTab);
 		if (station === 'compiler' && options.compId) activeShowCompId = options.compId;

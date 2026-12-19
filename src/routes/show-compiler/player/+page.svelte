@@ -1,6 +1,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 <script lang="ts">
 	import { onMount } from 'svelte';
+	import { releaseMediaOnDestroy } from '$lib/studio/media-cleanup';
 	import { VideoScrubOverlay } from '$lib/components/shared';
 	import '$lib/components/studio/show-compiler/studio-controls.css';
 	import {
@@ -334,6 +335,7 @@
 					>
 						<video
 							bind:this={videoEl}
+							use:releaseMediaOnDestroy
 							src={activePlayerUrl}
 							muted={playerMuted}
 							playsinline

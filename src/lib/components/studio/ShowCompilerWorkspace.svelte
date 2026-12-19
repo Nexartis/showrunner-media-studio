@@ -5,6 +5,7 @@
 	import { TimelineRulerHeader, VideoScrubOverlay, WorkspaceHeader } from '$lib/components/shared';
 	import StudioIcon from '$lib/components/ui/StudioIcon.svelte';
 	import { formatBytes } from '$lib/utils/format';
+	import { pauseAndReleaseMedia, releaseMediaOnDestroy } from '$lib/studio/media-cleanup';
 	import ReviewQueue from './ReviewQueue.svelte';
 	import StudioWorkspace from './StudioWorkspace.svelte';
 	import MetadataCorrectionsDrawer from './show-compiler/MetadataCorrectionsDrawer.svelte';
@@ -3525,6 +3526,7 @@
 	});
 
 	onDestroy(() => {
+		pauseAndReleaseMedia(videoEl);
 		if (autosaveTimer) clearTimeout(autosaveTimer);
 		if (searchTimer) clearTimeout(searchTimer);
 		if (externalSyncTimer) clearInterval(externalSyncTimer);
@@ -3549,6 +3551,7 @@
 		]}
 		activeId={subView}
 		onSelect={(id) => {
+			if (id !== subView) pauseAndReleaseMedia(videoEl);
 			subView = id as SubView;
 			onNavigateStation?.('compiler', { tab: id });
 		}}
@@ -4393,6 +4396,7 @@
 										{#key activePlayerSrc}
 											<video
 												bind:this={videoEl}
+												use:releaseMediaOnDestroy
 												src={activePlayerSrc}
 												muted={playerMuted}
 												autoplay={pendingAutoplay}
