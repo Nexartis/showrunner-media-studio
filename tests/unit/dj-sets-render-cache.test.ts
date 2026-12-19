@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { mkdtemp, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
 	acquireProductionLock,
@@ -68,5 +68,30 @@ describe('verified programme segment cache', () => {
 		await release();
 		const releaseAgain = await acquireProductionLock(root);
 		await releaseAgain();
+	});
+
+	it('reclaims a stale same-host lock owned by a dead PID, but keeps foreign-host and corrupt locks', async () => {
+		const lockPath = join(root, '.production.lock');
+		// Foreign-host lock must never be reclaimed on a shared NAS even if the PID is dead locally.
+		await writeFile(
+			lockPath,
+			JSON.stringify({ pid: 999_999_999, host: `${hostname()}-other`, token: 'foreign', at: new Date(0).toISOString() })
+		);
+		await expect(acquireProductionLock(root)).rejects.toThrow('production_busy');
+
+		// Truncated/corrupt lock may still be mid-write by a live owner.
+		await writeFile(lockPath, '{');
+		await expect(acquireProductionLock(root)).rejects.toThrow('production_busy');
+
+		// Same-host lock with a dead PID is reclaimed cleanly.
+		await writeFile(
+			lockPath,
+			JSON.stringify({ pid: 999_999_999, host: hostname(), token: 'dead', at: new Date(0).toISOString() })
+		);
+		const release = await acquireProductionLock(root);
+		const written = JSON.parse(await readFile(lockPath, 'utf8')) as { pid: number; host: string };
+		expect(written.pid).toBe(process.pid);
+		expect(written.host).toBe(hostname());
+		await release();
 	});
 });

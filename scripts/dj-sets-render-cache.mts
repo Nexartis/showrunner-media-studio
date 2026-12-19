@@ -16,6 +16,7 @@ import {
 	unlink,
 	writeFile
 } from 'node:fs/promises';
+import { hostname } from 'node:os';
 import { join } from 'node:path';
 
 export function segmentRenderKey(settings: unknown): string {
@@ -127,12 +128,53 @@ export async function pruneSegments(root: string, retained: ReadonlySet<string>)
 	}
 }
 
+function isSameHostDeadProcess(pid: number): boolean {
+	try {
+		process.kill(pid, 0);
+		return false;
+	} catch (error) {
+		return (error as NodeJS.ErrnoException)?.code === 'ESRCH';
+	}
+}
+
+async function tryReclaimStaleLock(path: string, currentHost: string): Promise<boolean> {
+	let raw: string;
+	try {
+		raw = await readFile(path, 'utf8');
+	} catch {
+		return false;
+	}
+	let parsed: { pid?: unknown; host?: unknown };
+	try {
+		parsed = JSON.parse(raw) as { pid?: unknown; host?: unknown };
+	} catch {
+		// Incomplete or non-JSON lock file may still be mid-write by a live owner.
+		return false;
+	}
+	const pid = parsed?.pid;
+	if (typeof pid !== 'number' || !Number.isInteger(pid) || pid <= 0) return false;
+	// Never reclaim a lock recorded on a different host sharing a NAS volume.
+	if (typeof parsed.host === 'string' && parsed.host.length > 0 && parsed.host !== currentHost) {
+		return false;
+	}
+	if (!isSameHostDeadProcess(pid)) return false;
+	try {
+		if ((await readFile(path, 'utf8')) !== raw) return false;
+		await unlink(path);
+		return true;
+	} catch {
+		return false;
+	}
+}
+
 /** Render and master use the same exclusive lock so one cannot replace another's input. */
 export async function acquireProductionLock(directory: string): Promise<() => Promise<void>> {
 	await mkdir(directory, { recursive: true });
 	const path = join(directory, '.production.lock');
+	const currentHost = hostname();
 	const witness = JSON.stringify({
 		pid: process.pid,
+		host: currentHost,
 		token: randomUUID(),
 		at: new Date().toISOString()
 	});
@@ -141,12 +183,28 @@ export async function acquireProductionLock(directory: string): Promise<() => Pr
 		handle = await open(path, 'wx');
 	} catch (error) {
 		if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
-			throw new Error(
-				'production_busy: render or mastering already owns this programme; inspect .production.lock before retrying',
-				{ cause: error }
-			);
+			const reclaimed = await tryReclaimStaleLock(path, currentHost);
+			if (reclaimed) {
+				try {
+					handle = await open(path, 'wx');
+				} catch (retryError) {
+					if ((retryError as NodeJS.ErrnoException).code === 'EEXIST') {
+						throw new Error(
+							'production_busy: render or mastering already owns this programme; inspect .production.lock before retrying',
+							{ cause: retryError }
+						);
+					}
+					throw retryError;
+				}
+			} else {
+				throw new Error(
+					'production_busy: render or mastering already owns this programme; inspect .production.lock before retrying',
+					{ cause: error }
+				);
+			}
+		} else {
+			throw error;
 		}
-		throw error;
 	}
 	try {
 		await handle.writeFile(witness);

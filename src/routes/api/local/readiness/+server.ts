@@ -34,6 +34,7 @@ import {
 	reconnectNasStorageLocation
 } from '$lib/server/storage-locations';
 import {
+	getWorkingStorageLastErrorCode,
 	isWorkingStorageCheckTimedOut,
 	workingStorageAvailable,
 	workingStorageStatus
@@ -224,27 +225,39 @@ async function buildReadinessReport(platformEnv?: Record<string, unknown>): Prom
 			if (!ws.online) {
 				const mountedButUnreadable = Boolean(loc?.online);
 				const timedOut = mountedButUnreadable && isWorkingStorageCheckTimedOut();
+				const errorCode = mountedButUnreadable ? getWorkingStorageLastErrorCode() : null;
+				const transientIo = Boolean(
+					errorCode &&
+						new Set(['EMFILE', 'ENFILE', 'EIO', 'ESTALE', 'EBUSY', 'EAGAIN', 'ETIMEDOUT']).has(
+							errorCode
+						)
+				);
+				const permissionDenied = Boolean(errorCode === 'EACCES' || errorCode === 'EPERM');
 				const isMac = typeof process !== 'undefined' && process.platform === 'darwin';
 				checks.push({
 					id: 'working_storage',
 					title: 'Working storage',
 					required: true,
-					status: timedOut ? 'warn' : 'action_required',
+					status: timedOut || transientIo ? 'warn' : 'action_required',
 					summary: timedOut
 						? `${loc!.label} is busy right now (storage check timed out).`
-						: mountedButUnreadable
-							? isMac
-								? `${loc!.label} is mounted, but macOS has not granted Studio access yet.`
-								: `${loc!.label} is mounted, but the Studio workspace marker could not be verified.`
-							: `${loc?.label ?? 'Selected working storage'} is offline.`,
+						: transientIo
+							? `${loc!.label} is mounted, but temporarily hit a file-system error (${errorCode}).`
+							: mountedButUnreadable
+								? isMac && permissionDenied
+									? `${loc!.label} is mounted, but macOS has not granted Studio access yet.`
+									: `${loc!.label} is mounted, but the Studio workspace marker could not be verified.`
+								: `${loc?.label ?? 'Selected working storage'} is offline.`,
 					detail: timedOut
 						? `The drive is mounted, likely saturated by an active render, copy, or upload. It will clear automatically once the burst finishes. (${ws.activePath ?? loc!.path})`
-						: mountedButUnreadable
-							? isMac
-								? `Click Allow on the macOS prompt for Showrunner Media Studio to access network or removable volumes (or enable it under System Settings → Privacy & Security → Files & Folders), then click Re-check all. (${ws.activePath ?? loc!.path})`
-								: `Verify read/write access and the workspace marker inside ${ws.activePath ?? loc!.path}, then click Re-check all.`
-							: (ws.activePath ??
-								'Reconnect the drive or NAS share so media reads and renders can resume.'),
+						: transientIo
+							? `The share is mounted, but a transient I/O or open-file limit error (${errorCode}) interrupted verification — typically caused by another heavy backup or scan sharing the same SMB session. Pause concurrent NAS jobs and click Re-check all. (${ws.activePath ?? loc!.path})`
+							: mountedButUnreadable
+								? isMac && permissionDenied
+									? `Click Allow on the macOS prompt for Showrunner Media Studio to access network or removable volumes (or enable it under System Settings → Privacy & Security → Files & Folders), then click Re-check all. (${ws.activePath ?? loc!.path})`
+									: `Verify read/write access and the workspace marker inside ${ws.activePath ?? loc!.path}, then click Re-check all.`
+								: (ws.activePath ??
+									'Reconnect the drive or NAS share so media reads and renders can resume.'),
 					action:
 						!mountedButUnreadable && loc && loc.kind === 'nas' && loc.smbUrl
 							? { kind: 'reconnect_storage', label: 'Reconnect drive', storageId: loc.id }

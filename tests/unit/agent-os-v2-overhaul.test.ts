@@ -81,15 +81,12 @@ describe('OAEI 2.0 & Agent OS Overhaul contracts', () => {
 		expect(refineReq).not.toContain('challengersPerRound');
 	});
 
-	it('enforces operator_confirm on all destructive/publishing actions with descriptive prompts and blocks cursor moves on read tools', async () => {
+	it('enforces operator_confirm on destructive/high-impact actions and keeps ready-to-schedule wheel pipeline codrive_safe', async () => {
 		const registry = getStudioActionRegistry();
 		const mustConfirm = [
 			'branding_start_rebrand',
 			'branding_upload_to_showrunner',
 			'compiler_delete_compilation',
-			'master_start_render',
-			'master_prepare_delivery_package',
-			'master_broadcast_publish',
 			'signal_entity_merge_decide',
 			'signal_approve_article',
 			'signal_publish_issue',
@@ -102,6 +99,16 @@ describe('OAEI 2.0 & Agent OS Overhaul contracts', () => {
 			const tool = registry.get(name);
 			expect(tool, `missing ${name}`).toBeDefined();
 			expect(tool?.authorityTier, `${name} must be operator_confirm`).toBe('operator_confirm');
+		}
+		// Rendering, staging, and publishing a wheel makes it ready to schedule without airing it.
+		for (const name of [
+			'master_start_render',
+			'master_prepare_delivery_package',
+			'master_broadcast_publish'
+		]) {
+			const tool = registry.get(name);
+			expect(tool, `missing ${name}`).toBeDefined();
+			expect(tool?.authorityTier, `${name} should be codrive_safe`).toBe('codrive_safe');
 		}
 
 		// Verify compiler_manage_lineup no longer accepts 'delete'

@@ -142,6 +142,7 @@ describe('GET /api/local/readiness', () => {
 		expect(ws?.status).toBe('action_required');
 		expect(ws?.summary).toContain('is mounted');
 		expect(ws?.summary).not.toContain('is offline');
+		expect(ws?.summary).not.toContain('macOS has not granted');
 		expect(ws?.action?.kind).toBe('open_storage');
 	});
 });
