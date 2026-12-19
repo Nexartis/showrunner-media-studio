@@ -5,10 +5,13 @@
 	import ShowrunnerWorkspace from './ShowrunnerWorkspace.svelte';
 	import './show-compiler/studio-controls.css';
 	import {
+		deliveryChannelStatus,
 		formatDuration,
 		isBroadcastRecordCurrent,
 		masterReviewStatus,
 		showCompilerApi,
+		stageLocalDelivery,
+		type BroadcastChannelSummary,
 		type CompPlanSummary,
 		type CompilationBroadcastRecord,
 		type DeliveryPackageResult,
@@ -133,6 +136,11 @@
 
 	let plan = $state<PlanStatusResponse | null>(null);
 	let broadcastRecords = $state<Record<string, CompilationBroadcastRecord>>({});
+	let broadcastChannels = $state<BroadcastChannelSummary[]>([]);
+	let selectedChannelId = $state('');
+	let publishingCompId = $state<string | null>(null);
+	let destroyed = false;
+	let broadcastPollTimer: ReturnType<typeof setInterval> | null = null;
 	let signoffs = $state<Record<string, CompQcSignoff>>(loadSignoffs());
 	let loading = $state(true);
 	let statusMessage = $state('');
@@ -152,6 +160,76 @@
 		const cleaned = phase.replaceAll('_', ' ').trim();
 		if (!cleaned) return 'Local only';
 		return cleaned.charAt(0).toUpperCase() + cleaned.slice(1);
+	}
+
+	function isPublishActive(record: CompilationBroadcastRecord | null): boolean {
+		if (!record) return false;
+		return (
+			record.phase === 'registering_playlist' ||
+			record.phase === 'probing_master' ||
+			record.phase === 'uploading_wheel' ||
+			record.phase === 'publishing_registry' ||
+			record.phase === 'linking_wheel' ||
+			record.phase === 'encoding_hls' ||
+			record.phase === 'attaching_channel'
+		);
+	}
+
+	function publishStepLabel(record: CompilationBroadcastRecord): string {
+		switch (record.phase) {
+			case 'registering_playlist':
+				return 'Step 1 of 5 · Registering playlist';
+			case 'probing_master':
+			case 'uploading_wheel':
+				return `Step 2 of 5 · Uploading wheel${record.percent > 0 ? ` (${Math.round(record.percent)}%)` : ''}`;
+			case 'publishing_registry':
+			case 'linking_wheel':
+				return 'Step 3 of 5 · Registering with OCME';
+			case 'encoding_hls':
+				return `Step 4 of 5 · Encoding HLS${record.hlsPercent != null ? ` (${Math.round(record.hlsPercent)}%)` : ''}`;
+			case 'attaching_channel':
+				return 'Step 5 of 5 · Attaching to channel';
+			default:
+				return formatBroadcastPhase(record.phase);
+		}
+	}
+
+	function stopBroadcastPolling() {
+		if (broadcastPollTimer) {
+			clearInterval(broadcastPollTimer);
+			broadcastPollTimer = null;
+		}
+	}
+
+	function ensureBroadcastPolling() {
+		if (destroyed) return;
+		const anyActive = (plan?.comps ?? []).some((comp) =>
+			isPublishActive(currentBroadcastRecord(comp))
+		);
+		if (!anyActive) {
+			stopBroadcastPolling();
+			return;
+		}
+		if (broadcastPollTimer) return;
+		let polling = false;
+		broadcastPollTimer = setInterval(async () => {
+			if (polling) return;
+			polling = true;
+			try {
+				const res = await showCompilerApi.fetchBroadcastStatus({ poll: true });
+				if (res.ok && res.data.records) {
+					broadcastRecords = res.data.records;
+					const stillActive = (plan?.comps ?? []).some((comp) =>
+						isPublishActive(currentBroadcastRecord(comp))
+					);
+					if (!stillActive) stopBroadcastPolling();
+				}
+			} catch {
+				// Ignore transient poll errors
+			} finally {
+				polling = false;
+			}
+		}, 3000);
 	}
 
 	const programmingIssues = $derived(plan?.programming.issues ?? []);
@@ -348,11 +426,13 @@
 
 	async function refresh() {
 		loading = true;
+		broadcastChannels = [];
 		statusMessage = '';
 		try {
-			const [planRes, bcastRes] = await Promise.all([
+			const [planRes, bcastRes, chanRes] = await Promise.all([
 				showCompilerApi.fetchPlan(),
 				showCompilerApi.fetchBroadcastStatus(),
+				showCompilerApi.fetchBroadcastChannels().catch(() => null),
 				refreshBrandedSummary()
 			]);
 			if (planRes.ok) {
@@ -369,8 +449,50 @@
 			if (bcastRes.ok && bcastRes.data.records) {
 				broadcastRecords = bcastRes.data.records;
 			}
+			if (planRes.ok && bcastRes.ok && chanRes?.ok && Array.isArray(chanRes.data.channels)) {
+				broadcastChannels = chanRes.data.channels;
+				const preferred = selectedChannelId || chanRes.data.defaultChannelId;
+				selectedChannelId =
+					broadcastChannels.find((channel) => channel.id === preferred)?.id ??
+					(broadcastChannels.length === 1 ? broadcastChannels[0].id : '');
+			}
+			ensureBroadcastPolling();
 		} finally {
 			loading = false;
+		}
+	}
+
+	async function publishWheel(comp: CompPlanSummary) {
+		if (!plan || !comp.plan || loading || publishingCompId) return;
+		const record = currentBroadcastRecord(comp);
+		const { channel, isLive, needsAttachment } = deliveryChannelStatus(record, broadcastChannels, selectedChannelId);
+		if (!channel || isLive || needsAttachment || isPublishActive(record)) return;
+		publishingCompId = comp.compId;
+		statusMessage = `Starting publish for ${comp.title || comp.name}${channel ? ` → ${channel.name}` : ''}…`;
+		try {
+			const res = await showCompilerApi.publishToBroadcast({
+				compId: comp.compId,
+				revision: plan.revision,
+				expectedDigest: comp.plan?.digest,
+				channelId: channel.id,
+				channelName: channel.name,
+				publishToBroadcaster: true,
+				syncBrandedLibrary: false
+			});
+			if (!res.ok) {
+				statusMessage = res.data.message ?? res.data.error ?? 'Publish to channel could not start.';
+				return;
+			}
+			if (res.data.package) {
+				deliveries = { ...deliveries, [comp.compId]: res.data.package };
+			}
+			if (res.data.record) {
+				broadcastRecords = { ...broadcastRecords, [comp.compId]: res.data.record };
+				statusMessage = `Publishing ${comp.title || comp.name}${channel ? ` to ${channel.name}` : ''} — ${res.data.record.message || formatBroadcastPhase(res.data.record.phase)}`;
+			}
+			ensureBroadcastPolling();
+		} finally {
+			publishingCompId = null;
 		}
 	}
 
@@ -379,7 +501,7 @@
 		busyCompId = compId;
 		statusMessage = '';
 		try {
-			const res = await showCompilerApi.prepareDeliveryPackage({
+			const res = await stageLocalDelivery({
 				compId,
 				revision: plan.revision,
 				expectedDigest: digest
@@ -389,14 +511,7 @@
 				return;
 			}
 			deliveries = { ...deliveries, [compId]: res.data };
-			const uploadNote = res.data.brandedLibraryUpload?.started
-				? ` · Syncing ${res.data.brandedLibraryUpload.total} approved video(s) to Showrunner Branded Library.`
-				: '';
-			statusMessage = `Versioned broadcast package prepared for ${compId} (${res.data.version.slice(0, 12)})${uploadNote}`;
-			if (res.data.brandedLibraryUpload?.started) {
-				await refreshBrandedSummary();
-				startUploadPolling();
-			}
+			statusMessage = `Local delivery package prepared for ${compId} (${res.data.version.slice(0, 12)})`;
 		} finally {
 			busyCompId = null;
 		}
@@ -467,8 +582,10 @@
 		};
 	});
 	onDestroy(() => {
+		destroyed = true;
 		pauseAndReleaseMedia(qcVideoEl);
 		stopUploadPolling();
+		stopBroadcastPolling();
 	});
 </script>
 
@@ -974,6 +1091,10 @@
 				{@const isMastered = Boolean(comp.matchesRender && master?.profileCurrent)}
 				{@const pkg = deliveries[comp.compId]}
 				{@const bcast = currentBroadcastRecord(comp)}
+				{@const activePublish = publishingCompId === comp.compId || isPublishActive(bcast)}
+				{@const { isLive, needsAttachment, channel: targetChannel } = deliveryChannelStatus(
+					bcast, broadcastChannels, selectedChannelId
+				)}
 				<div
 					class="delivery-card-slot"
 					data-oaei-target="master-delivery-card"
@@ -981,23 +1102,26 @@
 				>
 					<DeliveryPanel
 						title={`${comp.compId} · ${comp.title || comp.name}`}
-						status={bcast?.phase === 'published_to_broadcaster' ||
-						bcast?.phase === 'ready_for_broadcast'
+						status={isLive
 							? 'Broadcast live'
-							: ready
-								? 'Broadcast ready'
-								: comp.matchesRender
-									? 'Needs DID/master check'
-									: 'Needs render'}
-						statusTone={bcast?.phase === 'published_to_broadcaster' ||
-						bcast?.phase === 'ready_for_broadcast' ||
-						ready
+							: needsAttachment
+								? 'Channel attachment needed'
+								: activePublish
+								? 'Publishing'
+								: ready
+									? 'Broadcast ready'
+									: comp.matchesRender
+										? 'Needs DID/master check'
+										: 'Needs render'}
+						statusTone={isLive || ready
 							? 'ok'
-							: bcast?.phase === 'failed'
-								? 'danger'
-								: comp.matchesRender
-									? 'warn'
-									: 'neutral'}
+							: activePublish
+								? 'neutral'
+								: bcast?.phase === 'failed'
+									? 'danger'
+									: comp.matchesRender
+										? 'warn'
+										: 'neutral'}
 						items={[
 							{ label: 'Runtime', value: formatDuration(comp.runtimeSeconds) },
 							{
@@ -1024,19 +1148,68 @@
 						]}
 						primaryLabel={!isMastered
 							? 'Render in Show Compiler →'
-							: busyCompId === comp.compId
-								? 'Preparing…'
-								: 'Prepare Local Delivery Package'}
-						disabled={busyCompId === comp.compId}
+							: isLive
+								? 'Published to channel'
+								: activePublish
+									? 'Publishing…'
+									: needsAttachment
+										? 'Attach in Show Compiler →'
+										: !targetChannel
+											? 'Select a channel'
+											: bcast?.phase === 'failed'
+												? 'Retry publish to channel'
+												: 'Publish to channel'}
+						disabled={isLive || activePublish || busyCompId === comp.compId ||
+							(isMastered && !needsAttachment && (!targetChannel || loading || Boolean(publishingCompId)))}
 						onPrimary={() => {
-							if (!isMastered) {
+							if (!isMastered || needsAttachment) {
 								onNavigateStation?.('compiler');
 								return;
 							}
-							void preparePackage(comp.compId, comp.plan?.digest);
+							void publishWheel(comp);
 						}}
 					>
-						{#if bcast?.phase === 'failed' && (bcast.message || bcast.error)}
+						{#if isMastered && !isLive && !needsAttachment && broadcastChannels.length > 0}
+							<div class="bcast-channel-row">
+								<label for={`bcast-ch-${comp.compId}`}>Channel</label>
+								{#if broadcastChannels.length === 1}
+									<span class="bcast-channel-name">{targetChannel?.name}</span>
+								{:else}
+									<select
+										id={`bcast-ch-${comp.compId}`}
+										bind:value={selectedChannelId}
+										disabled={activePublish || Boolean(publishingCompId)}
+									>
+										<option value="" disabled>Select a channel</option>
+										{#each broadcastChannels as ch (ch.id)}
+											<option value={ch.id}>{ch.name}</option>
+										{/each}
+									</select>
+								{/if}
+							</div>
+						{:else if needsAttachment}
+							<p class="bcast-note">{bcast?.error || 'Open Show Compiler to attach the existing wheel to a channel.'}</p>
+						{:else if isMastered && !isLive && !loading && !activePublish}
+							<p class="bcast-note">No channel is available. Check the Showrunner connection and refresh.</p>
+						{/if}
+						{#if activePublish}
+							<div class="bcast-progress" role="status" aria-live="polite">
+								<span class="bcast-progress-label">
+									{bcast && isPublishActive(bcast)
+										? publishStepLabel(bcast)
+										: 'Preparing verified broadcast package…'}
+								</span>
+								<div class="sync-progress-track" aria-hidden="true">
+									<div
+										class="sync-progress-fill"
+										style:width={`${Math.min(100, Math.max(6, bcast?.percent ?? 10))}%`}
+									></div>
+								</div>
+								{#if bcast?.message}
+									<p class="bcast-note">{bcast.message}</p>
+								{/if}
+							</div>
+						{:else if bcast?.phase === 'failed' && (bcast.message || bcast.error)}
 							<p class="bcast-note">
 								Last publish stopped: {bcast.message || bcast.error}
 							</p>
@@ -1072,15 +1245,28 @@
 							</div>
 						{:else if comp.plan}
 							<div class="pkg-links">
-								<a
-									href={showCompilerApi.showrunnerCsvUrl(
-										comp.compId,
-										plan.revision,
-										comp.plan.digest
-									)}
-								>
-									Download Showrunner CSV
-								</a>
+								<div class="pkg-inline-actions">
+									<a
+										href={showCompilerApi.showrunnerCsvUrl(
+											comp.compId,
+											plan.revision,
+											comp.plan.digest
+										)}
+									>
+										Download CSV
+									</a>
+									{#if isMastered}
+										<span aria-hidden="true">·</span>
+										<button
+											type="button"
+											class="pkg-link-btn"
+											disabled={busyCompId === comp.compId || activePublish}
+											onclick={() => void preparePackage(comp.compId, comp.plan?.digest)}
+										>
+											{busyCompId === comp.compId ? 'Preparing local copy…' : 'Stage local copy only'}
+										</button>
+									{/if}
+								</div>
 							</div>
 						{/if}
 					</DeliveryPanel>
@@ -1385,6 +1571,61 @@
 	.sync-item-state {
 		flex-shrink: 0;
 		font-variant-numeric: tabular-nums;
+	}
+	.bcast-channel-row {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 0.5rem;
+		margin-bottom: 0.45rem;
+		font-size: var(--text-2xs);
+		color: var(--color-text-muted);
+	}
+	.bcast-channel-name {
+		color: var(--color-text-secondary);
+		font-weight: var(--weight-medium);
+	}
+	.bcast-channel-row select {
+		background: var(--color-surface-inset);
+		border: 1px solid var(--color-border-strong);
+		border-radius: var(--radius-sm);
+		color: var(--color-text-primary);
+		padding: 0.2rem 0.4rem;
+		font-size: var(--text-2xs);
+		max-width: 70%;
+	}
+	.bcast-progress {
+		display: flex;
+		flex-direction: column;
+		gap: 0.3rem;
+		margin-bottom: 0.5rem;
+	}
+	.bcast-progress-label {
+		font-size: var(--text-2xs);
+		font-weight: var(--weight-medium);
+		color: var(--color-text-secondary);
+	}
+	.pkg-inline-actions {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.35rem;
+		flex-wrap: wrap;
+	}
+	.pkg-link-btn {
+		border: 0;
+		background: transparent;
+		color: var(--color-text-muted);
+		font-size: inherit;
+		padding: 0;
+		cursor: pointer;
+		text-decoration: underline;
+	}
+	.pkg-link-btn:hover:not(:disabled) {
+		color: var(--color-text-primary);
+	}
+	.pkg-link-btn:disabled {
+		opacity: 0.5;
+		cursor: not-allowed;
 	}
 	.bcast-note {
 		margin: 0 0 0.4rem;

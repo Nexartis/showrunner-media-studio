@@ -33,7 +33,11 @@ import {
 	readMountTableAsync,
 	reconnectNasStorageLocation
 } from '$lib/server/storage-locations';
-import { workingStorageAvailable, workingStorageStatus } from '$lib/server/working-storage';
+import {
+	isWorkingStorageCheckTimedOut,
+	workingStorageAvailable,
+	workingStorageStatus
+} from '$lib/server/working-storage';
 import { localApiError, requireLocalOperator } from '../_control-plane';
 
 const NO_STORE = { 'cache-control': 'no-store' } as const;
@@ -219,23 +223,28 @@ async function buildReadinessReport(platformEnv?: Record<string, unknown>): Prom
 			storageOnline = ws.online;
 			if (!ws.online) {
 				const mountedButUnreadable = Boolean(loc?.online);
+				const timedOut = mountedButUnreadable && isWorkingStorageCheckTimedOut();
 				const isMac = typeof process !== 'undefined' && process.platform === 'darwin';
 				checks.push({
 					id: 'working_storage',
 					title: 'Working storage',
 					required: true,
-					status: 'action_required',
-					summary: mountedButUnreadable
-						? isMac
-							? `${loc!.label} is mounted, but macOS has not granted Studio access yet.`
-							: `${loc!.label} is mounted, but the Studio workspace marker could not be verified.`
-						: `${loc?.label ?? 'Selected working storage'} is offline.`,
-					detail: mountedButUnreadable
-						? isMac
-							? `Click Allow on the macOS prompt for Showrunner Media Studio to access network or removable volumes (or enable it under System Settings → Privacy & Security → Files & Folders), then click Re-check all. (${ws.activePath ?? loc!.path})`
-							: `Verify read/write access and the workspace marker inside ${ws.activePath ?? loc!.path}, then click Re-check all.`
-						: (ws.activePath ??
-							'Reconnect the drive or NAS share so media reads and renders can resume.'),
+					status: timedOut ? 'warn' : 'action_required',
+					summary: timedOut
+						? `${loc!.label} is busy right now (storage check timed out).`
+						: mountedButUnreadable
+							? isMac
+								? `${loc!.label} is mounted, but macOS has not granted Studio access yet.`
+								: `${loc!.label} is mounted, but the Studio workspace marker could not be verified.`
+							: `${loc?.label ?? 'Selected working storage'} is offline.`,
+					detail: timedOut
+						? `The drive is mounted, likely saturated by an active render, copy, or upload. It will clear automatically once the burst finishes. (${ws.activePath ?? loc!.path})`
+						: mountedButUnreadable
+							? isMac
+								? `Click Allow on the macOS prompt for Showrunner Media Studio to access network or removable volumes (or enable it under System Settings → Privacy & Security → Files & Folders), then click Re-check all. (${ws.activePath ?? loc!.path})`
+								: `Verify read/write access and the workspace marker inside ${ws.activePath ?? loc!.path}, then click Re-check all.`
+							: (ws.activePath ??
+								'Reconnect the drive or NAS share so media reads and renders can resume.'),
 					action:
 						!mountedButUnreadable && loc && loc.kind === 'nas' && loc.smbUrl
 							? { kind: 'reconnect_storage', label: 'Reconnect drive', storageId: loc.id }
