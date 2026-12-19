@@ -4671,14 +4671,14 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 					programmingInputs(),
 					readCorrections()
 				]);
-				if (state.revision !== revision) {
-					return jsonResponse(409, { ok: false, error: 'state_revision_mismatch', revision: state.revision });
-				}
 				const comp = state.comps.find(({ id }: any) => id === compId);
 				if (!comp) return jsonResponse(404, { ok: false, error: 'comp_not_in_state' });
 				const current = currentPlan(comp, inputs);
 				if (body.expectedDigest && body.expectedDigest !== current.plan?.digest) {
 					return jsonResponse(409, { ok: false, error: 'delivery_plan_changed' });
+				}
+				if (state.revision !== revision && (!body.expectedDigest || body.expectedDigest !== current.plan?.digest)) {
+					return jsonResponse(409, { ok: false, error: 'state_revision_mismatch', revision: state.revision });
 				}
 				const rendered = await readRenderedPlan(compId);
 				const master = await readMaster(compId, rendered);
@@ -4698,7 +4698,7 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 					const pkg = await prepareDeliveryPackage({
 						out: OUT,
 						compId,
-						revision,
+						revision: state.revision,
 						correctionsRevision: corrected.revision,
 						plan: current.plan,
 						catalog: inputs.catalog,
@@ -4709,10 +4709,12 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 						readJson(STATE_FILE),
 						readCorrections()
 					]);
-					if (latestState.revision !== revision || latestCorrected.revision !== corrected.revision) {
+					const latestComp = (latestState.comps ?? []).find(({ id }: any) => id === compId);
+					const latestDigest = latestComp ? currentPlan(latestComp, inputs).plan?.digest : null;
+					if (!latestComp || latestDigest !== current.plan.digest || latestCorrected.revision !== corrected.revision) {
 						return jsonResponse(409, {
 							ok: false,
-							error: 'state_revision_mismatch',
+							error: 'delivery_plan_changed',
 							revision: latestState.revision
 						});
 					}

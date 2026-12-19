@@ -3802,6 +3802,7 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 			description:
 				'Edit a compilation’s running order directly: insert a clip/bumper, remove a cue by index or itemId, move a cue between positions, replace a cue at an index, set intro/end bumper bookends, or atomically author the full running order (`set_order`) with per-boundary transitions and concept metadata.',
 			authorityTier: 'codrive_safe',
+			timeoutMs: 120_000,
 			drivesUi: true,
 			spotlightTarget: (args) => ({
 				target: 'station-compiler',
@@ -4736,6 +4737,7 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 			description:
 				'Start a native FFmpeg compilation render + mastering job (auto-resolves state revision & plan digests). Requires 1-click operator approval in Co-Drive mode.',
 			authorityTier: 'operator_confirm',
+			timeoutMs: 600_000,
 			drivesUi: true,
 			spotlightTarget: (args) => ({
 				target: 'station-master',
@@ -4833,6 +4835,7 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 			description:
 				'Build the verified broadcast delivery package (playlist CSV, cues, custody manifest, and optional Showrunner branded library sync) for a mastered compilation (operator confirmed).',
 			authorityTier: 'operator_confirm',
+			timeoutMs: 600_000,
 			drivesUi: true,
 			spotlightTarget: (args) => ({
 				target: 'station-master',
@@ -5021,6 +5024,7 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 				'Upload a mastered compilation wheel to Showrunner, trigger HLS encoding & broadcaster publish (`publish`), or attach an already-published wheel to a broadcaster channel (`attach_channel`). Operator confirmed.',
 			authorityTier: 'operator_confirm',
 			alwaysConfirm: true,
+			timeoutMs: 600_000,
 			drivesUi: true,
 			spotlightTarget: (args) => ({
 				target: 'station-master',

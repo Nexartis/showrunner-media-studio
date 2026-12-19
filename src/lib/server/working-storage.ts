@@ -112,22 +112,34 @@ async function verifyLocation(
 }
 
 let checking: Promise<boolean> | undefined;
+let lastCheckTimedOut = false;
+export function isWorkingStorageCheckTimedOut(): boolean {
+	return lastCheckTimedOut;
+}
 export async function workingStorageAvailable(): Promise<boolean> {
 	const active = activePlan();
-	if (!active) return true;
+	if (!active) {
+		lastCheckTimedOut = false;
+		return true;
+	}
 	// Coalesce simultaneous startup requests. Never cache a positive check across polls.
-	// A synchronous startup scan can delay both the mount callback and its timer.
+	// A synchronous startup scan or heavy FFmpeg SMB burst can delay metadata syscalls.
 	// Retry once on a stalled check. Every attempt must verify the share and marker.
-	const check = () =>
+	const TIMEOUT = Symbol('working-storage-timeout');
+	const check = (): Promise<boolean> =>
 		verifyLocation(active).then(
 			() => true,
 			() => false
 		);
 	checking ??= (async () => {
-		const start = performance.now();
-		const online = await withTimeout(check(), 3500, false);
-		if (online || performance.now() - start < 3000) return online;
-		return withTimeout(check(), 3500, false);
+		const first = await withTimeout<boolean | typeof TIMEOUT>(check(), 8000, TIMEOUT);
+		if (first !== TIMEOUT) {
+			lastCheckTimedOut = false;
+			return first;
+		}
+		const second = await withTimeout<boolean | typeof TIMEOUT>(check(), 8000, TIMEOUT);
+		lastCheckTimedOut = second === TIMEOUT;
+		return second === true;
 	})().finally(() => {
 		checking = undefined;
 	});
