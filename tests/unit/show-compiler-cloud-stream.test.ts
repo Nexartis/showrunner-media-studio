@@ -1,17 +1,20 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Nexartis, LLC. All rights reserved.
 
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { clearCatalogRepairCaches } from '$lib/server/catalog-self-repair';
 import { createShowCompilerEngine } from '$lib/server/show-compiler/engine';
 
 const tempDirs: string[] = [];
 const prevShowrunnerBaseUrl = process.env.SHOWRUNNER_BASE_URL;
 const prevShowrunnerConnectionFile = process.env.MEDIA_STUDIO_CONNECTION_FILE;
+const prevSessionPath = process.env.MEDIA_STUDIO_SHOWRUNNER_SESSION_PATH;
 
 afterEach(() => {
+	clearCatalogRepairCaches();
 	while (tempDirs.length) {
 		const dir = tempDirs.pop();
 		if (dir) rmSync(dir, { recursive: true, force: true });
@@ -20,6 +23,8 @@ afterEach(() => {
 	else process.env.SHOWRUNNER_BASE_URL = prevShowrunnerBaseUrl;
 	if (prevShowrunnerConnectionFile === undefined) delete process.env.MEDIA_STUDIO_CONNECTION_FILE;
 	else process.env.MEDIA_STUDIO_CONNECTION_FILE = prevShowrunnerConnectionFile;
+	if (prevSessionPath === undefined) delete process.env.MEDIA_STUDIO_SHOWRUNNER_SESSION_PATH;
+	else process.env.MEDIA_STUDIO_SHOWRUNNER_SESSION_PATH = prevSessionPath;
 });
 
 describe('show-compiler cloud media streaming for evicted local files', () => {
@@ -288,6 +293,104 @@ describe('show-compiler cloud media streaming for evicted local files', () => {
 			'/media'
 		);
 		expect(res.status).toBe(404);
+		expect(res.headers.get('x-show-compiler-media-reason')).toBe('cloud_session_disconnected');
 		expect(fetchedUrls).toEqual([]);
+	});
+
+	it('self-repairs a legacy prod.ocmeregistry.com clip to SCID-first on 404, streams 206, and persists the upgraded DID', async () => {
+		const outDir = mkdtempSync(join(tmpdir(), 'aimvs-sc-cloud-upgrade-'));
+		tempDirs.push(outDir);
+		const sessionPath = join(outDir, 'showrunner-connection.json');
+		const jwtPayload = Buffer.from(
+			JSON.stringify({ sub: 'op', exp: Math.floor(Date.now() / 1000) + 3600 })
+		).toString('base64url');
+		writeFileSync(
+			sessionPath,
+			JSON.stringify({
+				schemaVersion: 1,
+				plane: 'prod',
+				email: 'laura@musicvideoshow.ai',
+				accessToken: `eyJhbGciOiJIUzI1NiJ9.${jwtPayload}.sig`,
+				refreshToken: 'refresh-tok',
+				showrunnerBaseUrl: 'https://showrunner.example',
+				showrunnerName: 'AI Music Video Show'
+			})
+		);
+		process.env.MEDIA_STUDIO_SHOWRUNNER_SESSION_PATH = sessionPath;
+
+		const evictedPath = join(outDir, 'evicted-legacy.mp4');
+		const legacyContent = 'did:webvh:prod.ocmeregistry.com:content:000000000655bd79';
+		const legacyMedia = 'did:webvh:prod.ocmeregistry.com:media:legacy-media-1';
+		const canonicalContent =
+			'did:webvh:QmSZyqjNzkofz7DzhvXRxvXXBJjSjuCq1xK2MpQsWsvm64:did.ocmeregistry.com:content:000000000655bd79';
+		const canonicalMedia =
+			'did:webvh:QmSZyqjNzkofz7DzhvXRxvXXBJjSjuCq1xK2MpQsWsvm64:did.ocmeregistry.com:media:branded-media-9';
+
+		writeFileSync(
+			join(outDir, 'catalog-v2.json'),
+			JSON.stringify({
+				schema: 'aimvs-dj-sets-catalog/v2',
+				items: [
+					{
+						id: 'clip-legacy-1',
+						name: 'Christmas Lights',
+						title: 'Christmas Lights',
+						path: evictedPath,
+						kind: 'clip',
+						durationSeconds: 180,
+						contentDid: legacyContent,
+						mediaDid: legacyMedia
+					}
+				]
+			})
+		);
+
+		const fakeBytes = new Uint8Array([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70]);
+		const fakeFetch: typeof fetch = async (input, init) => {
+			const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+			if (url.includes('/api/showrunner/assignments')) {
+				return Response.json({
+					data: [
+						{
+							contentDid: canonicalContent,
+							brandedMediaDid: canonicalMedia,
+							status: 'branded_approved'
+						}
+					]
+				});
+			}
+			if (url.includes(`/api/media/${encodeURIComponent(canonicalMedia)}/stream`)) {
+				const range = new Headers(init?.headers).get('range');
+				const slice = range === 'bytes=0-1' ? fakeBytes.slice(0, 2) : fakeBytes;
+				return new Response(slice, {
+					status: 206,
+					headers: {
+						'content-type': 'video/mp4',
+						'content-range': `bytes 0-${slice.byteLength - 1}/${fakeBytes.byteLength}`,
+						'content-length': String(slice.byteLength),
+						'accept-ranges': 'bytes'
+					}
+				});
+			}
+			return new Response('MEDIA_NOT_ASSIGNED', { status: 404 });
+		};
+
+		const engine = createShowCompilerEngine({ out: outDir, repoRoot: process.cwd(), fetchFn: fakeFetch });
+		const res = await engine.handle(
+			new Request(
+				`http://127.0.0.1:5191/api/local/show-compiler/media?path=${encodeURIComponent(evictedPath)}`,
+				{ headers: { range: 'bytes=0-7' } }
+			),
+			'/media'
+		);
+		expect(res.status).toBe(206);
+		expect(res.headers.get('content-type')).toBe('video/mp4');
+		expect(res.headers.get('x-show-compiler-media-source')).toBe('showrunner-cloud');
+
+		const updatedCatalog = JSON.parse(readFileSync(join(outDir, 'catalog-v2.json'), 'utf8')) as {
+			items: Array<{ id: string; contentDid: string; mediaDid: string }>;
+		};
+		expect(updatedCatalog.items[0]!.contentDid).toBe(canonicalContent);
+		expect(updatedCatalog.items[0]!.mediaDid).toBe(canonicalMedia);
 	});
 });

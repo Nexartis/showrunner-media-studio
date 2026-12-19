@@ -18,7 +18,12 @@ import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { basename, dirname, extname, join, normalize, resolve, sep } from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import { areWebvhDidsEquivalent, deriveFallbackMediaDid, didEquivalenceKey } from '../../did/ocme-did.ts';
+import {
+	areWebvhDidsEquivalent,
+	deriveFallbackMediaDid,
+	didEquivalenceKey,
+	parseOcmeWebvhDid
+} from '../../did/ocme-did.ts';
 
 import { auditProgramming, compileProgram, isProgrammingBlocker } from '../../../../scripts/dj-sets-program.mts';
 import {
@@ -50,7 +55,7 @@ import {
 	type AnalyticsCompInput
 } from '../../show-compiler/analytics.ts';
 import { writeJsonAtomic } from '../atomic-file.ts';
-import { resolveDisplayDimensions, scanIncomingVideos, type VideoStreamProbeLike } from '../branding-inventory.ts';
+import { inventoryFileSha256, resolveDisplayDimensions, scanIncomingVideos, type VideoStreamProbeLike } from '../branding-inventory.ts';
 import { brandingStore, resolveIncomingRoot } from '../branding-service.ts';
 import { resolveArtifactRoot, resolveMediaRoots } from '../media-boundary.ts';
 import { listExternalDriveEntries, probeExternalDriveVideo } from './external-drive.ts';
@@ -70,8 +75,19 @@ import {
 	absorbDesktopSetCookieRotation,
 	buildDesktopAuthHeaders,
 	ensureFreshDesktopSession,
-	readStoredDesktopSession
+	readStoredDesktopSession,
+	toPublicDesktopSession
 } from '../local-showrunner-session.ts';
+import {
+	getCachedAssignmentForDid,
+	inspectCatalogHealth,
+	isCanonicalScidDid,
+	isLegacyProdDid,
+	lookupCanonicalDidForItem,
+	preferScidDid,
+	repairCanonicalDids,
+	withCatalogFileLock
+} from '../catalog-self-repair.ts';
 import {
 	BROADCAST_TRANSITION_TEMPLATES,
 	isBroadcastTransitionTemplateId,
@@ -110,9 +126,11 @@ import {
 	readEnrichedMetadataLibrary,
 	type EnrichedMetadataPatch
 } from '../enriched-metadata-store.ts';
+import { isPreviewOnly, protectedDigests } from '../director-guard.ts';
 import {
 	getOrSyncContextualCatalog,
 	pullRemoteContextualItems,
+	readCachedContextualCatalog,
 	syncContextualCatalog
 } from '../contextual-catalog.ts';
 import { refineConceptToV4 } from '../concept-refinement.ts';
@@ -639,26 +657,99 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 		);
 	}
 
-	function lookupIndexedMediaDid(contentDid: string): string | undefined {
+	function lookupIndexedDids(contentDid: string): { contentDid?: string; mediaDid?: string } {
 		const indexPath = join(OUT, 'showrunner-cache', 'library-index.json');
-		if (!existsSync(indexPath)) return undefined;
+		if (!existsSync(indexPath)) return {};
+		let bestContentDid: string | undefined;
+		let bestMediaDid: string | undefined;
 		try {
 			const parsed = JSON.parse(readFileSync(indexPath, 'utf8')) as {
 				items?: Array<{ contentDid?: string; mediaDid?: string }>;
 			};
 			for (const entry of parsed.items ?? []) {
-				if (
-					areWebvhDidsEquivalent(entry?.contentDid, contentDid) &&
-					typeof entry.mediaDid === 'string' &&
-					entry.mediaDid.startsWith('did:')
-				) {
-					return entry.mediaDid.trim();
+				if (!areWebvhDidsEquivalent(entry?.contentDid, contentDid)) continue;
+				if (typeof entry.contentDid === 'string' && entry.contentDid.startsWith('did:')) {
+					bestContentDid = preferScidDid(bestContentDid, entry.contentDid.trim(), true);
+				}
+				if (typeof entry.mediaDid === 'string' && entry.mediaDid.startsWith('did:')) {
+					const trimmed = entry.mediaDid.trim();
+					if (!bestMediaDid || (parseOcmeWebvhDid(trimmed)?.isScidFirst && !parseOcmeWebvhDid(bestMediaDid)?.isScidFirst)) {
+						bestMediaDid = trimmed;
+					}
 				}
 			}
 		} catch {
 			// ignore malformed index
 		}
-		return undefined;
+		return {
+			...(bestContentDid ? { contentDid: bestContentDid } : {}),
+			...(bestMediaDid ? { mediaDid: bestMediaDid } : {})
+		};
+	}
+
+	function persistUpgradedCatalogDids(
+		id: string,
+		patch: { contentDid?: string; mediaDid?: string; creatorDid?: string }
+	): Promise<void> {
+		if (!id || (!patch.contentDid && !patch.mediaDid && !patch.creatorDid)) {
+			return Promise.resolve();
+		}
+		const op = catalogWrite
+			.catch(() => undefined)
+			.then(() =>
+				withCatalogFileLock(OUT, async () => {
+					if (!existsSync(CATALOG_FILE)) return;
+					const freshCatalog = (await readJson(CATALOG_FILE)) as {
+						items?: Array<Record<string, unknown>>;
+						[key: string]: unknown;
+					};
+					const items = Array.isArray(freshCatalog?.items) ? freshCatalog.items : [];
+					let dirty = false;
+					for (const entry of items) {
+						if (!entry || typeof entry !== 'object' || String(entry.id ?? '') !== id) continue;
+						if (patch.contentDid) {
+							const curr = typeof entry.contentDid === 'string' ? entry.contentDid.trim() : '';
+							const next = preferScidDid(curr, patch.contentDid, true);
+							if (next && next !== curr) {
+								entry.contentDid = next;
+								dirty = true;
+							}
+						}
+						if (patch.mediaDid) {
+							const curr = typeof entry.mediaDid === 'string' ? entry.mediaDid.trim() : '';
+							const cand = patch.mediaDid.trim();
+							if (
+								cand &&
+								cand !== curr &&
+								(!curr ||
+									isLegacyProdDid(curr) ||
+									(isCanonicalScidDid(cand) && !isCanonicalScidDid(curr)))
+							) {
+								entry.mediaDid = cand;
+								dirty = true;
+							}
+						}
+						if (patch.creatorDid) {
+							const curr = typeof entry.creatorDid === 'string' ? entry.creatorDid.trim() : '';
+							const next = curr
+								? preferScidDid(curr, patch.creatorDid, true)
+								: patch.creatorDid.trim();
+							if (next && next !== curr) {
+								entry.creatorDid = next;
+								dirty = true;
+							}
+						}
+					}
+					if (dirty) {
+						await writeJsonAtomic(CATALOG_FILE, freshCatalog);
+						catalogCache.signature = '';
+						jsonCache.delete(CATALOG_FILE);
+					}
+				})
+			)
+			.catch(() => undefined);
+		catalogWrite = op;
+		return op;
 	}
 
 	function isTrustedR2PresignedUrl(rawUrl: string): boolean {
@@ -702,24 +793,45 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 		}
 	}
 
+	type CloudMediaMissReason =
+		| 'cloud_session_disconnected'
+		| 'cloud_session_expired'
+		| 'cloud_legacy_did_unresolved'
+		| 'cloud_not_found'
+		| 'cloud_upstream_failed';
+
+	type CloudStreamResolution =
+		| {
+				target: CloudStreamTarget;
+				authHeaders: Record<string, string>;
+				session: ReturnType<typeof readStoredDesktopSession>;
+		  }
+		| {
+				target: null;
+				reason: CloudMediaMissReason;
+				status: 401 | 404;
+		  };
+
 	async function resolveCloudStreamTarget(
 		meta: CatalogCloudMeta,
 		forceRefresh = false
-	): Promise<{
-		target: CloudStreamTarget;
-		authHeaders: Record<string, string>;
-		session: ReturnType<typeof readStoredDesktopSession>;
-	} | null> {
+	): Promise<CloudStreamResolution> {
 		const cacheKey = meta.mediaDid || meta.contentDid || meta.id;
 		const fetchImpl = options.fetchFn ?? fetch;
 		const stored = readStoredDesktopSession();
 		const rawOrigin = stored?.showrunnerBaseUrl || process.env.SHOWRUNNER_BASE_URL;
-		if (!rawOrigin || !rawOrigin.trim()) return null;
+		if (!rawOrigin || !rawOrigin.trim()) {
+			return { target: null, reason: 'cloud_session_disconnected', status: 404 };
+		}
 		const origin = rawOrigin.trim().replace(/\/+$/u, '');
 		const ensured = stored
 			? await ensureFreshDesktopSession({ session: stored, fetchFn: fetchImpl }).catch(() => null)
 			: null;
-		const freshSession = ensured && ensured.ok ? ensured.session : stored;
+		const sessionExpired = Boolean(
+			stored &&
+				((ensured && !ensured.ok) || toPublicDesktopSession(readStoredDesktopSession()).needsReconnect)
+		);
+		const freshSession = ensured && ensured.ok ? ensured.session : sessionExpired ? null : stored;
 		const authHeaders: Record<string, string> = freshSession ? buildDesktopAuthHeaders(freshSession) : {};
 
 		if (!forceRefresh) {
@@ -729,19 +841,95 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 			}
 		}
 
-		const cacheAndReturn = (url: string, auth: boolean) => {
+		const cacheAndReturn = (url: string, auth: boolean, extraKeys: string[] = []): CloudStreamResolution => {
 			if (cloudStreamTargetCache.size >= 256 && !cloudStreamTargetCache.has(cacheKey)) {
 				const oldestKey = cloudStreamTargetCache.keys().next().value;
 				if (oldestKey !== undefined) cloudStreamTargetCache.delete(oldestKey);
 			}
 			const target: CloudStreamTarget = { url, auth, expiresAt: Date.now() + CLOUD_STREAM_TTL_MS };
 			cloudStreamTargetCache.set(cacheKey, target);
+			for (const key of extraKeys) {
+				if (key && key !== cacheKey) cloudStreamTargetCache.set(key, target);
+			}
 			return { target, authHeaders, session: freshSession };
 		};
 
-		// 1. Prefer approved branded mediaDid (local metadata -> cached library index -> live Showrunner search)
-		let mediaDid = meta.mediaDid || (meta.contentDid ? lookupIndexedMediaDid(meta.contentDid) : undefined);
-		if (!mediaDid && meta.contentDid && meta.title && freshSession) {
+		const probeCandidates = async (
+			candidateContentDid: string | undefined,
+			candidateMediaDid: string | undefined
+		): Promise<CloudStreamResolution | null> => {
+			const extraKeys = [candidateMediaDid || '', candidateContentDid || ''].filter(Boolean);
+			// 1. Prefer approved branded mediaDid
+			if (candidateMediaDid && freshSession) {
+				const mediaUrl = `${origin}/api/media/${encodeURIComponent(candidateMediaDid)}/stream`;
+				if (await probeCloudVideoUrl(mediaUrl, authHeaders, fetchImpl, freshSession)) {
+					return cacheAndReturn(mediaUrl, true, extraKeys);
+				}
+			}
+
+			// 2. Presigned Cloudflare R2 URL for Showrunner branded master
+			if (candidateContentDid && freshSession) {
+				try {
+					const presignRes = await fetchImpl(
+						`${origin}/api/showrunner/branded/presigned-url?contentDid=${encodeURIComponent(candidateContentDid)}`,
+						{ headers: authHeaders, redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(12_000) }
+					);
+					absorbDesktopSetCookieRotation(presignRes, freshSession);
+					if (presignRes.ok) {
+						const payload = (await presignRes.json().catch(() => null)) as { success?: boolean; url?: string } | null;
+						if (payload?.success === true && typeof payload.url === 'string' && isTrustedR2PresignedUrl(payload.url)) {
+							return cacheAndReturn(payload.url, false, extraKeys);
+						}
+					}
+				} catch {
+					// continue to next source
+				}
+			}
+
+			// 3. Public branded gallery stream
+			if (candidateContentDid) {
+				const publicUrl = `${origin}/api/public/branded/stream?contentDid=${encodeURIComponent(candidateContentDid)}`;
+				if (await probeCloudVideoUrl(publicUrl, {}, fetchImpl)) {
+					return cacheAndReturn(publicUrl, false, extraKeys);
+				}
+			}
+
+			// 4. Direct Showrunner media stream derived from contentDid (SCID-safe fallback)
+			if (candidateContentDid && candidateContentDid.includes(':content:') && freshSession) {
+				const derivedMediaDid = deriveFallbackMediaDid(candidateContentDid);
+				const derivedUrl = `${origin}/api/media/${encodeURIComponent(derivedMediaDid)}/stream`;
+				if (await probeCloudVideoUrl(derivedUrl, authHeaders, fetchImpl, freshSession)) {
+					return cacheAndReturn(derivedUrl, true, extraKeys);
+				}
+			}
+
+			return null;
+		};
+
+		// Resolve best known local/cached SCID-first DIDs without incurring an extra network round-trip.
+		const indexed = meta.contentDid ? lookupIndexedDids(meta.contentDid) : {};
+		let effectiveContentDid = preferScidDid(meta.contentDid, indexed.contentDid, true) ?? meta.contentDid;
+		let effectiveMediaDid =
+			(meta.mediaDid && isCanonicalScidDid(meta.mediaDid) ? meta.mediaDid : undefined) ||
+			(indexed.mediaDid && isCanonicalScidDid(indexed.mediaDid) ? indexed.mediaDid : undefined) ||
+			meta.mediaDid ||
+			indexed.mediaDid;
+		const cachedAssignment =
+			freshSession && effectiveContentDid ? getCachedAssignmentForDid(origin, effectiveContentDid) : null;
+		if (cachedAssignment) {
+			effectiveContentDid =
+				preferScidDid(effectiveContentDid, cachedAssignment.contentDid, true) ?? effectiveContentDid;
+			if (
+				cachedAssignment.brandedMediaDid &&
+				(!effectiveMediaDid ||
+					isLegacyProdDid(effectiveMediaDid) ||
+					(isCanonicalScidDid(cachedAssignment.brandedMediaDid) && !isCanonicalScidDid(effectiveMediaDid)))
+			) {
+				effectiveMediaDid = cachedAssignment.brandedMediaDid;
+			}
+		}
+
+		if (!effectiveMediaDid && effectiveContentDid && meta.title && freshSession) {
 			try {
 				const live = await cloudLibrary.list({
 					q: meta.title.slice(0, 120),
@@ -750,62 +938,101 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 					cacheOnly: false,
 					published: false
 				});
-				const match = (live.items as Array<{ contentDid?: string; mediaDid?: string }>).find(
-					(entry) =>
-						(entry.contentDid === meta.contentDid ||
-							areWebvhDidsEquivalent(entry.contentDid, meta.contentDid)) &&
-						typeof entry.mediaDid === 'string' &&
-						entry.mediaDid.startsWith('did:')
-				);
-				if (match?.mediaDid) mediaDid = match.mediaDid.trim();
+				let bestLiveMedia: string | undefined;
+				let bestLiveContent: string | undefined;
+				for (const entry of live.items as Array<{ contentDid?: string; mediaDid?: string }>) {
+					if (
+						entry.contentDid !== effectiveContentDid &&
+						!areWebvhDidsEquivalent(entry.contentDid, effectiveContentDid)
+					) {
+						continue;
+					}
+					if (typeof entry.contentDid === 'string' && entry.contentDid.startsWith('did:')) {
+						bestLiveContent = preferScidDid(bestLiveContent, entry.contentDid.trim(), true);
+					}
+					if (typeof entry.mediaDid === 'string' && entry.mediaDid.startsWith('did:')) {
+						const trimmed = entry.mediaDid.trim();
+						if (!bestLiveMedia || (isCanonicalScidDid(trimmed) && !isCanonicalScidDid(bestLiveMedia))) {
+							bestLiveMedia = trimmed;
+						}
+					}
+				}
+				if (bestLiveContent) {
+					effectiveContentDid = preferScidDid(effectiveContentDid, bestLiveContent, true) ?? effectiveContentDid;
+				}
+				if (bestLiveMedia) effectiveMediaDid = bestLiveMedia;
 			} catch {
 				// proceed to fallback probes
 			}
 		}
-		if (mediaDid && freshSession) {
-			const mediaUrl = `${origin}/api/media/${encodeURIComponent(mediaDid)}/stream`;
-			if (await probeCloudVideoUrl(mediaUrl, authHeaders, fetchImpl, freshSession)) {
-				return cacheAndReturn(mediaUrl, true);
-			}
-		}
 
-		// 2. Presigned Cloudflare R2 URL for Showrunner branded master
-		if (meta.contentDid && freshSession) {
-			try {
-				const presignRes = await fetchImpl(
-					`${origin}/api/showrunner/branded/presigned-url?contentDid=${encodeURIComponent(meta.contentDid)}`,
-					{ headers: authHeaders, redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(12_000) }
-				);
-				absorbDesktopSetCookieRotation(presignRes, freshSession);
-				if (presignRes.ok) {
-					const payload = (await presignRes.json().catch(() => null)) as { success?: boolean; url?: string } | null;
-					if (payload?.success === true && typeof payload.url === 'string' && isTrustedR2PresignedUrl(payload.url)) {
-						return cacheAndReturn(payload.url, false);
-					}
+		const persistIfUpgraded = async (nextContent?: string, nextMedia?: string, nextCreator?: string) => {
+			const contentChanged = Boolean(nextContent && nextContent !== meta.contentDid);
+			const mediaChanged = Boolean(
+				nextMedia &&
+					nextMedia !== meta.mediaDid &&
+					(!meta.mediaDid || isLegacyProdDid(meta.mediaDid) || (isCanonicalScidDid(nextMedia) && !isCanonicalScidDid(meta.mediaDid)))
+			);
+			if (contentChanged || mediaChanged || nextCreator) {
+				await persistUpgradedCatalogDids(meta.id, {
+					...(contentChanged ? { contentDid: nextContent } : {}),
+					...(mediaChanged ? { mediaDid: nextMedia } : {}),
+					...(nextCreator ? { creatorDid: nextCreator } : {})
+				});
+			}
+		};
+
+		await persistIfUpgraded(effectiveContentDid, effectiveMediaDid);
+
+		const initialHit = await probeCandidates(effectiveContentDid, effectiveMediaDid);
+		if (initialHit) return initialHit;
+
+		// Self-repair: on miss with a legacy/unindexed DID (or forced retry), resolve canonical SCID-first
+		// DIDs from Showrunner assignments / public gallery, persist them, and re-probe once.
+		const shouldAttemptDidRepair = Boolean(
+			effectiveContentDid &&
+				(isLegacyProdDid(effectiveContentDid) ||
+					isLegacyProdDid(effectiveMediaDid) ||
+					!effectiveMediaDid ||
+					forceRefresh)
+		);
+		if (shouldAttemptDidRepair && effectiveContentDid) {
+			const canonical = await lookupCanonicalDidForItem({
+				origin,
+				authHeaders,
+				session: freshSession,
+				contentDid: effectiveContentDid,
+				title: meta.title,
+				fetchFn: fetchImpl,
+				forceRefreshAssignments: forceRefresh && !cachedAssignment
+			}).catch(() => null);
+			if (canonical) {
+				const upgradedContent =
+					preferScidDid(effectiveContentDid, canonical.contentDid, true) ?? effectiveContentDid;
+				const upgradedMedia =
+					canonical.mediaDid && canonical.mediaDid !== effectiveMediaDid
+						? canonical.mediaDid
+						: effectiveMediaDid;
+				await persistIfUpgraded(upgradedContent, upgradedMedia, canonical.creatorDid);
+				if (upgradedContent !== effectiveContentDid || upgradedMedia !== effectiveMediaDid) {
+					const repairedHit = await probeCandidates(upgradedContent, upgradedMedia);
+					if (repairedHit) return repairedHit;
 				}
-			} catch {
-				// continue to next source
+				effectiveContentDid = upgradedContent;
+				effectiveMediaDid = upgradedMedia;
 			}
 		}
 
-		// 3. Public branded gallery stream
-		if (meta.contentDid) {
-			const publicUrl = `${origin}/api/public/branded/stream?contentDid=${encodeURIComponent(meta.contentDid)}`;
-			if (await probeCloudVideoUrl(publicUrl, {}, fetchImpl)) {
-				return cacheAndReturn(publicUrl, false);
-			}
+		if (sessionExpired || (stored && toPublicDesktopSession(readStoredDesktopSession()).needsReconnect)) {
+			return { target: null, reason: 'cloud_session_expired', status: 401 };
 		}
-
-		// 4. Direct Showrunner media stream derived from contentDid (SCID-safe fallback)
-		if (meta.contentDid && meta.contentDid.includes(':content:') && freshSession) {
-			const derivedMediaDid = deriveFallbackMediaDid(meta.contentDid);
-			const derivedUrl = `${origin}/api/media/${encodeURIComponent(derivedMediaDid)}/stream`;
-			if (await probeCloudVideoUrl(derivedUrl, authHeaders, fetchImpl, freshSession)) {
-				return cacheAndReturn(derivedUrl, true);
-			}
+		if (!freshSession && !stored) {
+			return { target: null, reason: 'cloud_session_disconnected', status: 404 };
 		}
-
-		return null;
+		if (isLegacyProdDid(effectiveContentDid) || isLegacyProdDid(effectiveMediaDid)) {
+			return { target: null, reason: 'cloud_legacy_did_unresolved', status: 404 };
+		}
+		return { target: null, reason: 'cloud_not_found', status: 404 };
 	}
 
 	async function proxyCloudMediaResponse(request: Request, meta: CatalogCloudMeta): Promise<Response> {
@@ -815,7 +1042,15 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 
 		for (let attempt = 0; attempt < 2; attempt += 1) {
 			const resolved = await resolveCloudStreamTarget(meta, attempt > 0);
-			if (!resolved) return new Response('source media offline', { status: 404 });
+			if (!resolved.target) {
+				return new Response('source media offline', {
+					status: resolved.status,
+					headers: {
+						'x-show-compiler-media-reason': resolved.reason,
+						'cache-control': 'no-store'
+					}
+				});
+			}
 
 			// Presigned R2 URLs are signed specifically for GET — sending HEAD returns 403.
 			// Emulate HEAD via a 1-byte Range GET, parse total size from Content-Range, and return 200 OK.
@@ -916,7 +1151,13 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 			}
 		}
 
-		return new Response('source media offline', { status: 404 });
+		return new Response('source media offline', {
+			status: 404,
+			headers: {
+				'x-show-compiler-media-reason': 'cloud_upstream_failed',
+				'cache-control': 'no-store'
+			}
+		});
 	}
 
 	async function hydrateMissingCloudSources(compIds: string[], plans: Map<string, any>, catalog: any): Promise<number> {
@@ -942,7 +1183,7 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 
 		const flushHydratedPatch = async (
 			id: string,
-			patch: { path: string; bytes: number; mtimeMs: number }
+			patch: { path: string; sha256?: string; bytes: number; mtimeMs: number }
 		): Promise<void> => {
 			const op = catalogWrite
 				.catch(() => undefined)
@@ -955,6 +1196,7 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 					for (const entry of items) {
 						if (String(entry.id ?? '') !== id) continue;
 						entry.path = patch.path;
+						if (patch.sha256) entry.sha256 = patch.sha256;
 						entry.bytes = patch.bytes;
 						entry.mtimeMs = patch.mtimeMs;
 						delete entry.browserPreview;
@@ -1009,7 +1251,7 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 				},
 				true
 			);
-			if (!resolved) continue;
+			if (!resolved.target) continue;
 			const tmpPath = `${destPath}.${randomUUID()}.part`;
 			try {
 				const res = await fetchImpl(resolved.target.url, {
@@ -2490,7 +2732,10 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 									});
 								}
 							}
-							const matchedCreator = creatorDidByName.get(probed.artist.trim().toLowerCase());
+							// Never inherit an identity or social handle from a display tag alone.
+							const matchedCreator = probed.allowCreatorLookup
+								? creatorDidByName.get(probed.artist.trim().toLowerCase())
+								: undefined;
 							const isHoliday = /holiday|christmas|santa|snow|tree|winter|friendsgiving|xmas/iu.test(
 								probed.title
 							);
@@ -2612,6 +2857,10 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 
 						if (existsSync(intakeRoot)) {
 							const scanned = scanIncomingVideos(intakeRoot, { artifactRoot });
+							const protectedFiles = protectedDigests();
+							for (const stem of scanned.excludedStems ?? []) {
+								syncedStems.add(stem.normalize('NFC'));
+							}
 							let store: ReturnType<typeof brandingStore> | null;
 							try {
 								store = brandingStore();
@@ -2752,10 +3001,10 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 							}
 
 							for (const item of scanned.items) {
-								if (item.isTest || item.probeError || !item.durationSeconds) continue;
-								// Always register intake stem so non-approved/held items can never
+								// Always register intake stem so excluded/test/held items can never
 								// leak back in via the standalone _branded* directory scan below.
-								syncedStems.add(basename(item.filePath, extname(item.filePath)));
+								syncedStems.add(basename(item.filePath, extname(item.filePath)).normalize('NFC'));
+								if (item.isTest || item.probeError || !item.durationSeconds) continue;
 								const id = `local-${item.sourceSha256.slice(0, 16)}`;
 								const savedReview = store ? store.get(item.sourceSha256) : null;
 								const effectiveDecision = savedReview?.decision ?? 'pending';
@@ -2806,7 +3055,7 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 											effectiveAudioCodec =
 												(existingEntry.audioCodec as string | undefined) ?? effectiveAudioCodec;
 										} else {
-											effectiveSha256 = sha256LocalFile(preferredPath);
+											effectiveSha256 = await inventoryFileSha256(preferredPath);
 											const probed = probeLocalVideo(preferredPath);
 											if (probed) {
 												effectiveDuration = probed.durationSeconds;
@@ -2894,17 +3143,27 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 							for (const [key, entry] of [...byKey.entries()]) {
 								if (!key.startsWith('branded-')) continue;
 								const entryPath = String(entry.path ?? '');
-								const entryStem = basename(entryPath).replace(
-									/(__[a-f0-9]{6,12})?(__collection-standard|__short-episodic|__bumper|__music-video|__world-premiere)?\.(mp4|mov|m4v)$/iu,
-									''
-								);
+								const entryStem = basename(entryPath)
+									.replace(
+										/(__[a-f0-9]{6,12})?(__collection-standard|__short-episodic|__bumper|__music-video|__world-premiere)?\.(mp4|mov|m4v)$/iu,
+										''
+									)
+									.normalize('NFC');
 								const duration = Number(entry.durationSeconds ?? 0);
 								if (
 									!entryPath ||
 									!existsSync(entryPath) ||
 									!Number.isFinite(duration) ||
 									duration <= 0 ||
-									syncedStems.has(entryStem)
+									syncedStems.has(entryStem) ||
+									isPreviewOnly(
+										{
+											sourceSha256: String(entry.sha256 ?? ''),
+											filePath: entryPath,
+											title: String(entry.title ?? entry.name ?? '')
+										},
+										protectedFiles
+									)
 								) {
 									byKey.delete(key);
 								}
@@ -2927,10 +3186,12 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 										(entry) => entry.path === fullPath
 									);
 									if (alreadyListed) continue;
-									const rawStem = fileEntry.name.replace(
-										/(__[a-f0-9]{6,12})?(__collection-standard|__short-episodic|__bumper|__music-video|__world-premiere)?\.(mp4|mov|m4v)$/iu,
-										''
-									);
+									const rawStem = fileEntry.name
+										.replace(
+											/(__[a-f0-9]{6,12})?(__collection-standard|__short-episodic|__bumper|__music-video|__world-premiere)?\.(mp4|mov|m4v)$/iu,
+											''
+										)
+										.normalize('NFC');
 									if (syncedStems.has(rawStem)) continue;
 									try {
 										if (statSync(fullPath).size <= 0) continue;
@@ -2939,7 +3200,7 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 									}
 									const probed = probeLocalVideo(fullPath);
 									if (!probed || probed.durationSeconds <= 0) continue;
-									const fileSha = sha256LocalFile(fullPath);
+									const fileSha = await inventoryFileSha256(fullPath);
 									const id = `branded-${fileSha.slice(0, 16)}`;
 									const isStandaloneBumper =
 										/__bumper\.(mp4|mov|m4v)$/iu.test(fileEntry.name) || probed.durationSeconds < 45;
@@ -2948,6 +3209,18 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 											.replace(/^did_[a-z0-9._-]+__/iu, '')
 											.replaceAll('_', ' ')
 											.trim() || fileEntry.name;
+									if (
+										isPreviewOnly(
+											{
+												sourceSha256: fileSha,
+												filePath: fullPath,
+												title: cleanStandaloneTitle
+											},
+											protectedFiles
+										)
+									) {
+										continue;
+									}
 									byKey.set(id, {
 										...(byKey.get(id) ?? {}),
 										id,
@@ -3025,6 +3298,24 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 					});
 				catalogWrite = syncOp;
 				await syncOp;
+				const postSyncHealth = inspectCatalogHealth(OUT);
+				if (postSyncHealth.needsRepair) {
+					const localRepair = await repairCanonicalDids({ outDir: OUT, localOnly: true }).catch(() => null);
+					if (localRepair && localRepair.catalogUpgraded > 0) {
+						catalogCache.signature = '';
+						jsonCache.delete(CATALOG_FILE);
+					}
+					if (readStoredDesktopSession()?.showrunnerBaseUrl && (localRepair?.after.needsRepair ?? true)) {
+						void repairCanonicalDids({ outDir: OUT, fetchFn: options.fetchFn ?? fetch })
+							.then((res) => {
+								if (res.catalogUpgraded > 0) {
+									catalogCache.signature = '';
+									jsonCache.delete(CATALOG_FILE);
+								}
+							})
+							.catch(() => undefined);
+					}
+				}
 				return jsonResponse(200, {
 					ok: true,
 					synced: syncResult.synced,
@@ -3192,16 +3483,38 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 			}
 
 			if (normalized === '/contextual-catalog' && method === 'GET') {
+				const cachedOnly =
+					url.searchParams.get('cachedOnly') === '1' || url.searchParams.get('cachedOnly') === 'true';
 				const forceRefresh =
-					url.searchParams.get('refresh') === '1' || url.searchParams.get('refresh') === 'true';
-				const localCatalogItems = existsSync(CATALOG_FILE)
-					? (((await loadEnrichedCatalog(await programmingInputs())).enrichedItems ?? []) as Array<Record<string, any>>)
-					: [];
-				const store = await getOrSyncContextualCatalog({
-					outDir: OUT,
-					localCatalogItems,
-					forceRefresh
-				});
+					!cachedOnly &&
+					(url.searchParams.get('refresh') === '1' || url.searchParams.get('refresh') === 'true');
+				let store;
+				if (cachedOnly) {
+					const cached = readCachedContextualCatalog(OUT);
+					if (!cached) {
+						return jsonResponse(200, {
+							ok: true,
+							schema: null,
+							syncedAt: null,
+							broadcastHistorySyncedAt: null,
+							sources: [],
+							totals: null,
+							matchCount: 0,
+							matches: [],
+							cached: false
+						});
+					}
+					store = cached;
+				} else {
+					const localCatalogItems = existsSync(CATALOG_FILE)
+						? (((await loadEnrichedCatalog(await programmingInputs())).enrichedItems ?? []) as Array<Record<string, any>>)
+						: [];
+					store = await getOrSyncContextualCatalog({
+						outDir: OUT,
+						localCatalogItems,
+						forceRefresh
+					});
+				}
 				const q = url.searchParams.get('q') ?? undefined;
 				const availability = (url.searchParams.get('availability') ?? 'all') as
 					| ContextualAvailability
@@ -4979,7 +5292,9 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 						// Only reuse a prior render when mastering is either unnecessary, already reusable,
 						// or programme-audio.wav is still present on disk (since post-master cleanup removes it).
 						const needsMasterStep = (audio || video) && !reuseMaster;
-						const hasProgrammeAudio = realFile(join(OUT, compId, 'programme-audio.wav'));
+						const hasProgrammeAudio = realFile(
+							join(OUT, ...(review ? ['review-renders', compId] : [compId]), 'programme-audio.wav')
+						);
 						const reuseRender = digestMatches && (!needsMasterStep || hasProgrammeAudio);
 						return {
 							compId,
@@ -5085,7 +5400,28 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 					if (compsNeedingRender.length > 0) {
 						const hydratedCount = await hydrateMissingCloudSources(compsNeedingRender, plans, activeCatalog);
 						if (hydratedCount > 0) {
-							activeCatalog = (await programmingInputs()).catalog;
+							const freshInputs = await programmingInputs();
+							activeCatalog = freshInputs.catalog;
+							const digestChanged: string[] = [];
+							const refreshedDigests: Record<string, string> = {};
+							for (const compId of compsNeedingRender) {
+								const refreshed = currentPlan(known.get(compId), freshInputs);
+								if (refreshed.plan && refreshed.plan.digest !== plans.get(compId)!.plan.digest) {
+									digestChanged.push(compId);
+									refreshedDigests[compId] = refreshed.plan.digest;
+								}
+							}
+							if (digestChanged.length > 0) {
+								release();
+								return jsonResponse(409, {
+									ok: false,
+									error: 'render_plan_changed',
+									message:
+										'Hydrated cloud media updated the cached file digest. Run preflight again to start the render with the updated digest.',
+									comps: digestChanged,
+									refreshedDigests
+								});
+							}
 						}
 					}
 					const technicalIssues = compsNeedingRender.flatMap((compId) =>
@@ -5203,6 +5539,38 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 				if (!realFile(`${logFile}.json`)) return jsonResponse(404, { ok: false, error: 'render_job_missing' });
 				const pending = [...activeRenders.values()].some((job) => job.local && job.log === path);
 				return jsonResponse(200, { ok: true, ...(await inspectRenderJob(logFile, { pending })) });
+			}
+
+			if (normalized === '/repair-media' && method === 'POST') {
+				let body: { path?: unknown; contentDid?: unknown; force?: unknown } = {};
+				const rawBody = (await readBoundedText(request).catch(() => '')).trim();
+				if (rawBody) {
+					try {
+						body = JSON.parse(rawBody) as { path?: unknown; contentDid?: unknown; force?: unknown };
+					} catch {
+						return jsonResponse(400, { ok: false, error: 'invalid_json' });
+					}
+				}
+				const requestedPath = typeof body?.path === 'string' ? body.path.trim() : '';
+				let contentDid = typeof body?.contentDid === 'string' ? body.contentDid.trim() : '';
+				if (!contentDid && requestedPath) {
+					contentDid = catalogPaths().metaByPath.get(resolve(requestedPath))?.contentDid ?? '';
+				}
+				cloudStreamTargetCache.clear();
+				catalogCache.signature = '';
+				jsonCache.delete(CATALOG_FILE);
+				const result = await repairCanonicalDids({
+					outDir: OUT,
+					fetchFn: options.fetchFn ?? fetch,
+					force: body?.force === true,
+					...(contentDid ? { targetContentDids: [contentDid] } : {})
+				});
+				catalogCache.signature = '';
+				jsonCache.delete(CATALOG_FILE);
+				return jsonResponse(200, {
+					...result,
+					repaired: result.catalogUpgraded + result.libraryIndexUpgraded > 0
+				});
 			}
 
 			if (normalized === '/media' && (method === 'GET' || method === 'HEAD')) {

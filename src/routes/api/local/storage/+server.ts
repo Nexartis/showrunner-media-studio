@@ -17,20 +17,23 @@ import {
 	type StorageKind,
 	type StorageRole
 } from '$lib/server/storage-locations';
-import { isResponse, localApiError, requireLocalControlPlane } from '../_control-plane';
+import { selectWorkingStorage, workingStorageStatus } from '$lib/server/working-storage';
+import { localApiError, requireLocalOperator } from '../_control-plane';
 
 const NO_STORE = { 'cache-control': 'no-store' } as const;
 
 async function storageStateResponse(extra: Record<string, unknown> = {}, status = 200) {
 	const mounts = await readMountTableAsync();
-	const [locations, discoveredVolumes] = await Promise.all([
+	const [locations, discoveredVolumes, workingStorage] = await Promise.all([
 		listStorageLocationStatusesAsync(mounts),
-		discoverMountedVolumesAsync(mounts)
+		discoverMountedVolumesAsync(mounts),
+		workingStorageStatus()
 	]);
 	return json(
 		{
 			ok: true,
 			...extra,
+			workingStorage,
 			locations,
 			discoveredVolumes,
 			rolesCatalog: STORAGE_ROLE_CATALOG
@@ -40,14 +43,14 @@ async function storageStateResponse(extra: Record<string, unknown> = {}, status 
 }
 
 export const GET: RequestHandler = async (event) => {
-	const context = requireLocalControlPlane(event);
-	if (isResponse(context)) return context;
+	const context = requireLocalOperator(event);
+	if (context instanceof Response) return context;
 	return storageStateResponse();
 };
 
 export const POST: RequestHandler = async (event) => {
-	const context = requireLocalControlPlane(event);
-	if (isResponse(context)) return context;
+	const context = requireLocalOperator(event);
+	if (context instanceof Response) return context;
 
 	let body: Record<string, unknown>;
 	try {
@@ -57,6 +60,21 @@ export const POST: RequestHandler = async (event) => {
 	}
 
 	const action = typeof body.action === 'string' ? body.action.trim() : 'add';
+
+	if (action === 'set_working_storage') {
+		if (typeof body.id !== 'string' || !body.id.trim())
+			return localApiError('storage_id_required', 400, 'Select a storage location.');
+		try {
+			await selectWorkingStorage(body.id.trim());
+			return storageStateResponse();
+		} catch (error) {
+			return localApiError(
+				'working_storage_unavailable',
+				409,
+				error instanceof Error ? error.message : 'Cannot use this location.'
+			);
+		}
+	}
 
 	if (action === 'add') {
 		const pathVal = typeof body.path === 'string' ? body.path : '';
@@ -97,6 +115,7 @@ export const POST: RequestHandler = async (event) => {
 		const id = typeof body.id === 'string' ? body.id.trim() : '';
 		if (!id) return localApiError('storage_id_required', 400, 'Storage id is required.');
 		const res = removeStorageLocationById(id);
+		if (res.error) return localApiError('working_storage_in_use', 409, res.error);
 		invalidateExternalDriveCache();
 		return storageStateResponse({ removed: res.removed });
 	}

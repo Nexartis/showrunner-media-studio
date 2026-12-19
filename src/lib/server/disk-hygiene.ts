@@ -17,10 +17,12 @@ import {
 	readdirSync,
 	readFileSync,
 	readSync,
+	realpathSync,
 	rmSync,
 	statSync,
 	unlinkSync
 } from 'node:fs';
+import { workstationStateDir } from './working-storage-plan.ts';
 import {
 	copyFile as copyFileAsync,
 	mkdir as mkdirAsync,
@@ -100,11 +102,11 @@ const CLOUD_VERIFIED_FILENAME = 'cloud-verified-branded.json';
 const COMP_ID_RE = /^comp-\d{2,}$/u;
 
 function ledgerPath(intakeRoot: string): string {
-	return join(dirname(resolve(intakeRoot)), EVICTED_LEDGER_FILENAME);
+	return join(workstationStateDir(intakeRoot), EVICTED_LEDGER_FILENAME);
 }
 
 function cloudVerifiedPath(intakeRoot: string): string {
-	return join(dirname(resolve(intakeRoot)), CLOUD_VERIFIED_FILENAME);
+	return join(workstationStateDir(intakeRoot), CLOUD_VERIFIED_FILENAME);
 }
 
 export function normalizeTitleCreatorKey(title?: string | null, creator?: string | null): string {
@@ -211,6 +213,24 @@ export function recordCloudVerifiedBranded(
 	});
 }
 
+function canonicalPathKey(filePath: string): string {
+	const resolved = resolve(filePath);
+	const trailing: string[] = [];
+	let cursor = resolved;
+	for (;;) {
+		try {
+			const real = realpathSync(cursor);
+			const combined = trailing.length ? join(real, ...trailing.reverse()) : real;
+			return combined.normalize('NFC');
+		} catch {
+			const parent = dirname(cursor);
+			if (parent === cursor) return resolved.normalize('NFC');
+			trailing.push(basename(cursor));
+			cursor = parent;
+		}
+	}
+}
+
 function walkMp4Files(rootDir: string): Array<{ path: string; size: number; mtimeMs: number }> {
 	const out: Array<{ path: string; size: number; mtimeMs: number }> = [];
 	if (!existsSync(rootDir)) return out;
@@ -274,11 +294,11 @@ function wheelReceipt(outDir: string, compId: string) {
 	if (!COMP_ID_RE.test(compId) || process.env.MEDIA_STUDIO_DISABLE_AUTOPILOT === '1') return null;
 	try {
 		const root = resolve(outDir);
+		if (!statSync(root).isDirectory()) return null;
 		const comp = join(root, compId);
 		const versions = join(root, 'delivery-versions');
 		const collection = join(versions, compId);
-		if (![root, comp, versions, collection].every((path) => lstatSync(path).isDirectory()))
-			return null;
+		if (![comp, versions, collection].every((path) => lstatSync(path).isDirectory())) return null;
 		const state = wheelJson(join(root, 'broadcast-publish-state.json'));
 		const rec = state.records?.[compId];
 		if (
@@ -304,7 +324,12 @@ function wheelReceipt(outDir: string, compId: string) {
 		const deliveryDir = join(collection, version);
 		const filename = `dj-sets-${compId}-${version.slice(0, 12)}-broadcast.mp4`;
 		const delivery = join(deliveryDir, filename);
-		if (rec.masterPath !== delivery || !lstatSync(deliveryDir).isDirectory()) return null;
+		if (
+			typeof rec.masterPath !== 'string' ||
+			canonicalPathKey(rec.masterPath) !== canonicalPathKey(delivery) ||
+			!lstatSync(deliveryDir).isDirectory()
+		)
+			return null;
 		const info = lstatSync(master);
 		const link = lstatSync(delivery);
 		if (
@@ -333,7 +358,8 @@ function wheelReceipt(outDir: string, compId: string) {
 			plan.digest !== rec.planDigest ||
 			(plan.compId !== undefined && plan.compId !== compId) ||
 			matching.length !== 1 ||
-			entry.output !== master ||
+			typeof entry.output !== 'string' ||
+			canonicalPathKey(entry.output) !== canonicalPathKey(master) ||
 			entry.planDigest !== rec.planDigest ||
 			entry.sha256 !== rec.masterSha256 ||
 			entry.bytes !== info.size ||
@@ -442,74 +468,89 @@ async function streamWheelHash(path: string) {
 	return hash.digest('hex');
 }
 
+type ArchiveAndPruneResult = {
+	freedBytes: number;
+	removedFiles: string[];
+	archivedTo: string | null;
+	archiveFailed?: boolean;
+};
+
+const archiveInFlight = new Map<string, Promise<ArchiveAndPruneResult>>();
+
 /** Verify the archived bytes, or the local master when no archive is configured. */
 export async function archiveAndPrunePublishedWheelAsync(
 	outDir: string,
 	compId: string,
 	stillSafe?: () => boolean
-): Promise<{
-	freedBytes: number;
-	removedFiles: string[];
-	archivedTo: string | null;
-	archiveFailed?: boolean;
-}> {
-	const keep = { freedBytes: 0, removedFiles: [], archivedTo: null };
-	const wheel = wheelReceipt(outDir, compId);
-	if (!wheel) return keep;
-	let archivedTo: string | null = null;
-	let tmpMaster: string | undefined;
-	let archiveIntact: (() => boolean) | undefined;
-	try {
-		if (stillSafe && stillSafe() !== true) return keep;
-		const archiveRoot = wheel.needsArchive
-			? getPrimaryStoragePathForRole('published_archive')
-			: null;
-		if (wheel.needsArchive && !archiveRoot) return { ...keep, archiveFailed: true };
-		if (archiveRoot) {
-			const stamp = new Date().toISOString().replace(/[:.]/gu, '-').slice(0, 19);
-			const destDir = join(
-				archiveRoot,
-				'Showrunner-Published-Wheels',
-				`${compId}-${stamp}-${randomUUID()}`
-			);
-			const destMaster = join(destDir, basename(wheel.master));
-			tmpMaster = `${destMaster}.part`;
-			await mkdirAsync(destDir, { recursive: true });
-			await copyFileAsync(wheel.master, tmpMaster);
-			const copied = await statAsync(tmpMaster);
-			if (copied.size !== wheel.info.size || (await streamWheelHash(tmpMaster)) !== wheel.sha256) {
-				throw new Error('wheel_archive_mismatch');
-			}
-			await renameAsync(tmpMaster, destMaster);
-			tmpMaster = undefined;
-			archiveIntact = () => {
-				const current = lstatSync(destMaster);
-				return (
-					current.isFile() &&
-					current.dev === copied.dev &&
-					current.ino === copied.ino &&
-					current.size === copied.size &&
-					current.mtimeMs === copied.mtimeMs
+): Promise<ArchiveAndPruneResult> {
+	const key = `${canonicalPathKey(outDir)}::${compId}`;
+	const existing = archiveInFlight.get(key);
+	if (existing) return existing;
+	const run = (async (): Promise<ArchiveAndPruneResult> => {
+		const keep: ArchiveAndPruneResult = { freedBytes: 0, removedFiles: [], archivedTo: null };
+		const wheel = wheelReceipt(outDir, compId);
+		if (!wheel) return keep;
+		let archivedTo: string | null = null;
+		let tmpMaster: string | undefined;
+		let archiveIntact: (() => boolean) | undefined;
+		try {
+			if (stillSafe && stillSafe() !== true) return keep;
+			const archiveRoot = wheel.needsArchive
+				? getPrimaryStoragePathForRole('published_archive')
+				: null;
+			if (wheel.needsArchive && !archiveRoot) return { ...keep, archiveFailed: true };
+			if (archiveRoot) {
+				const stamp = new Date().toISOString().replace(/[:.]/gu, '-').slice(0, 19);
+				const destDir = join(
+					archiveRoot,
+					'Showrunner-Published-Wheels',
+					`${compId}-${stamp}-${randomUUID()}`
 				);
-			};
-			for (const path of wheel.manifests) {
-				await copyFileAsync(path, join(destDir, basename(path)));
-			}
-			archivedTo = destDir;
-		} else if ((await streamWheelHash(wheel.master)) !== wheel.sha256) return keep;
+				const destMaster = join(destDir, basename(wheel.master));
+				tmpMaster = `${destMaster}.part`;
+				await mkdirAsync(destDir, { recursive: true });
+				await copyFileAsync(wheel.master, tmpMaster);
+				const copied = await statAsync(tmpMaster);
+				if (copied.size !== wheel.info.size || (await streamWheelHash(tmpMaster)) !== wheel.sha256) {
+					throw new Error('wheel_archive_mismatch');
+				}
+				await renameAsync(tmpMaster, destMaster);
+				tmpMaster = undefined;
+				archiveIntact = () => {
+					const current = lstatSync(destMaster);
+					return (
+						current.isFile() &&
+						current.dev === copied.dev &&
+						current.ino === copied.ino &&
+						current.size === copied.size &&
+						current.mtimeMs === copied.mtimeMs
+					);
+				};
+				for (const path of wheel.manifests) {
+					await copyFileAsync(path, join(destDir, basename(path)));
+				}
+				archivedTo = destDir;
+			} else if ((await streamWheelHash(wheel.master)) !== wheel.sha256) return keep;
 
-		// Recheck after every awaited operation has finished and before unlinking.
-		if (
-			(archiveRoot && getPrimaryStoragePathForRole('published_archive') !== archiveRoot) ||
-			(stillSafe && stillSafe() !== true)
-		)
-			return { ...keep, archivedTo };
-		if (archiveIntact && !archiveIntact()) throw new Error('wheel_archive_changed');
-		return { ...removeVerifiedWheel(outDir, compId, wheel), archivedTo };
-	} catch {
-		if (tmpMaster) await rmAsync(tmpMaster, { force: true }).catch(() => {});
-		logger.warn('disk_hygiene_published_wheel_archive_failed', { compId });
-		return { ...keep, archiveFailed: true };
+			// Recheck after every awaited operation has finished and before unlinking.
+			if (
+				(archiveRoot && getPrimaryStoragePathForRole('published_archive') !== archiveRoot) ||
+				(stillSafe && stillSafe() !== true)
+			)
+				return { ...keep, archivedTo };
+			if (archiveIntact && !archiveIntact()) throw new Error('wheel_archive_changed');
+			return { ...removeVerifiedWheel(outDir, compId, wheel), archivedTo };
+		} catch {
+			if (tmpMaster) await rmAsync(tmpMaster, { force: true }).catch(() => {});
+			logger.warn('disk_hygiene_published_wheel_archive_failed', { compId });
+			return { ...keep, archiveFailed: true };
+		}
+	})();
+	archiveInFlight.set(key, run);
+	try {
+		return await run;
+	} finally {
+		if (archiveInFlight.get(key) === run) archiveInFlight.delete(key);
 	}
 }
 
@@ -556,8 +597,9 @@ function collectProtectedCompilationPaths(outDir: string): Set<string> | null {
 			for (const refId of referencedIds) {
 				const catItem = byId.get(refId);
 				if (!catItem) return null;
-				if (catItem.path) protectedPaths.add(resolve(catItem.path));
-				if (catItem?.browserPreview?.path) protectedPaths.add(resolve(catItem.browserPreview.path));
+				if (catItem.path) protectedPaths.add(canonicalPathKey(catItem.path));
+				if (catItem?.browserPreview?.path)
+					protectedPaths.add(canonicalPathKey(catItem.browserPreview.path));
 			}
 		}
 		return protectedPaths;
@@ -612,7 +654,7 @@ export function runDiskHygieneSweep(opts: DiskHygieneSweepOptions): DiskHygieneS
 	const dryRun = opts.dryRun === true || process.env.MEDIA_STUDIO_DISABLE_AUTOPILOT === '1';
 	const external = new Set<string>();
 	for (const path of opts.protectedPaths ?? []) {
-		if (path) external.add(resolve(path));
+		if (path) external.add(canonicalPathKey(path));
 	}
 	const activeSet = new Set<string>(opts.activeCompIds ?? []);
 	const publishedCompIds = readPublishedCompIds(opts.outDir);
@@ -663,7 +705,7 @@ export function runDiskHygieneSweep(opts: DiskHygieneSweepOptions): DiskHygieneS
 		const cloudVerified = readCloudVerifiedBranded(opts.intakeRoot);
 		const verifiedByPath = new Map<string, CloudVerifiedBrandedEntry>();
 		for (const entry of cloudVerified) {
-			if (entry?.brandedPath) verifiedByPath.set(resolve(entry.brandedPath), entry);
+			if (entry?.brandedPath) verifiedByPath.set(canonicalPathKey(entry.brandedPath), entry);
 		}
 
 		const evictedLedgerBatch: Array<{
@@ -673,10 +715,11 @@ export function runDiskHygieneSweep(opts: DiskHygieneSweepOptions): DiskHygieneS
 		}> = [];
 
 		const evictFile = (filePath: string, size: number): boolean => {
-			if (protectedPaths.has(filePath)) return false;
+			const canonical = canonicalPathKey(filePath);
+			if (protectedPaths.has(canonical)) return false;
 			// Protect whole output trees, including files created after the job snapshot.
 			// Walk path components so a sibling with a shared prefix stays independent.
-			for (let path = resolve(filePath); ; path = dirname(path)) {
+			for (let path = canonical; ; path = dirname(path)) {
 				if (external.has(path)) return false;
 				if (path === dirname(path)) break;
 			}
@@ -689,7 +732,7 @@ export function runDiskHygieneSweep(opts: DiskHygieneSweepOptions): DiskHygieneS
 			}
 			currentBytes = Math.max(0, currentBytes - size);
 			freedBytes += size;
-			const meta = verifiedByPath.get(filePath);
+			const meta = verifiedByPath.get(canonical);
 			const did = meta?.contentDid || extractContentDidFromFileName(filePath);
 			if (did || meta?.title) {
 				evictedLedgerBatch.push({
@@ -706,7 +749,7 @@ export function runDiskHygieneSweep(opts: DiskHygieneSweepOptions): DiskHygieneS
 		for (const file of intakeFiles.sort((a, b) => a.mtimeMs - b.mtimeMs)) {
 			if (currentBytes <= limitBytes) break;
 			if (!file.path.includes('/_branded_curated_')) continue;
-			const receipt = verifiedByPath.get(file.path);
+			const receipt = verifiedByPath.get(canonicalPathKey(file.path));
 			if (!receipt?.brandedIdentity || !/^[a-f0-9]{64}$/iu.test(receipt.brandedSha256 ?? '')) continue;
 			try {
 				if (brandedFileIdentity(statSync(file.path)) !== receipt.brandedIdentity) continue;
@@ -726,7 +769,7 @@ export function runDiskHygieneSweep(opts: DiskHygieneSweepOptions): DiskHygieneS
 					: 60 * 60_000;
 			const nowMs = Date.now();
 			const sortedCache = [...cacheFiles]
-				.filter((f) => nowMs - f.mtimeMs >= minAgeMs)
+				.filter((f) => nowMs - Math.floor(f.mtimeMs) >= minAgeMs)
 				.sort((a, b) => a.mtimeMs - b.mtimeMs);
 			for (const file of sortedCache) {
 				if (currentBytes <= limitBytes) break;
@@ -778,7 +821,7 @@ export function readDiskHygienePolicy(intakeRoot: string): {
 	const explicit = process.env.MEDIA_STUDIO_AUTOPILOT_CONFIG_PATH?.trim();
 	const path = explicit
 		? resolve(explicit)
-		: join(dirname(resolve(intakeRoot)), 'showrunner-autopilot.json');
+		: join(workstationStateDir(intakeRoot), 'showrunner-autopilot.json');
 	const defaults = {
 		autoDeletePublishedWheels: DEFAULT_AUTO_DELETE_PUBLISHED_WHEELS,
 		localBrandedCacheLimitGb: DEFAULT_LOCAL_BRANDED_CACHE_LIMIT_GB

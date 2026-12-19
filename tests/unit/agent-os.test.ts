@@ -450,4 +450,34 @@ describe('Agent OS Co-Driving Session Hub & Unified Action Registry', () => {
 		expect(orRes.replyText).toBe('Co-Drive telemetry confirmed via OpenRouter.');
 		expect(orRes.lastReceipt?.tool).toBe('studio_codrive_get_state');
 	});
+
+	it('never bypasses alwaysConfirm actions in autopilot mode and validates branding_start_rebrand filters', async () => {
+		const hub = createTempHub();
+		hub.setDrivingMode('autopilot', 'operator');
+		const ctx = {
+			agentId: 'ext-antigravity',
+			agentLabel: 'Antigravity',
+			transport: 'http-mcp' as const,
+			hub
+		};
+		for (const [tool, args] of [
+			['compiler_delete_compilation', { compId: 'comp-01' }],
+			['settings_storage_manage', { action: 'remove', id: 'work' }],
+			['studio_dev_apply_patch', { workspaceSlug: 'demo', edits: [] }]
+		] as const) {
+			const res = await invokeStudioAction(tool, args, ctx);
+			expect(res.ok, `${tool} should return awaitingApproval`).toBe(true);
+			expect(res.awaitingApproval?.promptId, `${tool} must still require approval in autopilot`).toMatch(/^prm_/);
+		}
+
+		hub.setDrivingMode('codrive', 'operator');
+		const emptyList = await invokeStudioAction('branding_start_rebrand', { sourceShas: [] }, ctx);
+		expect(emptyList.ok).toBe(false);
+		const unfilteredNeedsCorrection = await invokeStudioAction(
+			'branding_start_rebrand',
+			{ includeNeedsCorrection: true },
+			ctx
+		);
+		expect(unfilteredNeedsCorrection.ok).toBe(false);
+	});
 });

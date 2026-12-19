@@ -17,6 +17,7 @@ import {
 } from '$lib/server/agent-os/action-registry';
 import { getAgentOsHub } from '$lib/server/agent-os/session-hub';
 import {
+	scopeAllowsAuthorityTier,
 	verifyAnyAgentOsToken,
 	type VerifiedAgentToken
 } from '$lib/server/agent-os/oauth-store';
@@ -111,6 +112,9 @@ export const GET: RequestHandler = async (event) => {
 	if (ctx instanceof Response) return ctx;
 	const authCheck = authenticateMcpRequest(event.request, event.url.origin);
 	if (!authCheck.ok) return authCheck.response;
+	if (!scopeAllowsAuthorityTier(authCheck.auth.scopes, 'read')) {
+		return rpcError(null, -32003, 'Forbidden: OAuth token lacks required scope "studio:read".', 403);
+	}
 	const accept = (event.request.headers.get('accept') ?? '').toLowerCase();
 	if (accept.includes('text/event-stream') && !accept.includes('application/json')) {
 		return new Response('SSE stream not offered on /api/mcp; use POST JSON-RPC 2.0', {
@@ -124,7 +128,7 @@ export const GET: RequestHandler = async (event) => {
 		{
 			ok: true,
 			name: 'showrunner-media-studio',
-			version: '1.0.0',
+			version: '1.1.0',
 			protocolVersion: MCP_PROTOCOL_VERSION,
 			transport: 'streamable-http',
 			toolCount: tools.length,
@@ -209,7 +213,7 @@ export const POST: RequestHandler = async (event) => {
 				},
 				serverInfo: {
 					name: 'showrunner-media-studio-agent-os',
-					version: '1.0.0'
+					version: '1.1.0'
 				},
 				instructions:
 					'Showrunner Media Studio Live Agent OS. Call studio_codrive_get_state to read real-time operator telemetry (station, selected clip, player timecode, cursor location, hovered target, and live chat), studio_codrive_wait_signal to react to live operator signals, and studio_codrive_* / showrunner_* / branding_* / signal_* / compiler_* / master_* / settings_* / workflow_* tools to co-drive.'
@@ -224,7 +228,8 @@ export const POST: RequestHandler = async (event) => {
 
 		case 'ping':
 			hub.touchAgent({ agentId, label: agentLabel, transport });
-			return rpcResult(body.id, { ok: true, at: new Date().toISOString() });
+			// Strict MCP clients validate ping as EmptyResult. Activity stays in the hub.
+			return rpcResult(body.id, {});
 
 		case 'tools/list':
 			hub.touchAgent({ agentId, label: agentLabel, transport });
@@ -250,6 +255,14 @@ export const POST: RequestHandler = async (event) => {
 			});
 
 		case 'resources/read': {
+			if (!scopeAllowsAuthorityTier(tokenAuth.scopes, 'read')) {
+				return rpcError(
+					body.id,
+					-32003,
+					'Forbidden: OAuth token lacks required scope "studio:read".',
+					403
+				);
+			}
 			const uri = typeof body.params?.uri === 'string' ? body.params.uri : '';
 			const snap = hub.getSnapshot();
 			if (uri === 'studio://codrive/state') {

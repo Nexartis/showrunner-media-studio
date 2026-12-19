@@ -4,16 +4,85 @@
 // Shared atomic file & timeout helpers used across server modules.
 
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { mkdir, rename, rm, writeFile } from 'node:fs/promises';
+import {
+	closeSync,
+	constants,
+	fsyncSync,
+	lstatSync,
+	mkdirSync,
+	openSync,
+	realpathSync,
+	renameSync,
+	rmSync,
+	writeFileSync
+} from 'node:fs';
+import { copyFile, link, lstat, mkdir, open, realpath, rename, rm } from 'node:fs/promises';
 import { dirname } from 'node:path';
 
-export function writeJsonAtomicSync(targetPath: string, data: unknown, mode?: number): void {
-	mkdirSync(dirname(targetPath), { recursive: true });
-	const tmp = `${targetPath}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`;
+// Some SMB volumes cannot link files. Both paths must preserve no-overwrite semantics.
+export async function linkOrCopyExclusive(source: string, destination: string): Promise<void> {
 	try {
-		writeFileSync(tmp, `${JSON.stringify(data, null, 2)}\n`, mode ? { mode } : undefined);
-		renameSync(tmp, targetPath);
+		await link(source, destination);
+	} catch (error) {
+		const code = (error as NodeJS.ErrnoException).code;
+		if (code !== 'EXDEV' && code !== 'ENOTSUP' && code !== 'EOPNOTSUPP' && code !== 'EPERM')
+			throw error;
+		try {
+			await copyFile(source, destination, constants.COPYFILE_EXCL);
+		} catch (copyError) {
+			if ((copyError as NodeJS.ErrnoException).code !== 'EEXIST') {
+				await rm(destination, { force: true }).catch(() => {});
+			}
+			throw copyError;
+		}
+	}
+}
+
+function ignoreUnsupportedFsync(err: unknown): void {
+	const code = (err as NodeJS.ErrnoException | null)?.code;
+	if (code !== 'EINVAL' && code !== 'ENOTSUP' && code !== 'EROFS') throw err;
+}
+
+function resolveLeafSymlinkSync(targetPath: string): string {
+	try {
+		if (lstatSync(targetPath, { throwIfNoEntry: false })?.isSymbolicLink()) {
+			return realpathSync(targetPath);
+		}
+	} catch {
+		// Fall back to original path if symlink target cannot be resolved yet.
+	}
+	return targetPath;
+}
+
+async function resolveLeafSymlink(targetPath: string): Promise<string> {
+	try {
+		if ((await lstat(targetPath)).isSymbolicLink()) {
+			return await realpath(targetPath);
+		}
+	} catch {
+		// Fall back to original path if missing or symlink target cannot be resolved yet.
+	}
+	return targetPath;
+}
+
+export function writeJsonAtomicSync(targetPath: string, data: unknown, mode?: number): void {
+	const destPath = resolveLeafSymlinkSync(targetPath);
+	mkdirSync(dirname(destPath), { recursive: true });
+	const tmp = `${destPath}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`;
+	const payload = `${JSON.stringify(data, null, 2)}\n`;
+	try {
+		const fd = openSync(tmp, 'w', mode);
+		try {
+			writeFileSync(fd, payload);
+			try {
+				fsyncSync(fd);
+			} catch (err) {
+				ignoreUnsupportedFsync(err);
+			}
+		} finally {
+			closeSync(fd);
+		}
+		renameSync(tmp, destPath);
 	} catch (err) {
 		try {
 			rmSync(tmp, { force: true });
@@ -24,12 +93,24 @@ export function writeJsonAtomicSync(targetPath: string, data: unknown, mode?: nu
 	}
 }
 
-export async function writeJsonAtomic(targetPath: string, data: unknown, mode?: number): Promise<void> {
-	await mkdir(dirname(targetPath), { recursive: true });
-	const tmp = `${targetPath}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`;
+export async function writeJsonAtomic(
+	targetPath: string,
+	data: unknown,
+	mode?: number
+): Promise<void> {
+	const destPath = await resolveLeafSymlink(targetPath);
+	await mkdir(dirname(destPath), { recursive: true });
+	const tmp = `${destPath}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`;
+	const payload = `${JSON.stringify(data, null, 2)}\n`;
 	try {
-		await writeFile(tmp, `${JSON.stringify(data, null, 2)}\n`, mode ? { mode } : undefined);
-		await rename(tmp, targetPath);
+		const handle = await open(tmp, 'w', mode);
+		try {
+			await handle.writeFile(payload);
+			await handle.sync().catch(ignoreUnsupportedFsync);
+		} finally {
+			await handle.close();
+		}
+		await rename(tmp, destPath);
 	} catch (err) {
 		await rm(tmp, { force: true }).catch(() => {});
 		throw err;

@@ -9,6 +9,7 @@
 // bearer tokens, cookies, API keys, or multi-GB media files — and restore them
 // cleanly onto a brand-new machine.
 
+import { workstationStateDir } from './working-storage-plan.ts';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
@@ -214,7 +215,7 @@ function resolveStudioVersion(): string {
 	} catch {
 		// ignore
 	}
-	return '1.0.0';
+	return '1.1.0';
 }
 
 function resolveShowCompilerDir(runtimeEnv: Record<string, unknown>): string {
@@ -230,7 +231,7 @@ function resolveBrandingDbPath(runtimeEnv: Record<string, unknown>): string {
 			: '';
 	if (explicit) return resolve(explicit);
 	const intakeRoot = resolveDesktopIntakeRoot();
-	return join(dirname(resolve(intakeRoot)), 'branding-reviews.db');
+	return join(workstationStateDir(intakeRoot), 'branding-reviews.db');
 }
 
 const PORTABLE_SIGNAL_TABLES = [
@@ -456,7 +457,7 @@ export function exportStudioProfileBundle(
 
 	let watermarkPngBase64: string | null = null;
 	try {
-		const watermarkPath = join(dirname(resolve(intakeRoot)), 'brand-watermark.png');
+		const watermarkPath = join(workstationStateDir(intakeRoot), 'brand-watermark.png');
 		if (existsSync(watermarkPath)) {
 			const buf = readFileSync(watermarkPath);
 			if (buf.length > 0 && buf.length <= 4 * 1024 * 1024) {
@@ -627,7 +628,7 @@ export function importStudioProfileBundle(
 	let backupPath: string | null;
 	try {
 		const intakeRoot = resolveDesktopIntakeRoot();
-		const backupDir = join(dirname(resolve(intakeRoot)), 'profile-backups');
+		const backupDir = join(workstationStateDir(intakeRoot), 'profile-backups');
 		mkdirSync(backupDir, { recursive: true });
 		const stamp = new Date().toISOString().replaceAll(/[:.]/gu, '-');
 		backupPath = join(backupDir, `pre-import-${stamp}.json`);
@@ -856,7 +857,7 @@ export function importStudioProfileBundle(
 			try {
 				const buf = Buffer.from(payload.branding.watermarkPngBase64, 'base64');
 				if (buf.length > 0 && buf.length <= 4 * 1024 * 1024) {
-					const dest = join(dirname(resolve(intakeRoot)), 'brand-watermark.png');
+					const dest = join(workstationStateDir(intakeRoot), 'brand-watermark.png');
 					mkdirSync(dirname(dest), { recursive: true });
 					writeFileSync(dest, buf, { mode: 0o600 });
 				}

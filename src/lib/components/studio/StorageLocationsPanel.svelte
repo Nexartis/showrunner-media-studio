@@ -10,6 +10,16 @@
 		StorageRoleMeta
 	} from '$lib/server/storage-locations';
 
+	type WorkingStorageStatus = {
+		activeId: string | null;
+		activePath: string | null;
+		selectedId: string | null;
+		selectedPath: string | null;
+		online: boolean;
+		restartRequired: boolean;
+	};
+	let workingStorage = $state<WorkingStorageStatus | null>(null);
+	let confirmWorkingId = $state<string | null>(null);
 	let locations = $state<StorageLocationStatus[]>([]);
 	let discoveredVolumes = $state<DiscoveredVolume[]>([]);
 	let rolesCatalog = $state<StorageRoleMeta[]>([]);
@@ -40,6 +50,7 @@
 				locations?: StorageLocationStatus[];
 				discoveredVolumes?: DiscoveredVolume[];
 				rolesCatalog?: StorageRoleMeta[];
+				workingStorage?: WorkingStorageStatus | null;
 				message?: string;
 				error?: string;
 			};
@@ -50,6 +61,7 @@
 			locations = data.locations ?? [];
 			discoveredVolumes = data.discoveredVolumes ?? [];
 			rolesCatalog = data.rolesCatalog ?? [];
+			workingStorage = data.workingStorage ?? null;
 		} catch (err) {
 			statusError = err instanceof Error ? err.message : 'Could not load storage locations.';
 		} finally {
@@ -69,9 +81,11 @@
 				locations?: StorageLocationStatus[];
 				discoveredVolumes?: DiscoveredVolume[];
 				rolesCatalog?: StorageRoleMeta[];
+				workingStorage?: WorkingStorageStatus | null;
 				message?: string;
 				error?: string;
 			};
+			if (data.workingStorage) workingStorage = data.workingStorage;
 			if (Array.isArray(data.locations)) locations = data.locations;
 			if (Array.isArray(data.discoveredVolumes)) discoveredVolumes = data.discoveredVolumes;
 			if (Array.isArray(data.rolesCatalog)) rolesCatalog = data.rolesCatalog;
@@ -79,7 +93,10 @@
 				ok: res.ok && Boolean(data.ok),
 				data: res.ok
 					? data
-					: { ...data, message: data.message ?? data.error ?? `Request failed (HTTP ${res.status}).` }
+					: {
+							...data,
+							message: data.message ?? data.error ?? `Request failed (HTTP ${res.status}).`
+						}
 			};
 		} catch (err) {
 			return {
@@ -88,6 +105,19 @@
 					message: err instanceof Error ? err.message : 'Network error updating storage.'
 				}
 			};
+		}
+	}
+
+	async function selectWorkingStorage(loc: StorageLocationStatus) {
+		busyId = loc.id;
+		statusError = '';
+		statusNotice = '';
+		try {
+			const { ok, data } = await postStorage({ action: 'set_working_storage', id: loc.id });
+			if (!ok) statusError = data.message ?? data.error ?? 'Working storage could not be verified.';
+			else confirmWorkingId = null;
+		} finally {
+			busyId = null;
 		}
 	}
 
@@ -267,9 +297,8 @@
 		<div>
 			<h2 class="storage-title">Storage Locations</h2>
 			<p class="storage-desc">
-				Attach external drives, SMB network shares, or local folders and choose what Showrunner Media
-				Studio uses each volume for — media library browsing or automatic archive of published
-				broadcast wheels.
+				Connect a local folder, external drive or network share. Library browsing and published
+				archives can use separate locations.
 			</p>
 		</div>
 		<div class="storage-head-actions">
@@ -283,6 +312,31 @@
 			</button>
 		</div>
 	</div>
+
+	{#if workingStorage}
+		<div class="location-card" data-testid="working-storage">
+			<h3 class="location-name">Working storage for all workflows</h3>
+			<span class="mono path-text"
+				>{workingStorage.activePath ?? 'Default workstation folders'}</span
+			>
+			<p class="storage-desc">
+				Downloads, previews, branded videos, imports, research, analysis, render files and
+				compilations use this location. Settings, credentials and databases stay on this computer.
+			</p>
+			{#if !workingStorage.online}
+				<p class="storage-alert error" role="alert">
+					Working storage is unavailable. Reconnect the volume to resume media work. Studio will not
+					switch drives automatically.
+				</p>
+			{/if}
+			{#if workingStorage.restartRequired}
+				<p class="storage-alert ok" role="status">
+					Restart Studio to use <span class="mono path-text">{workingStorage.selectedPath}</span>.
+					Finish any running jobs first.
+				</p>
+			{/if}
+		</div>
+	{/if}
 
 	{#if statusError}
 		<p class="storage-alert error" role="alert">{statusError}</p>
@@ -326,11 +380,12 @@
 			<p class="empty-note" role="status">Scanning storage locations…</p>
 		{:else if locations.length === 0}
 			<p class="empty-note">
-				No custom storage locations configured yet. Add a detected volume above or register a local/NAS
-				path below.
+				No custom storage locations configured yet. Add a detected volume above or register a
+				local/NAS path below.
 			</p>
 		{/if}
 		{#each locations as loc (loc.id)}
+			{@const pinned = loc.id === workingStorage?.activeId || loc.id === workingStorage?.selectedId}
 			<article class="location-card" class:disabled={!loc.enabled}>
 				<div class="location-top">
 					<div class="location-identity">
@@ -341,6 +396,20 @@
 						<h3 class="location-name">{loc.label}</h3>
 					</div>
 					<div class="location-actions">
+						{#if workingStorage && loc.enabled && loc.online}
+							{#if loc.id === workingStorage.selectedId}
+								<span class="kind-pill"
+									>{workingStorage.restartRequired ? 'After restart' : 'Working storage'}</span
+								>
+							{:else if confirmWorkingId !== loc.id}
+								<button
+									type="button"
+									class="btn-secondary"
+									disabled={isMutating}
+									onclick={() => (confirmWorkingId = loc.id)}>Use for all workflows</button
+								>
+							{/if}
+						{/if}
 						{#if !loc.online && loc.smbUrl}
 							<button
 								type="button"
@@ -354,7 +423,7 @@
 						<button
 							type="button"
 							class="btn-secondary"
-							disabled={isMutating}
+							disabled={isMutating || pinned}
 							onclick={() => void toggleLocationEnabled(loc)}
 						>
 							{loc.enabled ? 'Pause' : 'Enable'}
@@ -380,7 +449,7 @@
 							<button
 								type="button"
 								class="btn-secondary"
-								disabled={isMutating}
+								disabled={isMutating || pinned}
 								onclick={() => (confirmRemoveId = loc.id)}
 							>
 								Remove
@@ -389,6 +458,27 @@
 					</div>
 				</div>
 
+				{#if confirmWorkingId === loc.id}
+					<p class="storage-desc">
+						Studio will test this location and use a dedicated folder after restart. Existing files
+						stay where they are. Transfer any projects you need before switching.
+					</p>
+					<div class="location-actions">
+						<button
+							type="button"
+							class="btn-primary"
+							disabled={isMutating || !loc.online || !loc.enabled}
+							onclick={() => void selectWorkingStorage(loc)}
+							>{busyId === loc.id ? 'Testing…' : 'Test and save'}</button
+						>
+						<button
+							type="button"
+							class="btn-secondary"
+							disabled={isMutating}
+							onclick={() => (confirmWorkingId = null)}>Cancel</button
+						>
+					</div>
+				{/if}
 				<div class="location-paths">
 					<span class="mono path-text">{loc.path}</span>
 					{#if loc.smbUrl}
@@ -406,7 +496,9 @@
 								></div>
 							</div>
 							<span class="cap-text">
-								{formatBytes(loc.freeBytes)} free · {formatBytes(loc.usedBytes)} / {formatBytes(loc.totalBytes)}
+								{formatBytes(loc.freeBytes)} free · {formatBytes(loc.usedBytes)} / {formatBytes(
+									loc.totalBytes
+								)}
 								({pctUsed}% used)
 							</span>
 						</div>
@@ -507,8 +599,8 @@
 		<div class="smb-connect-box">
 			<h3 class="sub-heading">Connect New Network Share (macOS SMB)</h3>
 			<p class="smb-desc">
-				Opens macOS Finder&apos;s native sign-in window so your NAS credentials stay in Apple Keychain.
-				Once mounted, click <strong>Refresh Volumes</strong> above to assign roles.
+				Opens macOS Finder&apos;s native sign-in window so your NAS credentials stay in Apple
+				Keychain. Once mounted, click <strong>Refresh Volumes</strong> above to assign roles.
 			</p>
 			<form
 				class="smb-connect-row"

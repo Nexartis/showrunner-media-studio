@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Nexartis, LLC. All rights reserved.
 
 import { createHash } from 'node:crypto';
-import { statSync, existsSync, linkSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { statSync, existsSync, linkSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -250,5 +250,37 @@ describe('disk-hygiene automated post-publish and cache-cap management', () => {
 		expect(res.showrunnerCacheEvicted).toBe(1);
 		expect(existsSync(staleCached)).toBe(false);
 		expect(existsSync(freshHydrated)).toBe(true);
+	});
+
+	it('protects compilation clips referenced via symlink alias and NFD/NFC path variants', () => {
+		const cacheDir = join(outDir, 'showrunner-cache');
+		mkdirSync(cacheDir, { recursive: true });
+		const aliasCache = join(root, 'cache-alias');
+		symlinkSync(cacheDir, aliasCache, 'dir');
+
+		const nameNfc = 'Café-clip.mp4'.normalize('NFC');
+		const realFile = join(cacheDir, nameNfc);
+		writeFileSync(realFile, Buffer.alloc(16_384, 7));
+		const oldTime = new Date(Date.now() - 2 * 60 * 60_000);
+		utimesSync(realFile, oldTime, oldTime);
+
+		writeFileSync(
+			join(outDir, 'catalog-v2.json'),
+			JSON.stringify({ items: [{ id: 'clip-1', path: join(aliasCache, nameNfc.normalize('NFD')) }] })
+		);
+		writeFileSync(
+			join(outDir, 'state-v2.json'),
+			JSON.stringify({ comps: [{ id: 'comp-01', items: [{ id: 'clip-1', kind: 'clip' }] }] })
+		);
+
+		const res = runDiskHygieneSweep({
+			intakeRoot,
+			outDir,
+			autoDeletePublishedWheels: false,
+			localBrandedCacheLimitGb: 0.000001,
+			minShowrunnerCacheAgeMs: 0
+		});
+		expect(res.showrunnerCacheEvicted).toBe(0);
+		expect(existsSync(realFile)).toBe(true);
 	});
 });

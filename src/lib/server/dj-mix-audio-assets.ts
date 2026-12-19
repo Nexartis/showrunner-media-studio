@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
+import { linkOrCopyExclusive } from './atomic-file.ts';
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdir, open, readdir, readFile, unlink, lstat, link } from 'node:fs/promises';
+import { mkdir, open, readdir, readFile, unlink, lstat } from 'node:fs/promises';
 import { basename, join, resolve } from 'node:path';
 import { custodyLocalAudioSource, audioMediaTypeForFileName } from './intake/audio-source-node.ts';
 import { DjMixImportError, type DjMixImportSource } from './dj-mix-import.ts';
@@ -157,7 +158,7 @@ export function createDjMixAudioAssetService(options: DjMixAudioAssetOptions) {
 					} finally {
 						await handle.close();
 					}
-					await link(pending, manifest);
+					await linkOrCopyExclusive(pending, manifest);
 				} catch (error) {
 					if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
 					return verify(JSON.parse(await readFile(manifest, 'utf8')));

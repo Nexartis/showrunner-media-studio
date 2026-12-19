@@ -59,11 +59,24 @@
 		event.stopPropagation();
 		const target = tabs[nextIndex];
 		if (!target) return;
-		onSelect(target.id);
+		// Switching tabs can query the network or scan a mounted volume.
+		// Move focus first. Native button activation handles Enter and Space.
 		const buttons = tablistEl?.querySelectorAll<HTMLButtonElement>('button[role="tab"]');
-		buttons?.[nextIndex]?.focus();
+		buttons?.[nextIndex]?.focus({ preventScroll: true });
+		buttons?.[nextIndex]?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
 	}
 
+	$effect(() => {
+		const id = activeId;
+		const list = tablistEl;
+		if (!list || !id) return;
+		const frame = requestAnimationFrame(() =>
+			list
+				.querySelector('[aria-selected="true"]')
+				?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+		);
+		return () => cancelAnimationFrame(frame);
+	});
 	const showCodrive = $derived(!hideCodrive && Boolean(shellCtx?.codriveAvailable));
 	const codriveOpen = $derived(Boolean(shellCtx?.codriveOpen));
 	const codriveAgentConnected = $derived(Boolean(shellCtx?.codriveAgentConnected));
@@ -217,6 +230,7 @@
 	}
 
 	.wh-tabs {
+		scroll-padding-inline: 6px;
 		display: inline-flex;
 		align-items: center;
 		gap: 2px;
@@ -238,7 +252,7 @@
 		align-items: center;
 		gap: var(--space-1);
 		white-space: nowrap;
-		height: 26px;
+		height: 30px;
 		padding: 0 var(--space-3);
 		border-radius: var(--radius-md);
 		border: 1px solid transparent;
@@ -260,15 +274,26 @@
 	}
 
 	.wh-tab.active {
+		position: relative;
 		background: var(--color-accent-interactive-soft);
 		border-color: var(--color-accent-interactive-border);
 		color: var(--color-accent-interactive);
 		font-weight: var(--weight-semibold);
 	}
 
+	.wh-tab.active::after {
+		content: '';
+		position: absolute;
+		bottom: 0;
+		left: 18%;
+		right: 18%;
+		height: 2px;
+		background: currentColor;
+		border-radius: var(--radius-full);
+	}
 	.wh-tab:focus-visible {
 		outline: var(--focus-ring-width) solid var(--focus-ring-color);
-		outline-offset: 1px;
+		outline-offset: -2px;
 	}
 
 	.wh-tab-badge {
@@ -540,6 +565,15 @@
 		.wh-right { flex: 1 1 auto; justify-content: space-between; }
 	}
 
+	@media (forced-colors: active) {
+		.wh-tab.active {
+			border: 2px solid ButtonText;
+		}
+		.wh-tab:focus-visible {
+			outline: 2px dashed Highlight;
+			outline-offset: -4px;
+		}
+	}
 	@media print {
 		.workspace-header {
 			display: none !important;

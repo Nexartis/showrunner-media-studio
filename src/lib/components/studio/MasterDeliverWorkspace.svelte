@@ -96,7 +96,10 @@
 		initialTab?: MasterTab;
 		showrunnerBaseUrl?: string | null;
 		showrunnerName?: string | null;
-		onNavigateStation?: (station: string, options?: { finalReview?: boolean; projectId?: string; tab?: string }) => void;
+		onNavigateStation?: (
+			station: string,
+			options?: { finalReview?: boolean; projectId?: string; tab?: string }
+		) => void;
 		onOpenCodrive?: (prefillPrompt?: string) => void;
 		embedded?: boolean;
 	}
@@ -110,7 +113,9 @@
 	}: Props = $props();
 
 	const showrunnerPlaylistsUrl = $derived(
-		showrunnerBaseUrl ? `${showrunnerBaseUrl.replace(/\/+$/u, '')}/showrunner/playlists/builder` : null
+		showrunnerBaseUrl
+			? `${showrunnerBaseUrl.replace(/\/+$/u, '')}/showrunner/playlists/builder`
+			: null
 	);
 
 	let activeTab = $derived<MasterTab>(initialTab);
@@ -178,7 +183,8 @@
 						playlistDid: record.playlistDid ?? null,
 						wheelContentDid: record.wheelContentDid ?? null,
 						channelId: record.channelId ?? null,
-						hlsReady: record.phase === 'ready_for_broadcast' || record.phase === 'published_to_broadcaster'
+						hlsReady:
+							record.phase === 'ready_for_broadcast' || record.phase === 'published_to_broadcaster'
 					}
 				: null,
 			qcSignoff: signoff
@@ -353,11 +359,7 @@
 			void refresh();
 		} else if (cmd.type === 'select_item') {
 			const targetId =
-				typeof p.compId === 'string'
-					? p.compId
-					: typeof p.itemId === 'string'
-						? p.itemId
-						: '';
+				typeof p.compId === 'string' ? p.compId : typeof p.itemId === 'string' ? p.itemId : '';
 			if (targetId) {
 				if (!plan) {
 					pendingSelectCompId = targetId;
@@ -513,7 +515,8 @@
 					{:else}
 						<button
 							type="button"
-							class={brandedSummary.pendingUploadCount > 0 || brandedSummary.pendingApprovalCount > 0
+							class={brandedSummary.pendingUploadCount > 0 ||
+							brandedSummary.pendingApprovalCount > 0
 								? 'btn-primary'
 								: 'btn-ghost'}
 							data-oaei-target="master-upload-branded-btn"
@@ -536,7 +539,9 @@
 			</div>
 			{#if displayJob && (activeJob?.status === 'running' || displayJob.counts.failed > 0)}
 				<div class="sync-items">
-					{#each displayJob.items.filter((i) => !['queued', 'already_synced'].includes(i.phase)).slice(0, 6) as item (item.sourceSha256)}
+					{#each displayJob.items
+						.filter((i) => !['queued', 'already_synced'].includes(i.phase))
+						.slice(0, 6) as item (item.sourceSha256)}
 						<div class="sync-item-row" class:err={item.phase === 'failed'}>
 							<span class="sync-item-title">{item.title} · {item.artist}</span>
 							<span class="sync-item-state">
@@ -568,10 +573,10 @@
 			<p class="empty" role="status">Loading final review status…</p>
 		{:else if !plan || plan.comps.length === 0}
 			<div class="empty">
-				<h3>No Broadcast Compilations to Review</h3>
-				<p>Build and render a broadcast show in <strong>Show Compiler</strong> first.</p>
+				<h2>Your first review starts in Show Compiler</h2>
+				<p>Render a compilation to review the master and collect sign-off here.</p>
 				<button type="button" class="btn-primary" onclick={() => onNavigateStation?.('compiler')}>
-					Go to Show Compiler
+					Open Show Compiler
 				</button>
 			</div>
 		{:else}
@@ -582,7 +587,12 @@
 			>
 				{#if plan.programming.issues.length > 0}
 					<div class="audit-banner warn" role="status">
-						<strong>Programming Advisory Notes ({plan.programming.issues.length} note{plan.programming.issues.length === 1 ? '' : 's'} · non-blocking)</strong>
+						<strong
+							>Programming Advisory Notes ({plan.programming.issues.length} note{plan.programming
+								.issues.length === 1
+								? ''
+								: 's'} · non-blocking)</strong
+						>
 						<ul>
 							{#each plan.programming.issues.slice(0, 6) as issue, idx (`${issue.code}-${idx}`)}
 								<li><code>{issue.code}</code> — {issue.message}</li>
@@ -591,7 +601,10 @@
 					</div>
 				{:else}
 					<div class="audit-banner ok" role="status">
-						<strong>Programming Intelligence Clear</strong> — balanced across {plan.comps.length} show{plan.comps.length === 1 ? '' : 's'}.
+						<strong>Programming Intelligence Clear</strong> — balanced across {plan.comps.length} show{plan
+							.comps.length === 1
+							? ''
+							: 's'}.
 					</div>
 				{/if}
 
@@ -600,8 +613,10 @@
 						{@const master = comp.broadcastMaster}
 						{@const pub = broadcastRecords[comp.compId] ?? null}
 						{@const signoff = getSignoff(comp)}
-						{@const bothApproved = signoff.operatorDecision === 'approved' && signoff.curatorDecision === 'approved'}
-						{@const issueCount = comp.technicalIssues.length + (comp.deliveryReadiness.issues?.length ?? 0)}
+						{@const bothApproved =
+							signoff.operatorDecision === 'approved' && signoff.curatorDecision === 'approved'}
+						{@const issueCount =
+							comp.technicalIssues.length + (comp.deliveryReadiness.issues?.length ?? 0)}
 						<article
 							class="review-card"
 							data-oaei-target="master-review-card"
@@ -612,11 +627,17 @@
 									<h3>{comp.compId} · {comp.title || comp.name}</h3>
 									<p class="review-sub">
 										{formatDuration(comp.runtimeSeconds)}
-										{#if comp.plan?.digest} · Plan <code>#{comp.plan.digest.slice(0, 8)}</code>{/if}
-										{#if master} · {master.integratedLufs.toFixed(1)} LUFS / {master.truePeakDbtp.toFixed(1)} dBTP{/if}
+										{#if comp.plan?.digest}
+											· Plan <code>#{comp.plan.digest.slice(0, 8)}</code>{/if}
+										{#if master}
+											· {master.integratedLufs.toFixed(1)} LUFS / {master.truePeakDbtp.toFixed(1)} dBTP{/if}
 									</p>
 								</div>
-								<span class="review-pill" class:ok={bothApproved && comp.matchesRender} class:warn={!bothApproved}>
+								<span
+									class="review-pill"
+									class:ok={bothApproved && comp.matchesRender}
+									class:warn={!bothApproved}
+								>
 									{bothApproved ? 'Dual QC Approved' : 'Awaiting QC Sign-off'}
 								</span>
 							</header>
@@ -624,7 +645,13 @@
 							<dl class="custody-facts">
 								<div>
 									<dt>Master Render</dt>
-									<dd>{comp.matchesRender && master?.profileCurrent ? 'Verified current' : comp.matchesRender ? 'Rendered (needs master)' : 'Pending render'}</dd>
+									<dd>
+										{comp.matchesRender && master?.profileCurrent
+											? 'Verified current'
+											: comp.matchesRender
+												? 'Rendered (needs master)'
+												: 'Pending render'}
+									</dd>
 								</div>
 								<div>
 									<dt>Broadcast Status</dt>
@@ -724,8 +751,7 @@
 								rows="2"
 								placeholder="QC / mastering sign-off notes (included in OCME handoff JSON)…"
 								value={signoff.notes}
-								oninput={(e) => updateSignoff(comp, { notes: e.currentTarget.value })}
-							></textarea>
+								oninput={(e) => updateSignoff(comp, { notes: e.currentTarget.value })}></textarea>
 
 							{#if previewingCompId === comp.compId && comp.matchesRender}
 								<!-- svelte-ignore a11y_click_events_have_key_events -->
@@ -797,7 +823,11 @@
 								{#if comp.plan}
 									<a
 										class="btn-link"
-										href={showCompilerApi.showrunnerCsvUrl(comp.compId, plan.revision, comp.plan.digest)}
+										href={showCompilerApi.showrunnerCsvUrl(
+											comp.compId,
+											plan.revision,
+											comp.plan.digest
+										)}
 									>
 										Showrunner CSV
 									</a>
@@ -819,10 +849,10 @@
 		<p class="empty" role="status">Loading broadcast wheels…</p>
 	{:else if !plan || plan.comps.length === 0}
 		<div class="empty">
-			<h3>No Broadcast Wheels Found</h3>
-			<p>Open <strong>Show Compiler</strong> to build, audit, and master your weekly broadcast wheels.</p>
+			<h2>No masters to deliver yet</h2>
+			<p>Create a master in <strong>Show Compiler</strong>, then check its delivery status here.</p>
 			<button type="button" class="btn-primary" onclick={() => onNavigateStation?.('compiler')}>
-				Go to Show Compiler
+				Open Show Compiler
 			</button>
 		</div>
 	{:else}
@@ -830,7 +860,9 @@
 			<h2 class="sr-only">Broadcast Wheels and Delivery</h2>
 			{#each plan.comps as comp (comp.compId)}
 				{@const master = comp.broadcastMaster}
-				{@const ready = Boolean(comp.matchesRender && master?.profileCurrent && comp.deliveryReadiness.ok)}
+				{@const ready = Boolean(
+					comp.matchesRender && master?.profileCurrent && comp.deliveryReadiness.ok
+				)}
 				{@const isMastered = Boolean(comp.matchesRender && master?.profileCurrent)}
 				{@const pkg = deliveries[comp.compId]}
 				{@const bcast = broadcastRecords[comp.compId]}
@@ -839,94 +871,106 @@
 					data-oaei-target="master-delivery-card"
 					data-oaei-item-id={comp.compId}
 				>
-				<DeliveryPanel
-					title={`${comp.compId} · ${comp.title || comp.name}`}
-					status={bcast?.phase === 'published_to_broadcaster' || bcast?.phase === 'ready_for_broadcast'
-						? 'Broadcast live'
-						: ready
-							? 'Broadcast ready'
-							: comp.matchesRender
-								? 'Needs DID/master check'
-								: 'Needs render'}
-					statusTone={bcast?.phase === 'published_to_broadcaster' ||
-					bcast?.phase === 'ready_for_broadcast' ||
-					ready
-						? 'ok'
-						: bcast?.phase === 'failed'
-							? 'danger'
-							: comp.matchesRender
-								? 'warn'
-								: 'neutral'}
-					items={[
-						{ label: 'Runtime', value: formatDuration(comp.runtimeSeconds) },
-						{
-							label: 'Broadcast master',
-							value: master
-								? `${master.integratedLufs.toFixed(1)} LUFS · ${master.truePeakDbtp.toFixed(1)} dBTP`
-								: 'Not mastered'
-						},
-						{
-							label: 'Delivery DIDs',
-							value: comp.deliveryReadiness.ok
-								? 'All registered works verified'
-								: `${comp.deliveryReadiness.issues?.length ?? 1} metadata finding(s)`
-						},
-						...(bcast
-							? [
-									{
-										label: 'Broadcaster',
-										value: `${bcast.phase}${bcast.channelName ? ` · ${bcast.channelName}` : ''}`
-									}
-								]
-							: []),
-						...(pkg ? [{ label: 'Package version', value: pkg.version.slice(0, 16) }] : [])
-					]}
-					primaryLabel={!isMastered
-						? 'Render in Show Compiler →'
-						: busyCompId === comp.compId
-							? 'Preparing…'
-							: 'Prepare Local Delivery Package'}
-					disabled={busyCompId === comp.compId}
-					onPrimary={() => {
-						if (!isMastered) {
-							onNavigateStation?.('compiler');
-							return;
-						}
-						void preparePackage(comp.compId, comp.plan?.digest);
-					}}
-				>
-					{#if pkg}
-						<div class="pkg-links">
-							<div class="pkg-path-row">
-								<input type="text" readonly value={pkg.masterPath} aria-label="Broadcast master path" />
-								<button
-									type="button"
-									class="btn-ghost"
-									onclick={async () => {
-										try {
-											await navigator.clipboard.writeText(pkg.masterPath);
-											statusMessage = `Copied master path for ${comp.compId}.`;
-										} catch {
-											statusMessage = 'Copy failed — select path manually.';
+					<DeliveryPanel
+						title={`${comp.compId} · ${comp.title || comp.name}`}
+						status={bcast?.phase === 'published_to_broadcaster' ||
+						bcast?.phase === 'ready_for_broadcast'
+							? 'Broadcast live'
+							: ready
+								? 'Broadcast ready'
+								: comp.matchesRender
+									? 'Needs DID/master check'
+									: 'Needs render'}
+						statusTone={bcast?.phase === 'published_to_broadcaster' ||
+						bcast?.phase === 'ready_for_broadcast' ||
+						ready
+							? 'ok'
+							: bcast?.phase === 'failed'
+								? 'danger'
+								: comp.matchesRender
+									? 'warn'
+									: 'neutral'}
+						items={[
+							{ label: 'Runtime', value: formatDuration(comp.runtimeSeconds) },
+							{
+								label: 'Broadcast master',
+								value: master
+									? `${master.integratedLufs.toFixed(1)} LUFS · ${master.truePeakDbtp.toFixed(1)} dBTP`
+									: 'Not mastered'
+							},
+							{
+								label: 'Delivery DIDs',
+								value: comp.deliveryReadiness.ok
+									? 'All registered works verified'
+									: `${comp.deliveryReadiness.issues?.length ?? 1} metadata finding(s)`
+							},
+							...(bcast
+								? [
+										{
+											label: 'Broadcaster',
+											value: `${bcast.phase}${bcast.channelName ? ` · ${bcast.channelName}` : ''}`
 										}
-									}}
+									]
+								: []),
+							...(pkg ? [{ label: 'Package version', value: pkg.version.slice(0, 16) }] : [])
+						]}
+						primaryLabel={!isMastered
+							? 'Render in Show Compiler →'
+							: busyCompId === comp.compId
+								? 'Preparing…'
+								: 'Prepare Local Delivery Package'}
+						disabled={busyCompId === comp.compId}
+						onPrimary={() => {
+							if (!isMastered) {
+								onNavigateStation?.('compiler');
+								return;
+							}
+							void preparePackage(comp.compId, comp.plan?.digest);
+						}}
+					>
+						{#if pkg}
+							<div class="pkg-links">
+								<div class="pkg-path-row">
+									<input
+										type="text"
+										readonly
+										value={pkg.masterPath}
+										aria-label="Broadcast master path"
+									/>
+									<button
+										type="button"
+										class="btn-ghost"
+										onclick={async () => {
+											try {
+												await navigator.clipboard.writeText(pkg.masterPath);
+												statusMessage = `Copied master path for ${comp.compId}.`;
+											} catch {
+												statusMessage = 'Copy failed — select path manually.';
+											}
+										}}
+									>
+										Copy
+									</button>
+								</div>
+								<div>
+									<a href={pkg.playlistUrl}>Download CSV</a> ·
+									<a href={pkg.cuesUrl}>Download Cue JSON</a>
+								</div>
+							</div>
+						{:else if comp.plan}
+							<div class="pkg-links">
+								<a
+									href={showCompilerApi.showrunnerCsvUrl(
+										comp.compId,
+										plan.revision,
+										comp.plan.digest
+									)}
 								>
-									Copy
-								</button>
+									Download Showrunner CSV
+								</a>
 							</div>
-							<div>
-								<a href={pkg.playlistUrl}>Download CSV</a> ·
-								<a href={pkg.cuesUrl}>Download Cue JSON</a>
-							</div>
-						</div>
-					{:else if comp.plan}
-						<div class="pkg-links">
-							<a href={showCompilerApi.showrunnerCsvUrl(comp.compId, plan.revision, comp.plan.digest)}>
-								Download Showrunner CSV
-							</a>
-						</div>
-					{/if}
-				</DeliveryPanel>
+						{/if}
+					</DeliveryPanel>
 				</div>
 			{/each}
 		</section>
@@ -1022,7 +1066,19 @@
 	.pkg-links a {
 		color: var(--color-accent-interactive);
 	}
+	.empty h2 {
+		font-size: var(--text-lg);
+		font-weight: var(--weight-semibold);
+		line-height: 1.3;
+	}
+	.empty p {
+		color: var(--color-text-secondary);
+		font-size: var(--text-sm);
+		line-height: 1.55;
+		margin: 0.6rem 0 1.2rem;
+	}
 	.empty {
+		width: min(100% - 2rem, 34rem);
 		margin: 2rem auto;
 		padding: 1.5rem;
 		max-width: 520px;

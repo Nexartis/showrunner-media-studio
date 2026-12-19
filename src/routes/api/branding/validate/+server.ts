@@ -7,7 +7,10 @@ import { projectBrandingReviewList, validateBrandingReviews } from '$lib/server/
 import { requireLocalControlPlane } from '../../local/_control-plane';
 
 const validateSchema = z.object({
-	sourceShas: z.array(z.string().regex(/^[a-f0-9]{64}$/)).optional()
+	sourceShas: z
+		.array(z.string().regex(/^[a-f0-9]{64}$/))
+		.min(1)
+		.optional()
 });
 
 export const POST: RequestHandler = async (event) => {

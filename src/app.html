@@ -24,7 +24,7 @@
 		<meta property="og:title" content="Showrunner Media Studio — Broadcast Compilation Engine" />
 		<meta
 			property="og:description"
-			content="High-fidelity video compilation, automated transition rendering, timecode synchronization, and verifiable creator asset pipeline powered by Nexartis."
+			content="Preview submissions, verify credits and build a running order for review."
 		/>
 		<meta property="og:image" content="https://studio.musicvideoshow.ai/og-image.png" />
 		<meta property="og:image:width" content="1200" />
@@ -42,7 +42,7 @@
 		<meta name="twitter:title" content="Showrunner Media Studio — Broadcast Compilation Engine" />
 		<meta
 			name="twitter:description"
-			content="High-fidelity video compilation, automated transition rendering, timecode synchronization, and verifiable creator asset pipeline powered by Nexartis."
+			content="Preview submissions, verify credits and build a running order for review."
 		/>
 		<meta name="twitter:image" content="https://studio.musicvideoshow.ai/og-image.png" />
 
@@ -58,7 +58,6 @@
 				"publisher": { "@type": "Organization", "name": "Nexartis, LLC" }
 			}
 		</script>
-
 
 		<!-- Pre-CSS boot splash — the SINGLE sanctioned inline-colour exception.
 		     tokens.css is not loaded at first paint, so this block inlines the
@@ -76,11 +75,18 @@
 				display: grid;
 				place-items: center;
 				background:
-					radial-gradient(circle at 50% 0%, rgba(56, 189, 248, 0.15), transparent 34rem),
-					#09090b; /* --color-surface-bg */
+					radial-gradient(circle at 50% 0%, rgba(56, 189, 248, 0.15), transparent 34rem), #09090b; /* --color-surface-bg */
 				color: #f4f4f5; /* --color-text-primary */
-				font-family: Inter, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-				transition: opacity 0.35s ease, visibility 0.35s ease;
+				font-family:
+					Inter,
+					system-ui,
+					-apple-system,
+					BlinkMacSystemFont,
+					'Segoe UI',
+					sans-serif;
+				transition:
+					opacity 0.35s ease,
+					visibility 0.35s ease;
 			}
 			#studio-boot.is-leaving {
 				opacity: 0;
@@ -133,15 +139,26 @@
 				width: 38%;
 				height: 100%;
 				border-radius: inherit;
-				background: linear-gradient(90deg, #38bdf8, #c4b5fd); /* --color-accent-interactive → --color-brand-accent */
+				background: linear-gradient(
+					90deg,
+					#38bdf8,
+					#c4b5fd
+				); /* --color-accent-interactive → --color-brand-accent */
 				animation: studioBoot 1.4s ease-in-out infinite;
 			}
 			@keyframes studioBoot {
-				0% { transform: translateX(-110%); }
-				100% { transform: translateX(300%); }
+				0% {
+					transform: translateX(-110%);
+				}
+				100% {
+					transform: translateX(300%);
+				}
 			}
 			@media (prefers-reduced-motion: reduce) {
-				.studio-boot-bar span { animation: none; width: 100%; }
+				.studio-boot-bar span {
+					animation: none;
+					width: 100%;
+				}
 			}
 		</style>
 		%sveltekit.head%
@@ -152,11 +169,17 @@
 				<img class="studio-boot-logo" src="%sveltekit.assets%/assets/channel-logo.png" alt="" />
 				<p class="studio-boot-kicker">Showrunner Media Studio</p>
 				<h1 class="studio-boot-title">Preparing your production desk</h1>
-				<p class="studio-boot-copy">Intake, SIGNAL research, compilation and final review in one workspace.</p>
+				<p class="studio-boot-copy">Opening your inbox, shows and review tools.</p>
 				<div class="studio-boot-bar" aria-hidden="true"><span></span></div>
 			</div>
 		</div>
-		<noscript><style>#studio-boot { display: none !important; }</style></noscript>
+		<noscript
+			><style>
+				#studio-boot {
+					display: none !important;
+				}
+			</style></noscript
+		>
 		<div style="display: contents">%sveltekit.body%</div>
 	</body>
 </html>

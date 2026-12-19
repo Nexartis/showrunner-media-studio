@@ -22,7 +22,7 @@ test('default desk opens the consolidated 5-station AIMVS Media Studio shell', a
 			.getByRole('complementary', { name: 'Studio navigation rail' })
 			.getByRole('button', { name: 'Settings', exact: true })
 	).toBeVisible({ timeout: 15_000 });
-	await expect(nav.getByRole('button', { name: 'Show Compiler', exact: true })).toHaveAttribute(
+	await expect(page.getByRole('link', { name: 'Studio home' })).toHaveAttribute(
 		'aria-current',
 		'page'
 	);
@@ -39,9 +39,9 @@ test('legacy routes resolve to the canonical station URLs', async ({ page }) => 
 	await expect(page.getByRole('heading', { name: 'Candidate Review' })).toBeVisible();
 
 	await page.goto('/?station=home');
-	await expect(
-		page.getByRole('heading', { name: 'Every video. One broadcast. Ready to air.' })
-	).toBeVisible({ timeout: 15_000 });
+	await expect(page.getByRole('heading', { name: 'Turn submissions into a show.' })).toBeVisible({
+		timeout: 15_000
+	});
 
 	await page.goto('/studio/compilation');
 	await expect(page).toHaveURL(/[?&]station=compiler\b|\/$/);
@@ -112,11 +112,10 @@ test('unknown station falls back to a clean URL and a visible notice', async ({ 
 	await page.goto('/?station=nonexistent-station');
 	await expect(page.getByRole('status').filter({ hasText: 'Unknown station' })).toBeVisible();
 	await expect(page).not.toHaveURL(/station=nonexistent-station/);
-	await expect(
-		page
-			.getByRole('navigation', { name: 'Showrunner workstation stations' })
-			.getByRole('button', { name: 'Show Compiler', exact: true })
-	).toHaveAttribute('aria-current', 'page');
+	await expect(page.getByRole('link', { name: 'Studio home' })).toHaveAttribute(
+		'aria-current',
+		'page'
+	);
 });
 
 test('permanent in-flow navigation rail stays visible without occluding workspace and toggles expanded mode', async ({

@@ -6,6 +6,11 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { brandedMediaKind, canVerifyBrandedETagFromBytes, classifyShowrunnerAssetType, createShowrunnerBrandedClient, ShowrunnerBrandedError, type BrandedLibraryEntry, type DesktopBrandedLibraryEntry } from '../src/lib/server/showrunner-branded.ts';
 import { readStoredDesktopSession } from '../src/lib/server/local-showrunner-session.ts';
+import {
+	didEquivalenceKey,
+	LEGACY_PROD_DID_DOMAIN,
+	parseOcmeWebvhDid
+} from '../src/lib/did/ocme-did.ts';
 import { readBoundedJsonResponse } from '../src/lib/server/showrunner-directory.ts';
 import { createDesktopShowrunnerSession } from './dj-sets-showrunner-session.mts';
 
@@ -86,24 +91,39 @@ export function createShowrunnerLibrary({ out, catalog, admit, fetchFn = fetch }
 	const indexFile = join(root, 'library-index.json');
 	let index: Map<string, Entry> | undefined;
 	let indexOrigin: string | null | undefined;
+	let indexSignature: string | null = null;
 	let indexWrite = Promise.resolve();
 	let downloads = Promise.resolve();
 	const jobs = new Map<string, Job>();
 
 	async function readIndex(activeOrigin: string | null = resolveActiveOrigin()) {
-		if (index && indexOrigin === activeOrigin) return index;
+		let nextSignature: string | null = null;
+		try {
+			const info = await stat(indexFile);
+			nextSignature = `${info.mtimeMs}:${info.size}`;
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+				index = new Map();
+				indexOrigin = activeOrigin;
+				indexSignature = null;
+				return index;
+			}
+		}
+		if (index && indexOrigin === activeOrigin && indexSignature === nextSignature) return index;
 		try {
 			const saved = JSON.parse(await readFile(indexFile, 'utf8'));
 			const matchesOrigin = activeOrigin ? saved.origin === activeOrigin : true;
 			index = new Map(matchesOrigin && Array.isArray(saved.items)
 				? saved.items.map((item: Entry) => [item.key, item]) : []);
 			indexOrigin = activeOrigin;
+			indexSignature = nextSignature;
 		} catch (error) {
 			if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
 				throw new ShowrunnerLibraryError('showrunner_cache_invalid', 500, 'The saved Showrunner library index could not be read.');
 			}
 			index = new Map();
 			indexOrigin = activeOrigin;
+			indexSignature = null;
 		}
 		return index;
 	}
@@ -112,7 +132,30 @@ export function createShowrunnerLibrary({ out, catalog, admit, fetchFn = fetch }
 		const write = indexWrite.then(async () => {
 			const previous = await readIndex(activeOrigin);
 			const updated = new Map(previous);
-			for (const item of entries) updated.set(item.key, item);
+			const canonicalSlots = new Set<string>();
+			const slotOf = (entry: Entry): string => {
+				const cKey = didEquivalenceKey(entry.contentDid);
+				if (!cKey) return '';
+				const hasMedia = 'mediaDid' in entry && typeof entry.mediaDid === 'string' && entry.mediaDid.trim().length > 0;
+				const isPublished = 'publishedAt' in entry && Boolean(entry.publishedAt);
+				return `${cKey}|${hasMedia ? 'm' : 'n'}|${isPublished ? 'p' : 'd'}`;
+			};
+			for (const item of entries) {
+				updated.set(item.key, item);
+				const parsed = parseOcmeWebvhDid(item.contentDid);
+				if (parsed?.isScidFirst && parsed.domain !== LEGACY_PROD_DID_DOMAIN) {
+					const slot = slotOf(item);
+					if (slot) canonicalSlots.add(slot);
+				}
+			}
+			if (canonicalSlots.size > 0) {
+				for (const [key, entry] of updated.entries()) {
+					const parsed = parseOcmeWebvhDid(entry.contentDid);
+					if (!parsed || (parsed.isScidFirst && parsed.domain !== LEGACY_PROD_DID_DOMAIN)) continue;
+					const slot = slotOf(entry);
+					if (slot && canonicalSlots.has(slot)) updated.delete(key);
+				}
+			}
 			await mkdir(root, { recursive: true });
 			const temporary = join(root, '.index-' + randomUUID());
 			try {
@@ -120,6 +163,8 @@ export function createShowrunnerLibrary({ out, catalog, admit, fetchFn = fetch }
 				await rename(temporary, indexFile);
 				index = updated;
 				indexOrigin = activeOrigin;
+				const info = await stat(indexFile).catch(() => null);
+				indexSignature = info ? `${info.mtimeMs}:${info.size}` : null;
 			} finally { await rm(temporary, { force: true }); }
 		});
 		indexWrite = write.catch(() => {});

@@ -90,7 +90,7 @@ function resolveBaseUrl(
 	if (!raw) {
 		return {
 			state: 'invalid',
-			message: 'The selected Showrunner plane has no resolved base URL.'
+			message: 'Connect a Showrunner in Settings to load submissions.'
 		};
 	}
 	if (cloud) {
@@ -194,7 +194,8 @@ function resolveCookieHeader(showrunnerHost: string): CookieResolution {
 }
 
 export function resolveLocalShowrunnerSession(baseUrl?: string, sessionPath?: string) {
-	const explicitBaseUrl = typeof baseUrl === 'string' && baseUrl.trim() ? baseUrl.trim() : undefined;
+	const explicitBaseUrl =
+		typeof baseUrl === 'string' && baseUrl.trim() ? baseUrl.trim() : undefined;
 	const stored = readStoredDesktopSession(sessionPath);
 	const hasExplicitEnvCreds = Boolean(
 		process.env.SHOWRUNNER_COOKIE_HEADER?.trim() || process.env.SHOWRUNNER_STORAGE_STATE?.trim()
@@ -228,11 +229,19 @@ export function resolveLocalShowrunnerSession(baseUrl?: string, sessionPath?: st
 	}
 	const cookie = resolveCookieHeader(base.host);
 	if (cookie.state === 'unreadable') {
-		return { ok: false, code: 'showrunner_state_unreadable', message: 'Reconnect the local Showrunner session.' } as const;
+		return {
+			ok: false,
+			code: 'showrunner_state_unreadable',
+			message: 'Reconnect the local Showrunner session.'
+		} as const;
 	}
 	if (cookie.state === 'unset') {
-		return { ok: false, code: 'showrunner_auth_required',
-			message: 'Connect a local Showrunner session to browse the cloud library. Cached media stays available locally.' } as const;
+		return {
+			ok: false,
+			code: 'showrunner_auth_required',
+			message:
+				'Connect a local Showrunner session to browse the cloud library. Cached media stays available locally.'
+		} as const;
 	}
 	return { ok: true, baseUrl: base.baseUrl, cookie: cookie.header } as const;
 }
@@ -619,16 +628,20 @@ export async function fetchLiveShowrunnerCommand(
 					headers
 				);
 				if (desktopSession) {
-					desktopSession = absorbDesktopSetCookieRotation(aRes, desktopSession, options.sessionPath);
+					desktopSession = absorbDesktopSetCookieRotation(
+						aRes,
+						desktopSession,
+						options.sessionPath
+					);
 					headers = buildDesktopAuthHeaders(desktopSession);
 				}
 				if (!aRes.ok) {
 					throw new Error(`Showrunner assignments page ${page} returned HTTP ${aRes.status}.`);
 				}
-				const aBody = (await readBoundedJsonResponse(
-					aRes,
-					SHOWRUNNER_LIVE_MAX_BODY_BYTES
-				)) as { success?: boolean; data?: LiveAssignment[] };
+				const aBody = (await readBoundedJsonResponse(aRes, SHOWRUNNER_LIVE_MAX_BODY_BYTES)) as {
+					success?: boolean;
+					data?: LiveAssignment[];
+				};
 				if (!aBody.success || !Array.isArray(aBody.data) || aBody.data.length === 0) break;
 				let added = 0;
 				for (const row of aBody.data) {

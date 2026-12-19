@@ -1038,7 +1038,7 @@
 				{#if !isAiConnected}
 					<div class="onboarding-card" data-testid="codrive-onboarding-card">
 						<div class="onboarding-head">
-							<h3>Connect your AI assistant</h3>
+							<h2>Connect your AI assistant</h2>
 							<p>
 								Nexartis AI Gateway is the default for Co-Drive. Quick actions run locally.
 							</p>
@@ -2310,7 +2310,7 @@
 		background: var(--color-surface-card);
 	}
 
-	.onboarding-head h3 {
+	.onboarding-head h2 {
 		margin: 0 0 4px;
 		font-size: var(--text-sm);
 		font-weight: var(--weight-semibold);

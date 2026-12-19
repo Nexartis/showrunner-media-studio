@@ -113,7 +113,12 @@
 	let showAnglesDrawer = $state(false);
 	let editorTextarea = $state<HTMLTextAreaElement | null>(null);
 	let rewriteBusy = $state(false);
-	let rewriteProposal = $state<{ original: string; rewritten: string; model: string; preset: string } | null>(null);
+	let rewriteProposal = $state<{
+		original: string;
+		rewritten: string;
+		model: string;
+		preset: string;
+	} | null>(null);
 	let savingEditionOrder = $state(false);
 
 	// Screen 3: Flipper state
@@ -142,7 +147,8 @@
 			lineup.find(
 				(l) =>
 					l.artist.toLowerCase() === activeTask.subject.toLowerCase() ||
-					(activeTask.featuredWork && l.title.toLowerCase() === activeTask.featuredWork.toLowerCase())
+					(activeTask.featuredWork &&
+						l.title.toLowerCase() === activeTask.featuredWork.toLowerCase())
 			) ?? null
 		);
 	});
@@ -349,7 +355,7 @@
 
 	async function runResearchForCastMember(member: ShowLineupEntry) {
 		runningTopicId = member.topicId ?? member.cueId;
-		setNotice(`Running Research Monster (${researchDepth}) for ${member.artist}…`, 'info');
+		setNotice(`Researching (${researchDepth}) for ${member.artist}…`, 'info');
 		try {
 			const res = await fetch('/api/local/signal/topics', {
 				method: 'POST',
@@ -368,7 +374,11 @@
 					runNow: true
 				})
 			});
-			const data = (await res.json()) as { ok?: boolean; detail?: ResearchTopicDetail; message?: string };
+			const data = (await res.json()) as {
+				ok?: boolean;
+				detail?: ResearchTopicDetail;
+				message?: string;
+			};
 			if (!res.ok || !data.ok || !data.detail) {
 				setNotice(data.message ?? `Research failed for ${member.artist}.`, 'error');
 				return;
@@ -388,7 +398,10 @@
 	async function rerunActiveTopic() {
 		if (!topicDetail) return;
 		runningTopicId = topicDetail.id;
-		setNotice(`Running recursive Research Monster (${researchDepth}) for ${topicDetail.subject}…`, 'info');
+		setNotice(
+			`Running recursive Research Monster (${researchDepth}) for ${topicDetail.subject}…`,
+			'info'
+		);
 		try {
 			const res = await fetch(`/api/local/signal/topics/${encodeURIComponent(topicDetail.id)}`, {
 				method: 'POST',
@@ -426,15 +439,18 @@
 		deepeningFrontier = true;
 		setNotice(`Deepening recursive frontier for ${topicDetail.subject}…`, 'info');
 		try {
-			const res = await fetch(`/api/local/signal/topics/${encodeURIComponent(topicDetail.id)}/deepen`, {
-				method: 'POST',
-				headers: { 'content-type': 'application/json' },
-				body: JSON.stringify({
-					maxUrls: researchDepth === 'exhaustive' ? 6 : 4,
-					compId: activeShow?.compId ?? null,
-					showTitle: activeShow?.title ?? null
-				})
-			});
+			const res = await fetch(
+				`/api/local/signal/topics/${encodeURIComponent(topicDetail.id)}/deepen`,
+				{
+					method: 'POST',
+					headers: { 'content-type': 'application/json' },
+					body: JSON.stringify({
+						maxUrls: researchDepth === 'exhaustive' ? 6 : 4,
+						compId: activeShow?.compId ?? null,
+						showTitle: activeShow?.title ?? null
+					})
+				}
+			);
 			const data = (await res.json()) as {
 				ok?: boolean;
 				fetched?: number;
@@ -607,7 +623,11 @@
 					runNow: true
 				})
 			});
-			const data = (await res.json()) as { ok?: boolean; detail?: ResearchTopicDetail; message?: string };
+			const data = (await res.json()) as {
+				ok?: boolean;
+				detail?: ResearchTopicDetail;
+				message?: string;
+			};
 			if (!res.ok || !data.ok) {
 				setNotice(data.message ?? 'Could not create topic.', 'error');
 				return;
@@ -620,7 +640,7 @@
 				topicDetail = data.detail;
 				activeTopicId = data.detail.id;
 			}
-			setNotice(`Research Monster compiled dossier for "${data.detail?.subject ?? ''}".`, 'ok');
+			setNotice(`Compiled a research dossier for "${data.detail?.subject ?? ''}".`, 'ok');
 			await loadShowContext(selectedCompId, selectedIssueNumber);
 		} finally {
 			busy = false;
@@ -653,7 +673,10 @@
 				await loadShowContext(selectedCompId, selectedIssueNumber);
 			}
 		} catch (err) {
-			setNotice(err instanceof Error ? err.message : 'Could not scan Catalog Intelligence gaps.', 'error');
+			setNotice(
+				err instanceof Error ? err.message : 'Could not scan Catalog Intelligence gaps.',
+				'error'
+			);
 		} finally {
 			loadingCatalogGaps = false;
 			queueingGaps = false;
@@ -696,7 +719,11 @@
 					runNow: true
 				})
 			});
-			const data = (await res.json()) as { ok?: boolean; detail?: ResearchTopicDetail; message?: string };
+			const data = (await res.json()) as {
+				ok?: boolean;
+				detail?: ResearchTopicDetail;
+				message?: string;
+			};
 			if (!res.ok || !data.ok) {
 				setNotice(data.message ?? `Could not research "${gap.creatorName}".`, 'error');
 				return;
@@ -706,7 +733,7 @@
 				activeTopicId = data.detail.id;
 				researchSubView = 'dossier';
 			}
-			setNotice(`Research Monster compiled dossier for "${gap.creatorName}".`, 'ok');
+			setNotice(`Compiled a research dossier for "${gap.creatorName}".`, 'ok');
 			await Promise.all([loadShowContext(selectedCompId, selectedIssueNumber), loadCatalogGaps(0)]);
 		} finally {
 			researchingGapCreator = null;
@@ -729,7 +756,10 @@
 		}
 	}
 
-	async function handleMergeDecision(proposalId: string, decision: 'approve' | 'reject' | 'reverse') {
+	async function handleMergeDecision(
+		proposalId: string,
+		decision: 'approve' | 'reject' | 'reverse'
+	) {
 		busy = true;
 		try {
 			const res = await fetch('/api/local/signal/entities', {
@@ -754,9 +784,12 @@
 		if (!activeTask) return;
 		busy = true;
 		try {
-			const res = await fetch(`/api/local/signal/tasks/${encodeURIComponent(activeTask.id)}/drafts`, {
-				method: 'POST'
-			});
+			const res = await fetch(
+				`/api/local/signal/tasks/${encodeURIComponent(activeTask.id)}/drafts`,
+				{
+					method: 'POST'
+				}
+			);
 			const data = (await res.json()) as { ok?: boolean; message?: string };
 			if (!res.ok || !data.ok) {
 				setNotice(data.message ?? 'Draft generation failed.', 'error');
@@ -796,16 +829,19 @@
 		}
 		busy = true;
 		try {
-			const res = await fetch(`/api/local/signal/articles/${encodeURIComponent(activeTask.article.id)}`, {
-				method: 'PATCH',
-				headers: { 'content-type': 'application/json' },
-				body: JSON.stringify({
-					action: nextAction ?? 'save',
-					title: editorTitle,
-					dek: editorDek,
-					body: editorBody
-				})
-			});
+			const res = await fetch(
+				`/api/local/signal/articles/${encodeURIComponent(activeTask.article.id)}`,
+				{
+					method: 'PATCH',
+					headers: { 'content-type': 'application/json' },
+					body: JSON.stringify({
+						action: nextAction ?? 'save',
+						title: editorTitle,
+						dek: editorDek,
+						body: editorBody
+					})
+				}
+			);
 			const data = (await res.json()) as { ok?: boolean; message?: string };
 			if (!res.ok || !data.ok) {
 				setNotice(data.message ?? 'Could not save spread article.', 'error');
@@ -840,7 +876,9 @@
 		articleDirty = true;
 	}
 
-	async function triggerVoiceRewrite(preset: 'tighten' | 'remove_hype' | 'ground_citation' | 'punch_dek') {
+	async function triggerVoiceRewrite(
+		preset: 'tighten' | 'remove_hype' | 'ground_citation' | 'punch_dek'
+	) {
 		const el = editorTextarea;
 		const start = el?.selectionStart ?? 0;
 		const end = el?.selectionEnd ?? 0;
@@ -936,10 +974,11 @@
 		busy = true;
 		setNotice(`Publishing SIGNAL Issue #${workspace.issue.issueNumber} Flipper bundle…`, 'info');
 		try {
-			const res = await fetch(
-				`/api/local/signal/issues/${workspace.issue.issueNumber}/publish`,
-				{ method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }
-			);
+			const res = await fetch(`/api/local/signal/issues/${workspace.issue.issueNumber}/publish`, {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: '{}'
+			});
 			const data = (await res.json()) as {
 				ok?: boolean;
 				publication?: PublishedIssueRecord;
@@ -1026,11 +1065,7 @@
 			}
 		} else if (cmd.type === 'set_filter') {
 			const nextQuery =
-				typeof p.search === 'string'
-					? p.search
-					: typeof p.query === 'string'
-						? p.query
-						: null;
+				typeof p.search === 'string' ? p.search : typeof p.query === 'string' ? p.query : null;
 			if (nextQuery !== null) {
 				searchQuery = nextQuery;
 				if (nextQuery.trim()) {
@@ -1056,7 +1091,9 @@
 	onMount(() => {
 		if (typeof window !== 'undefined') {
 			window.addEventListener('agent-os:ui-command', handleAgentUiCommand);
-			window.dispatchEvent(new CustomEvent('agent-os:station-ready', { detail: { station: 'signal' } }));
+			window.dispatchEvent(
+				new CustomEvent('agent-os:station-ready', { detail: { station: 'signal' } })
+			);
 			const params = new URLSearchParams(window.location.search);
 			const urlComp = params.get('compId')?.trim() || boundCompId;
 			const urlIssue = params.get('issue') ? Number(params.get('issue')) : null;
@@ -1097,7 +1134,9 @@
 			{
 				id: 'flipper',
 				label: 'Flipper',
-				...(coverage?.approvedSpreads ? { badge: `${coverage.approvedSpreads}/${coverage.totalSpreads}` } : {})
+				...(coverage?.approvedSpreads
+					? { badge: `${coverage.approvedSpreads}/${coverage.totalSpreads}` }
+					: {})
 			}
 		]}
 		activeId={activeTab}
@@ -1150,7 +1189,7 @@
 				onclick={() => void syncShowAndAssemble(true, true)}
 				title="Reconcile bound show lineup, run Research Monster on all unverified cast, and seed spreads"
 			>
-				{busy ? 'Assembling…' : 'Autopilot Assemble'}
+				{busy ? 'Assembling…' : 'Assemble issue'}
 			</button>
 			<button
 				type="button"
@@ -1166,23 +1205,31 @@
 	</WorkspaceHeader>
 
 	{#if statusMessage}
-		<div
-			class="signal-banner {statusTone}"
-			role={statusTone === 'error' ? 'alert' : 'status'}
-		>
+		<div class="signal-banner {statusTone}" role={statusTone === 'error' ? 'alert' : 'status'}>
 			<span>{statusMessage}</span>
-			<button type="button" class="banner-x" aria-label="Dismiss" onclick={() => (statusMessage = '')}>
+			<button
+				type="button"
+				class="banner-x"
+				aria-label="Dismiss"
+				onclick={() => (statusMessage = '')}
+			>
 				×
 			</button>
 		</div>
 	{/if}
 
 	{#if loading && !ctx}
-		<div class="loading-pane" role="status">Hydrating bound show, ontology graph, and SIGNAL edition…</div>
+		<div class="loading-pane" role="status">
+			Hydrating bound show, ontology graph, and SIGNAL edition…
+		</div>
 	{:else if activeTab === 'research'}
 		<!-- SCREEN 1: DEEP RESEARCH & ONTOLOGY DESK -->
 		<div class="three-pane">
-			<aside class="left-rail" aria-label="Show cast and corpus search" data-oaei-target="signal-cast-roster">
+			<aside
+				class="left-rail"
+				aria-label="Show cast and corpus search"
+				data-oaei-target="signal-cast-roster"
+			>
 				<form
 					class="search-box"
 					data-oaei-target="signal-corpus-search"
@@ -1226,7 +1273,9 @@
 								type="button"
 								class="hit-row"
 								onclick={() => {
-									const matched = ctx?.topics.find((t) => t.sourceDocSlug === hit.slug || t.id === hit.id);
+									const matched = ctx?.topics.find(
+										(t) => t.sourceDocSlug === hit.slug || t.id === hit.id
+									);
 									if (matched) void openTopic(matched.id);
 								}}
 							>
@@ -1265,7 +1314,8 @@
 						<button
 							type="button"
 							class="metric-pill"
-							onclick={() => (castFilter = coverage.unresearchedCreators > 0 ? 'unresearched' : 'all')}
+							onclick={() =>
+								(castFilter = coverage.unresearchedCreators > 0 ? 'unresearched' : 'all')}
 						>
 							Research {coverage.researchedCreators}/{coverage.totalCreators}
 						</button>
@@ -1299,10 +1349,15 @@
 
 				{#if showManualTopicForm}
 					<form class="manual-form" onsubmit={createManualTopic}>
-						<input type="text" required placeholder="Creator / subject name" bind:value={newTopicSubject} />
+						<input
+							type="text"
+							required
+							placeholder="Creator / subject name"
+							bind:value={newTopicSubject}
+						/>
 						<input type="text" placeholder="Featured work (optional)" bind:value={newTopicWork} />
 						<input type="text" placeholder="Seed @handle (optional)" bind:value={newTopicHandle} />
-						<button type="submit" class="btn-hub-primary" disabled={busy}>Run Research Monster</button>
+						<button type="submit" class="btn-hub-primary" disabled={busy}>Run research</button>
 					</form>
 				{/if}
 
@@ -1323,8 +1378,10 @@
 							</div>
 							<span
 								class="cast-dot"
-								class:ok={member.topicStatus === 'draft_ready' || member.topicStatus === 'handed_off'}
-								class:warn={Boolean(member.sourceDocSlug) && member.topicStatus === 'needs_operator'}
+								class:ok={member.topicStatus === 'draft_ready' ||
+									member.topicStatus === 'handed_off'}
+								class:warn={Boolean(member.sourceDocSlug) &&
+									member.topicStatus === 'needs_operator'}
 								title={member.topicStatus}
 							></span>
 						</button>
@@ -1356,7 +1413,7 @@
 							class:active={researchSubView === 'dossier'}
 							onclick={() => (researchSubView = 'dossier')}
 						>
-							Dossier & Monster
+							Creator dossier
 						</button>
 						<button
 							type="button"
@@ -1404,7 +1461,7 @@
 								disabled={runningTopicId === topicDetail.id}
 								onclick={() => void rerunActiveTopic()}
 							>
-								{runningTopicId === topicDetail.id ? 'Crawling…' : 'Run Research Monster'}
+								{runningTopicId === topicDetail.id ? 'Crawling…' : 'Run research'}
 							</button>
 						{/if}
 					</div>
@@ -1416,9 +1473,11 @@
 							<div>
 								<h3>Showrunner Catalog Research Gaps</h3>
 								<p class="muted">
-									Prolific Showrunner Cloud creators cross-referenced against SIGNAL dossiers, ranked by video depth &amp; broadcast airings.
+									Prolific Showrunner Cloud creators cross-referenced against SIGNAL dossiers,
+									ranked by video depth &amp; broadcast airings.
 									{#if catalogGapsSummary}
-										· {catalogGapsSummary.unresearchedCount} unresearched / {catalogGapsSummary.totalCreatorsEvaluated} evaluated
+										· {catalogGapsSummary.unresearchedCount} unresearched / {catalogGapsSummary.totalCreatorsEvaluated}
+										evaluated
 									{/if}
 								</p>
 							</div>
@@ -1456,9 +1515,12 @@
 												<span class="score-meta">Priority {gap.priorityScore}</span>
 											</div>
 											<p class="muted">
-												{gap.showrunnerVideoCount} Showrunner video(s) · {gap.deepAnalyzedCount} deep-analyzed · {gap.totalBroadcastAirings} airing(s)
-												{#if gap.detectedTools.length > 0} · Tools: {gap.detectedTools.join(', ')}{/if}
-												{#if gap.languages.length > 0} · Lang: {gap.languages.join(', ').toUpperCase()}{/if}
+												{gap.showrunnerVideoCount} Showrunner video(s) · {gap.deepAnalyzedCount} deep-analyzed
+												· {gap.totalBroadcastAirings} airing(s)
+												{#if gap.detectedTools.length > 0}
+													· Tools: {gap.detectedTools.join(', ')}{/if}
+												{#if gap.languages.length > 0}
+													· Lang: {gap.languages.join(', ').toUpperCase()}{/if}
 											</p>
 											{#if gap.sampleTitles.length > 0}
 												<p class="gap-samples">Works: {gap.sampleTitles.slice(0, 3).join(' · ')}</p>
@@ -1472,7 +1534,9 @@
 													disabled={researchingGapCreator === gap.creatorName}
 													onclick={() => void researchGapCreatorNow(gap)}
 												>
-													{researchingGapCreator === gap.creatorName ? 'Researching…' : 'Research Now'}
+													{researchingGapCreator === gap.creatorName
+														? 'Researching…'
+														: 'Research Now'}
 												</button>
 											{:else if gap.signalTopicId}
 												<button
@@ -1507,22 +1571,23 @@
 							<div>
 								<h3>Recursive Discovery Frontier</h3>
 								<p class="muted">
-									Outbound profile, interview, and reference URLs scored by relevance + depth priority.
+									Outbound profile, interview, and reference URLs scored by relevance + depth
+									priority.
 								</p>
 							</div>
 							<button
 								type="button"
 								class="btn-hub-primary"
-								disabled={deepeningFrontier || !topicDetail || topicFrontier.filter((f) => f.status === 'queued').length === 0}
+								disabled={deepeningFrontier ||
+									!topicDetail ||
+									topicFrontier.filter((f) => f.status === 'queued').length === 0}
 								onclick={() => void deepenFrontier()}
 							>
 								{deepeningFrontier ? 'Deepening…' : 'Deepen Frontier Wave'}
 							</button>
 						</header>
 						{#if topicFrontier.length === 0}
-							<p class="empty-note">
-								Run Research Monster at Depth 2 or 3 to harvest next-hop frontier URLs.
-							</p>
+							<p class="empty-note">Run research at Depth 2 or 3 to discover related sources.</p>
 						{:else}
 							<ul class="frontier-list">
 								{#each topicFrontier as item (item.id)}
@@ -1530,7 +1595,9 @@
 										<span class="depth-badge">d{item.depth}</span>
 										<span class="cat-badge">{item.category}</span>
 										<a href={item.url} target="_blank" rel="noopener noreferrer">{item.url}</a>
-										<span class="score-meta">{Math.round(item.priorityScore * 100)}% · {item.status}</span>
+										<span class="score-meta"
+											>{Math.round(item.priorityScore * 100)}% · {item.status}</span
+										>
 									</li>
 								{/each}
 							</ul>
@@ -1559,7 +1626,9 @@
 								{@html renderedDossierHtml}
 							</div>
 						{:else}
-							<p class="empty-note">Click <strong>Run Research Monster</strong> above to compile a grounded dossier.</p>
+							<p class="empty-note">
+								Click <strong>Run research</strong> above to build a profile with sources.
+							</p>
 						{/if}
 					</article>
 				{:else if selectedPendingCast}
@@ -1568,12 +1637,13 @@
 						<h3>{selectedPendingCast.artist}</h3>
 						<p class="muted">
 							Featured work: <strong>{selectedPendingCast.title}</strong>
-							{#if selectedPendingCast.handle} · {selectedPendingCast.handle}{/if}
+							{#if selectedPendingCast.handle}
+								· {selectedPendingCast.handle}{/if}
 						</p>
 						<p class="muted">
-							No compiled SIGNAL dossier exists yet for this creator. Run Research Monster at
-							<strong>{researchDepth}</strong> depth to extract verified handles, claims, media, and
-							ontology entities.
+							No compiled SIGNAL dossier exists yet for this creator. Run research at
+							<strong>{researchDepth}</strong> depth to extract verified handles, claims, media, and ontology
+							entities.
 						</p>
 						<button
 							type="button"
@@ -1587,21 +1657,25 @@
 							}}
 						>
 							{runningTopicId === selectedPendingCast.cueId
-								? 'Running Research Monster…'
-								: `Run Research Monster (${researchDepth})`}
+								? 'Researching…'
+								: `Run research (${researchDepth})`}
 						</button>
 					</div>
 				{:else}
 					<div class="empty-stage">
-						<h3>Select a Creator from the Show Cast</h3>
+						<h3>Select a creator</h3>
 						<p class="muted">
-							Choose any artist on the left to inspect their compiled SIGNAL dossier, recursive crawl frontier, and entity ontology graph.
+							Choose an artist from the cast to review their handles, sources and related creators.
 						</p>
 					</div>
 				{/if}
 			</section>
 
-			<aside class="right-rail" aria-label="Provenance and Brand Review sync" data-oaei-target="signal-provenance-drawer">
+			<aside
+				class="right-rail"
+				aria-label="Provenance and Brand Review sync"
+				data-oaei-target="signal-provenance-drawer"
+			>
 				<div class="rail-card">
 					<h3>Verified Handles & Brand Sync</h3>
 					{#if topicDetail && topicDetail.extractedHandles.length > 0}
@@ -1624,11 +1698,7 @@
 								</div>
 							{/each}
 						</div>
-						<button
-							type="button"
-							class="link-btn"
-							onclick={() => onNavigateStation?.('branding')}
-						>
+						<button type="button" class="link-btn" onclick={() => onNavigateStation?.('branding')}>
 							Open Brand & Label ↗
 						</button>
 					{:else}
@@ -1641,7 +1711,10 @@
 						<h3>Harvested Media ({topicMedia.length})</h3>
 						<div class="media-grid">
 							{#each topicMedia.slice(0, 4) as med (med.id)}
-								<img src={`/api/local/signal/media/${encodeURIComponent(med.id)}`} alt={med.altText} />
+								<img
+									src={`/api/local/signal/media/${encodeURIComponent(med.id)}`}
+									alt={med.altText}
+								/>
 							{/each}
 						</div>
 					</div>
@@ -1685,7 +1758,11 @@
 		<!-- SCREEN 2: EDITION COMPOSER & SPREAD STUDIO -->
 		<div class="three-pane" class:focus-mode={composerLayout === 'focus'}>
 			{#if composerLayout !== 'focus'}
-				<aside class="left-rail" aria-label="Spread floor sequencer" data-oaei-target="signal-spread-sequencer">
+				<aside
+					class="left-rail"
+					aria-label="Spread floor sequencer"
+					data-oaei-target="signal-spread-sequencer"
+				>
 					<div class="rail-head">
 						<span>Issue Spreads ({tasks.length})</span>
 						{#if savingEditionOrder}<span class="muted">Saving…</span>{/if}
@@ -1706,7 +1783,10 @@
 									<span class="cast-num">{String(idx + 1).padStart(2, '0')}</span>
 									<div class="cast-meta">
 										<strong>{task.article?.title || task.title}</strong>
-										<span>{task.editorialSection || 'Feature'} · {task.article?.status ?? task.stage}</span>
+										<span
+											>{task.editorialSection || 'Feature'} · {task.article?.status ??
+												task.stage}</span
+										>
 									</div>
 								</button>
 								<div class="seq-arrows">
@@ -1738,11 +1818,23 @@
 			<section class="center-stage" data-oaei-target="signal-editorial-canvas">
 				<div class="subview-bar">
 					<div class="format-bar">
-						<button type="button" class="btn-mini" onclick={() => insertMarkdownSnippet('## ')}>H2</button>
-						<button type="button" class="btn-mini" onclick={() => insertMarkdownSnippet('**', '**')}>B</button>
-						<button type="button" class="btn-mini" onclick={() => insertMarkdownSnippet('*', '*')}>I</button>
-						<button type="button" class="btn-mini" onclick={() => insertMarkdownSnippet('> ')}>Quote</button>
-						<button type="button" class="btn-mini" onclick={() => insertMarkdownSnippet('[label](https://)')}>Link</button>
+						<button type="button" class="btn-mini" onclick={() => insertMarkdownSnippet('## ')}
+							>H2</button
+						>
+						<button type="button" class="btn-mini" onclick={() => insertMarkdownSnippet('**', '**')}
+							>B</button
+						>
+						<button type="button" class="btn-mini" onclick={() => insertMarkdownSnippet('*', '*')}
+							>I</button
+						>
+						<button type="button" class="btn-mini" onclick={() => insertMarkdownSnippet('> ')}
+							>Quote</button
+						>
+						<button
+							type="button"
+							class="btn-mini"
+							onclick={() => insertMarkdownSnippet('[label](https://)')}>Link</button
+						>
 						<span class="bar-sep"></span>
 						<button
 							type="button"
@@ -1793,7 +1885,12 @@
 					<div class="angles-tray" data-oaei-target="signal-draft-angles-tray">
 						<div class="rail-head">
 							<strong>Editorial Draft Angles · {activeTask.subject}</strong>
-							<button type="button" class="btn-mini" disabled={busy} onclick={() => void generateThreeAngles()}>
+							<button
+								type="button"
+								class="btn-mini"
+								disabled={busy}
+								onclick={() => void generateThreeAngles()}
+							>
 								{(activeTask.drafts?.length ?? 0) > 0 ? 'Regenerate 3 Angles' : 'Generate 3 Angles'}
 							</button>
 						</div>
@@ -1803,7 +1900,12 @@
 									<span class="kicker-tag">{d.variant}</span>
 									<h4>{d.title}</h4>
 									<p class="muted">{d.dek}</p>
-									<button type="button" class="btn-hub" disabled={busy} onclick={() => void promoteDraft(d.id)}>
+									<button
+										type="button"
+										class="btn-hub"
+										disabled={busy}
+										onclick={() => void promoteDraft(d.id)}
+									>
 										Use this angle
 									</button>
 								</div>
@@ -1817,8 +1919,12 @@
 						<div class="rail-head">
 							<strong>SIGNAL Voice Suggestion ({rewriteProposal.model})</strong>
 							<div class="format-bar">
-								<button type="button" class="btn-sync-brand" onclick={acceptRewriteProposal}>Accept</button>
-								<button type="button" class="btn-mini" onclick={() => (rewriteProposal = null)}>Discard</button>
+								<button type="button" class="btn-sync-brand" onclick={acceptRewriteProposal}
+									>Accept</button
+								>
+								<button type="button" class="btn-mini" onclick={() => (rewriteProposal = null)}
+									>Discard</button
+								>
 							</div>
 						</div>
 						<p class="rewrite-text">{rewriteProposal.rewritten}</p>
@@ -1849,8 +1955,7 @@
 							class="prose-textarea"
 							placeholder="Compose grounded SIGNAL editorial prose…"
 							bind:value={editorBody}
-							oninput={() => (articleDirty = true)}
-						></textarea>
+							oninput={() => (articleDirty = true)}></textarea>
 						{#if composerLayout === 'split'}
 							<div class="live-preview">
 								<span class="kicker-tag">{activeTask.editorialSection || 'FEATURE'}</span>
@@ -1894,7 +1999,8 @@
 						{/if}
 						<span class="muted">
 							{editorBody.trim() ? editorBody.trim().split(/\s+/).length : 0} words
-							{#if articleDirty} · Unsaved changes{/if}
+							{#if articleDirty}
+								· Unsaved changes{/if}
 						</span>
 						<div class="format-bar">
 							<button
@@ -1933,8 +2039,11 @@
 					</footer>
 				{:else}
 					<div class="empty-stage">
-						<h3>No Spreads Yet</h3>
-						<p class="muted">Click <strong>Autopilot Assemble Issue</strong> above to seed cover, lineup, and spotlight spreads from your active show.</p>
+						<h3>Create your first spread</h3>
+						<p class="muted">
+							Choose a show and select <strong>Assemble issue</strong> to draft the cover, lineup and
+							creator profiles.
+						</p>
 					</div>
 				{/if}
 			</section>
@@ -1942,30 +2051,31 @@
 			{#if composerLayout !== 'focus'}
 				<aside class="right-rail" aria-label="Editorial inspector">
 					{#if coverage}
-					<div class="rail-coverage-strip" data-oaei-target="signal-coverage-meter">
-						<button
-							type="button"
-							class="metric-pill"
-							onclick={() => (castFilter = coverage.unresearchedCreators > 0 ? 'unresearched' : 'all')}
-						>
-							Research {coverage.researchedCreators}/{coverage.totalCreators}
-						</button>
-						<button
-							type="button"
-							class="metric-pill"
-							onclick={() => (researchSubView = 'ontology')}
-						>
-							Graph {coverage.entityCount}
-						</button>
-						{#if coverage.pendingBrandSyncs > 0}
-							<span class="metric-pill warn" data-oaei-target="signal-brand-sync-pill">
-								{coverage.pendingBrandSyncs} sync(s)
-							</span>
-						{/if}
-					</div>
-				{/if}
+						<div class="rail-coverage-strip" data-oaei-target="signal-coverage-meter">
+							<button
+								type="button"
+								class="metric-pill"
+								onclick={() =>
+									(castFilter = coverage.unresearchedCreators > 0 ? 'unresearched' : 'all')}
+							>
+								Research {coverage.researchedCreators}/{coverage.totalCreators}
+							</button>
+							<button
+								type="button"
+								class="metric-pill"
+								onclick={() => (researchSubView = 'ontology')}
+							>
+								Graph {coverage.entityCount}
+							</button>
+							{#if coverage.pendingBrandSyncs > 0}
+								<span class="metric-pill warn" data-oaei-target="signal-brand-sync-pill">
+									{coverage.pendingBrandSyncs} sync(s)
+								</span>
+							{/if}
+						</div>
+					{/if}
 
-				<div class="filter-row">
+					<div class="filter-row">
 						{#each ['research', 'media', 'voice'] as tab (tab)}
 							<button
 								type="button"
@@ -2000,7 +2110,9 @@
 									</div>
 								{/each}
 							{:else}
-								<p class="empty-note">Run Research Monster on this creator to populate clickable citations.</p>
+								<p class="empty-note">
+									Run research on this creator to populate clickable citations.
+								</p>
 							{/if}
 						</div>
 					{:else if inspectorTab === 'media'}
@@ -2017,7 +2129,8 @@
 								<p><strong>{activeTrackForTask.title}</strong> · {activeTrackForTask.artist}</p>
 								<p class="muted">
 									Cue #{activeTrackForTask.position} · {activeTrackForTask.timecode}
-									{#if activeTrackForTask.bpm} · {activeTrackForTask.bpm} BPM{/if}
+									{#if activeTrackForTask.bpm}
+										· {activeTrackForTask.bpm} BPM{/if}
 								</p>
 								{#if activeTrackForTask.contentDid}
 									<code class="did-mini">{activeTrackForTask.contentDid}</code>
@@ -2052,7 +2165,9 @@
 									</ul>
 								{/if}
 							{:else}
-								<p class="empty-note">Save or submit this spread to run the SIGNAL voice & citation gate.</p>
+								<p class="empty-note">
+									Save or submit this spread to run the SIGNAL voice & citation gate.
+								</p>
 							{/if}
 						</div>
 					{/if}

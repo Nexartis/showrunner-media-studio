@@ -99,9 +99,19 @@ cpSync(BUILD, join(OUT, 'build'), { recursive: true });
 // Apply the local JSON budget before adapter-node evaluates its body reader.
 // Preserve build/index.js as the launch entry for existing desktop installs.
 renameSync(join(OUT, 'build', 'index.js'), join(OUT, 'build', 'server.js'));
+let sourceSha = null;
+const dirtyCheck = spawnSync('git', ['status', '--porcelain'], { cwd: REPO, encoding: 'utf8' });
+if (dirtyCheck.status === 0 && (dirtyCheck.stdout ?? '').trim() === '') {
+	const headCheck = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: REPO, encoding: 'utf8' });
+	const candidate = (headCheck.stdout ?? '').trim().toLowerCase();
+	if (/^[a-f0-9]{40}$/u.test(candidate)) sourceSha = candidate;
+}
+const shaLine = sourceSha
+	? `process.env.MEDIA_STUDIO_SOURCE_SHA ??= ${JSON.stringify(sourceSha)};\n`
+	: '';
 writeFileSync(
 	join(OUT, 'build', 'index.js'),
-	"// SPDX-License-Identifier: MIT\nprocess.env.BODY_SIZE_LIMIT ??= '2G';\nawait import('./server.js');\n"
+	`// SPDX-License-Identifier: MIT\nprocess.env.BODY_SIZE_LIMIT ??= '2G';\n${shaLine}await import('./server.js');\n`
 );
 const excludedAimvsMarketing = join(REPO, 'static', 'assets', 'aimvs-marketing');
 for (const staticDir of ['static/fonts', 'static/assets']) {
@@ -121,6 +131,7 @@ for (const staticDir of ['static/fonts', 'static/assets']) {
 const WORKERS = join(OUT, 'workers');
 mkdirSync(WORKERS, { recursive: true });
 const WORKER_ENTRIES = [
+	['packaging/windows/start-studio.mts', 'windows-start.mjs'],
 	['scripts/dj-sets-render-state.mts', 'show-compiler-render.mjs'],
 	['scripts/dj-sets-master.mts', 'show-compiler-master.mjs'],
 	['scripts/brand-showrunner-batch.mjs', 'brand-showrunner-batch.mjs']

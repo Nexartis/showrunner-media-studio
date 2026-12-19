@@ -257,7 +257,7 @@ export async function renderComp(
 				await link(probe, probe + '.link');
 			} catch (error) {
 				const { code } = error as NodeJS.ErrnoException;
-				if (code !== 'ENOTSUP' && code !== 'EOPNOTSUPP') throw error;
+				if (code !== 'EXDEV' && code !== 'ENOTSUP' && code !== 'EOPNOTSUPP' && code !== 'EPERM') throw error;
 				keepSegmentCache = false;
 				console.log('The render volume does not support hard links. Using temporary render segments.');
 			} finally {
@@ -284,6 +284,8 @@ export async function renderComp(
 		const { stdout: ffmpegBuild } = await run(FFMPEG_BIN, ['-version']);
 		let reused = 0;
 		let rendered = 0;
+		const totalMediaSegments = plan.segments.filter((s) => s.kind !== 'pause').length;
+		let completedMediaSegments = 0;
 		for (const [index, segment] of plan.segments.entries()) {
 			if (segment.kind === 'pause') continue;
 			const next = plan.segments[index + 1];
@@ -339,8 +341,11 @@ export async function renderComp(
 					})
 				: undefined;
 			if (key) retained.add(key);
+			const segLabel = (media?.title || media?.name || segment.id || '').toString().slice(0, 60);
 			if (key && keepSegmentCache && (await reuseSegment(cacheRoot, key, videoPath, audioPath))) {
 				reused += 1;
+				completedMediaSegments += 1;
+				console.log(`segment ${completedMediaSegments}/${totalMediaSegments} cached: ${segLabel}`);
 			} else {
 				await renderSegment({
 					segment,
@@ -354,6 +359,8 @@ export async function renderComp(
 				});
 				await assertSource(segment.id);
 				rendered += 1;
+				completedMediaSegments += 1;
+				console.log(`segment ${completedMediaSegments}/${totalMediaSegments} rendered: ${segLabel}`);
 				if (key && keepSegmentCache) await saveSegment(cacheRoot, key, videoPath, audioPath);
 			}
 			const usesXfadeOut = Boolean(

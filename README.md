@@ -9,7 +9,7 @@
 
 <p>
   <a href="https://nexartis.github.io/showrunner-media-studio/"><strong>Website &amp; Interactive Showcase</strong></a> ·
-  <a href="https://github.com/Nexartis/showrunner-media-studio/releases/latest"><strong>Downloads (v1.0.0)</strong></a> ·
+  <a href="https://github.com/Nexartis/showrunner-media-studio/releases/latest"><strong>Latest downloads</strong></a> ·
   <a href="https://nexartis.github.io/open-creator-studio/"><strong>Open Creator Studio</strong></a> ·
   <a href="https://nexartis.ai"><strong>Nexartis Cognition</strong></a>
 </p>
@@ -36,13 +36,13 @@ Prebuilt, checksum-verified downloads are published on [**GitHub Releases**](htt
 
 | Platform                     | Asset                                        | Install                                                                                 |
 | ---------------------------- | -------------------------------------------- | --------------------------------------------------------------------------------------- |
-| **macOS (Apple Silicon)**    | `showrunner-media-studio-macos-arm64.dmg`    | Open `.dmg` and drag **Showrunner Media Studio** to `/Applications`                     |
+| **macOS (Apple Silicon)**    | [Check release assets](https://github.com/Nexartis/showrunner-media-studio/releases/latest) | The v1.1.0 installer follows signing and Apple notarization. |
 | **Windows 11 (x64)**         | `showrunner-media-studio-win32-x64.zip`      | Unzip & run `Showrunner-Media-Studio.cmd` or `.\install.ps1` (`uninstall.ps1` included) |
 | **Linux / Omarchy (ARM64)**  | `showrunner-media-studio-linux-arm64.tar.gz` | Extract & run `./install.sh` (includes portable Node.js runtime)                        |
 | **Linux / Omarchy (x86_64)** | `showrunner-media-studio-linux-x64.tar.gz`   | Extract & run `./install.sh` (includes portable Node.js runtime)                        |
 | **Arch Linux / Omarchy**     | `PKGBUILD`                                   | Build locally with `makepkg -si`                                                        |
 | **Complete Source Code**     | `showrunner-media-studio-source.zip`         | Reproducible MIT-audited source snapshot                                                |
-| **Checksums**                | `SHA256SUMS.txt`                             | Verify downloads with `sha256sum -c SHA256SUMS.txt`                                     |
+| **Checksums**                | `SHA256SUMS.txt`                             | Verify downloads with `sha256sum --ignore-missing -c SHA256SUMS.txt`                                     |
 
 ### 1-Command Binary Install on Linux / Omarchy
 
@@ -56,7 +56,7 @@ cd Showrunner-MediaStudio-*-linux-*
 
 ### Prerequisites
 
-- **Node.js** `>= 22.17` and **pnpm** `10+`
+- **Node.js** `>= 22.19.0` and **pnpm** `10+`
 - **FFmpeg / FFprobe** on `PATH` (with `drawtext` / `libfreetype` support; on macOS use `brew install ffmpeg-full`)
 - **Optional:** **Deno** `v2.x` (for native WebView desktop builds & `pnpm run test:desktop`)
 

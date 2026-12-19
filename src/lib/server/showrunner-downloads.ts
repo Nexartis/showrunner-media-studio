@@ -12,6 +12,7 @@ import {
 	createReadStream,
 	createWriteStream,
 	existsSync,
+	lstatSync,
 	mkdirSync,
 	readFileSync,
 	realpathSync,
@@ -20,7 +21,9 @@ import {
 	statSync,
 	writeFileSync
 } from 'node:fs';
-import { dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { workingStorageAvailable, STORAGE_OFFLINE } from './working-storage.ts';
+import { existingMediaFilename } from './media-boundary.ts';
 import {
 	areWebvhDidsEquivalent,
 	deriveFallbackMediaDid,
@@ -169,7 +172,11 @@ function buildDownloadFilename(contentDid: string, title: string, ext: string): 
 	const prefix = `${encodeContentDidForFileName(contentDid)}__`;
 	let remaining = MAX_DOWNLOAD_FILENAME_BYTES - Buffer.byteLength(prefix + ext);
 	let fittedTitle = '';
-	for (const character of title) {
+	const diskTitle =
+		process.platform === 'darwin' && process.env.MEDIA_STUDIO_WORKING_STORAGE
+			? title.normalize('NFD')
+			: title;
+	for (const character of diskTitle) {
 		remaining -= Buffer.byteLength(character);
 		if (remaining < 0) break;
 		fittedTitle += character;
@@ -238,7 +245,23 @@ function todayFolder(): string {
 	return new Date().toISOString().slice(0, 10);
 }
 
+// Older journals can contain absolute paths from a different working drive.
+// Accept a compatibility alias only when it resolves into this intake folder.
+function currentIntakePath(root: string, path?: string | null): string | null {
+	if (!path || !isAbsolute(path)) return null;
+	try {
+		const target = existingMediaFilename(join(realpathSync(dirname(path)), basename(path)));
+		const rel = relative(realpathSync(root), target);
+		if (!rel || rel === '..' || rel.startsWith('..' + sep) || isAbsolute(rel)) return null;
+		const file = lstatSync(target, { throwIfNoEntry: false });
+		return !file || file.isFile() ? target : null;
+	} catch {
+		return null;
+	}
+}
+
 export class ShowrunnerDownloadManager {
+	private checkingStorage = false;
 	private readonly intakeRoot: string;
 	private readonly journalPath: string;
 	private readonly maxConcurrent: number;
@@ -253,6 +276,7 @@ export class ShowrunnerDownloadManager {
 		| { ok: false; code: string; message: string }
 	>();
 	private jobs: ShowrunnerDownloadJob[] = [];
+	private journalDegraded = false;
 	private readonly activeControllers = new Map<string, AbortController>();
 	private readonly runningIds = new Set<string>();
 	private readonly completionListeners = new Set<(job: ShowrunnerDownloadJob) => void>();
@@ -289,14 +313,35 @@ export class ShowrunnerDownloadManager {
 	}
 
 	private loadJournal(): void {
-		if (!existsSync(this.journalPath)) return;
+		let raw: string;
 		try {
-			const parsed = JSON.parse(readFileSync(this.journalPath, 'utf8')) as Partial<JournalFile>;
-			if (!Array.isArray(parsed.jobs)) return;
+			raw = readFileSync(this.journalPath, 'utf8');
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException | null)?.code === 'ENOENT') return;
+			this.journalDegraded = true;
+			this.jobs = [];
+			return;
+		}
+		try {
+			const parsed = JSON.parse(raw) as Partial<JournalFile>;
+			if (!Array.isArray(parsed.jobs)) {
+				this.journalDegraded = true;
+				this.jobs = [];
+				return;
+			}
 			const now = new Date().toISOString();
 			let changed = false;
 			let hasAutoResumable = false;
 			this.jobs = parsed.jobs.map((job) => {
+				if (process.env.MEDIA_STUDIO_WORKING_STORAGE) {
+					const localPath = currentIntakePath(this.intakeRoot, job.localPath);
+					const partPath = localPath ? currentIntakePath(this.intakeRoot, job.partPath) : null;
+					// Keep the original receipt for offline or previously archived files.
+					if (job.status !== 'completed' || (localPath && existsSync(localPath))) {
+						if (localPath !== job.localPath || partPath !== (job.partPath ?? null)) changed = true;
+						job = { ...job, localPath, partPath, fileName: localPath ? basename(localPath) : job.fileName };
+					}
+				}
 				if (job.status === 'downloading' || job.status === 'verifying' || job.status === 'queued') {
 					changed = true;
 					hasAutoResumable = true;
@@ -362,6 +407,7 @@ export class ShowrunnerDownloadManager {
 				timer.unref?.();
 			}
 		} catch {
+			this.journalDegraded = true;
 			this.jobs = [];
 		}
 	}
@@ -404,19 +450,32 @@ export class ShowrunnerDownloadManager {
 	}
 
 	private persistJournal(force = false): void {
+		if (this.journalDegraded) return;
 		const now = Date.now();
 		if (!force && now - this.lastJournalWriteMs < 1500) return;
 		this.lastJournalWriteMs = now;
+		let tmp: string | null = null;
 		try {
-			mkdirSync(this.intakeRoot, { recursive: true, mode: 0o700 });
-			const tmp = `${this.journalPath}.${process.pid}.${randomUUID().slice(0, 6)}.tmp`;
+			// Configured workspaces are created by Storage Settings only.
+			if (!process.env.MEDIA_STUDIO_WORKING_STORAGE) {
+				mkdirSync(this.intakeRoot, { recursive: true, mode: 0o700 });
+			}
+			tmp = `${this.journalPath}.${process.pid}.${randomUUID().slice(0, 6)}.tmp`;
 			const payload: JournalFile = {
 				schemaVersion: 1,
 				jobs: this.jobs.slice(0, 250)
 			};
 			writeFileSync(tmp, `${JSON.stringify(payload, null, 2)}\n`, { mode: 0o600 });
 			renameSync(tmp, this.journalPath);
+			tmp = null;
 		} catch {
+			if (tmp) {
+				try {
+					rmSync(tmp, { force: true });
+				} catch {
+					// Best-effort temp cleanup
+				}
+			}
 			// Persistence failures must not crash active transfers.
 		}
 	}
@@ -746,7 +805,7 @@ export class ShowrunnerDownloadManager {
 	}
 
 	openFolder(targetPath?: string | null): { ok: boolean; path: string; message?: string } {
-		mkdirSync(this.intakeRoot, { recursive: true });
+		if (!process.env.MEDIA_STUDIO_WORKING_STORAGE) mkdirSync(this.intakeRoot, { recursive: true });
 		const canonicalRoot = realpathSync(this.intakeRoot);
 		let openTarget = canonicalRoot;
 		if (targetPath?.trim()) {
@@ -791,6 +850,23 @@ export class ShowrunnerDownloadManager {
 	}
 
 	private pumpQueue(): void {
+		if (this.runningIds.size >= this.maxConcurrent || !this.jobs.some((j) => j.status === 'queued'))
+			return;
+		if (!process.env.MEDIA_STUDIO_WORKING_STORAGE) return this.startQueuedJobs();
+		if (this.checkingStorage) return;
+		this.checkingStorage = true;
+		void workingStorageAvailable()
+			.catch(() => false)
+			.then((online) => {
+				this.checkingStorage = false;
+				if (online) return this.startQueuedJobs();
+				// Leave queued jobs untouched and try the same workspace after reconnection.
+				const timer = setTimeout(() => this.pumpQueue(), 10_000);
+				timer.unref?.();
+			});
+	}
+
+	private startQueuedJobs(): void {
 		while (this.runningIds.size < this.maxConcurrent) {
 			const next = [...this.jobs].reverse().find((job) => job.status === 'queued');
 			if (!next) break;
@@ -1222,6 +1298,15 @@ export class ShowrunnerDownloadManager {
 							: headerLength;
 						job.totalBytes = expectedTotalBytes;
 
+						// A slow response can arrive after the volume was disconnected.
+						if (process.env.MEDIA_STUDIO_WORKING_STORAGE && !(await workingStorageAvailable())) {
+							await response.body.cancel().catch(() => undefined);
+							throw new ClassifiedError({
+								disposition: 'transient',
+								code: 'working_storage_offline',
+								message: STORAGE_OFFLINE
+							});
+						}
 						let finalPath = job.localPath;
 						// Old failures may have journaled an oversized name before opening
 						// the file. Rebudget it on retry while preserving existing files and parts.
@@ -1545,6 +1630,7 @@ export class ShowrunnerDownloadManager {
 						...(job.keywords?.length ? { keywords: job.keywords } : {}),
 						showrunnerBaseUrl: job.showrunnerBaseUrl,
 						showrunnerName: job.showrunnerName,
+						sourceType: job.sourceType,
 						kind: job.kind,
 						bytes: job.bytesDownloaded,
 						sha256: job.sha256,

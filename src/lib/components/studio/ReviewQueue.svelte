@@ -29,7 +29,7 @@
 	let notes = $state('');
 	let reasonCode = $state('brand-fit');
 	let timecodeText = $state('');
-	let announcement = $state('Opening the durable review queue.');
+	let announcement = $state('Loading clips for review…');
 	let revisionBusy = $state(false);
 
 	const visibleItems = $derived(filterReviewQueue(items, filter, latestBatchOnly));
@@ -348,9 +348,7 @@
 		{#if !loadError}
 			<section class="empty">
 				<h2>No processed candidates yet</h2>
-				<p>
-					Import or generate a rights-cleared source in Studio, then return here after finishing.
-				</p>
+				<p>Finish a cleared clip in AI Bumper, then come back to review it here.</p>
 			</section>
 		{/if}
 	{:else}
