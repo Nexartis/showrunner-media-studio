@@ -107,7 +107,7 @@
 	"dependencies": {
 		"@cloudflare/containers": "0.3.7",
 		"@huggingface/transformers": "4.3.2",
-		"@modelcontextprotocol/sdk": "1.32.0",
+		"@modelcontextprotocol/sdk": "1.32.2",
 		"@nexartis/owner-preferences": "1.0.1",
 		"@nexartis/sentinel-sdk": "^1.10.1",
 		"better-sqlite3": "13.0.3",
@@ -123,7 +123,7 @@
 	"devDependencies": {
 		"@axe-core/playwright": "4.13.0",
 		"@cloudflare/vitest-pool-workers": "0.22.0",
-		"@cloudflare/workers-types": "5.20260823.1",
+		"@cloudflare/workers-types": "5.20261210.1",
 		"@eslint/compat": "2.1.0",
 		"@eslint/js": "10.0.1",
 		"@playwright/test": "1.62.1",
@@ -134,7 +134,7 @@
 		"@tailwindcss/vite": "4.3.3",
 		"@types/better-sqlite3": "9.6.0",
 		"@types/node": "26.6.11",
-		"eslint": "10.9.1",
+		"eslint": "10.17.0",
 		"eslint-config-prettier": "10.1.8",
 		"eslint-plugin-svelte": "3.23.0",
 		"fake-indexeddb": "6.2.5",
