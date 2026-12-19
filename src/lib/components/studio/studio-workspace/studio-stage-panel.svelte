@@ -1,6 +1,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 <script lang="ts">
 	import { Badge } from '$lib/components/ui';
+	import { releaseMediaOnDestroy } from '$lib/studio/media-cleanup';
 	import GenerationStatus from '../GenerationStatus.svelte';
 	import { MAX_STUDIO_DURATION_SECONDS, MIN_STUDIO_DURATION_SECONDS } from '../prompt-composer';
 	import type { StudioGenerationJob } from '../generation-mode';
@@ -58,6 +59,7 @@
 	<div class="candidate-frame" aria-label="Generation candidate preview">
 		{#if candidateReady && hasDelivery}
 			<video
+				use:releaseMediaOnDestroy
 				controls
 				muted
 				preload="metadata"

@@ -5,6 +5,7 @@ import {
 	humanCueRoleLabel,
 	hydrateCompilationRecord,
 	loadWorkingCrates,
+	masterReviewStatus,
 	matchesCatalogSearch,
 	missingMetadataFields,
 	programmeMediaSegments,
@@ -47,6 +48,25 @@ describe('show-compiler client helpers', () => {
 			}
 		});
 	});
+
+	it.each([false, true])(
+		'requires a matching render and current master for sign-off (approved=%s)',
+		(approved) => {
+			const master = { integratedLufs: -14, truePeakDbtp: -1, profileCurrent: true, bound: true };
+			expect(
+				masterReviewStatus({ matchesRender: false, broadcastMaster: master }, approved)
+			).toEqual({ current: false, label: 'Draft' });
+			for (const broadcastMaster of [null, { ...master, profileCurrent: false }]) {
+				expect(masterReviewStatus({ matchesRender: true, broadcastMaster }, approved)).toEqual({
+					current: false,
+					label: 'Needs master'
+				});
+			}
+			expect(
+				masterReviewStatus({ matchesRender: true, broadcastMaster: master }, approved)
+			).toEqual({ current: true, label: approved ? 'Dual QC approved' : 'Ready for sign-off' });
+		}
+	);
 
 	it('hydrates legacy compilation bookends and premiereChoices without stripping them', () => {
 		const legacy: CompilationRecord = {

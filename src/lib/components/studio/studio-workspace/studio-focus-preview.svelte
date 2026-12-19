@@ -1,6 +1,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 <script lang="ts">
 	import type { StudioProjectKind } from '$lib/local';
+	import { releaseMediaOnDestroy } from '$lib/studio/media-cleanup';
 
 	interface Props {
 		candidateReady: boolean;
@@ -32,6 +33,7 @@
 <div class="focus-preview" aria-label="Clip preview">
 	{#if candidateReady && hasDelivery}
 		<video
+			use:releaseMediaOnDestroy
 			controls
 			muted
 			preload="metadata"

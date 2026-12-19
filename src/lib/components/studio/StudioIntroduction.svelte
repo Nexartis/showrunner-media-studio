@@ -1,6 +1,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 <script lang="ts">
 	import { onMount } from 'svelte';
+	import { releaseMediaOnDestroy } from '$lib/studio/media-cleanup';
 	let { openInbox }: { openInbox: () => void } = $props();
 	let field: HTMLVideoElement;
 	let reel: HTMLVideoElement;
@@ -89,6 +90,7 @@
 	<video
 		class="field"
 		bind:this={field}
+		use:releaseMediaOnDestroy
 		src="/assets/studio-field.mp4"
 		poster="/assets/studio-field.jpg"
 		muted
@@ -160,6 +162,7 @@
 	<video
 		class="reel"
 		bind:this={reel}
+		use:releaseMediaOnDestroy
 		aria-label="Studio workflow in six chapters"
 		muted
 		playsinline

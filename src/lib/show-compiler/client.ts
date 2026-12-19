@@ -406,6 +406,20 @@ export interface CompilationBroadcastRecord {
 	completedAt: string | null;
 }
 
+/**
+ * Handoffs require an exact plan digest. A matching local render can also
+ * display a legacy failure message, never an unverified publication.
+ */
+export function isBroadcastRecordCurrent(
+	record: CompilationBroadcastRecord | null | undefined,
+	compDigest: string | null | undefined,
+	options?: { matchesRender?: boolean }
+): record is CompilationBroadcastRecord {
+	if (!record || !compDigest?.trim()) return false;
+	if (record.planDigest) return record.planDigest === compDigest;
+	return record.phase === 'failed' && options?.matchesRender === true;
+}
+
 export interface ShowrunnerPlaylistResult {
 	ok: boolean;
 	compId: string;
@@ -857,6 +871,15 @@ export const showCompilerApi = {
 	mediaUrlForPath: (filePath: string) =>
 		`${SHOW_COMPILER_API_BASE}/media?path=${encodeURIComponent(filePath)}`
 };
+
+export function masterReviewStatus(
+	comp: Pick<CompPlanSummary, 'matchesRender' | 'broadcastMaster'>,
+	bothApproved: boolean
+) {
+	if (!comp.matchesRender) return { current: false, label: 'Draft' };
+	if (!comp.broadcastMaster?.profileCurrent) return { current: false, label: 'Needs master' };
+	return { current: true, label: bothApproved ? 'Dual QC approved' : 'Ready for sign-off' };
+}
 
 export function formatDuration(seconds: number | null | undefined): string {
 	if (typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds < 0) return '--:--';
