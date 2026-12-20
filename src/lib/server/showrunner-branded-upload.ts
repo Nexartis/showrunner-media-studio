@@ -85,6 +85,7 @@ export type BrandedUploadItemPhase =
 	| 'uploading'
 	| 'publishing'
 	| 'registering'
+	| 'registration_pending'
 	| 'approving'
 	| 'completed'
 	| 'already_synced'
@@ -110,7 +111,7 @@ export interface BrandedUploadItemStatus {
 
 export interface BrandedUploadJobSnapshot {
 	id: string;
-	status: 'running' | 'completed' | 'completed_with_errors' | 'cancelled' | 'failed';
+	status: 'running' | 'completed' | 'completed_with_pending' | 'completed_with_errors' | 'cancelled' | 'failed';
 	showrunnerBaseUrl: string;
 	showrunnerDid: string | null;
 	siteDid: string | null;
@@ -124,6 +125,7 @@ export interface BrandedUploadJobSnapshot {
 		queued: number;
 		active: number;
 		uploaded: number;
+		registrationPending: number;
 		alreadySynced: number;
 		skipped: number;
 		failed: number;
@@ -573,6 +575,7 @@ export class ShowrunnerBrandedUploadManager {
 		let queued = 0;
 		let active = 0;
 		let uploaded = 0;
+		let registrationPending = 0;
 		let alreadySynced = 0;
 		let skipped = 0;
 		let failed = 0;
@@ -587,6 +590,9 @@ export class ShowrunnerBrandedUploadManager {
 				case 'registering':
 				case 'approving':
 					active += 1;
+					break;
+				case 'registration_pending':
+					registrationPending += 1;
 					break;
 				case 'completed':
 					uploaded += 1;
@@ -608,6 +614,7 @@ export class ShowrunnerBrandedUploadManager {
 			queued,
 			active,
 			uploaded,
+			registrationPending,
 			alreadySynced,
 			skipped,
 			failed
@@ -776,6 +783,7 @@ export class ShowrunnerBrandedUploadManager {
 					queued: selected.length,
 					active: 0,
 					uploaded: 0,
+					registrationPending: 0,
 					alreadySynced: 0,
 					skipped: 0,
 					failed: 0
@@ -915,6 +923,8 @@ export class ShowrunnerBrandedUploadManager {
 				job.status = 'cancelled';
 			} else if (job.counts.failed > 0) {
 				job.status = 'completed_with_errors';
+			} else if (job.counts.registrationPending > 0) {
+				job.status = 'completed_with_pending';
 			} else {
 				job.status = 'completed';
 			}
@@ -924,6 +934,7 @@ export class ShowrunnerBrandedUploadManager {
 				status: job.status,
 				total: job.counts.total,
 				uploaded: job.counts.uploaded,
+				registrationPending: job.counts.registrationPending,
 				alreadySynced: job.counts.alreadySynced,
 				failed: job.counts.failed
 			});
@@ -1294,6 +1305,7 @@ export class ShowrunnerBrandedUploadManager {
 						headers: { 'content-type': 'application/json' },
 						body: JSON.stringify({
 							originalContentDid: remoteAssignmentContentDid,
+							variantContentDid: published.contentDid,
 							brandedMediaDid,
 							brandedFileHash: localBrandedSha256,
 							brandedStorageKey: uploaded.storageKey,
@@ -1316,8 +1328,49 @@ export class ShowrunnerBrandedUploadManager {
 					const errBody = await registerRes.text().catch(() => '');
 					throw new Error(`Showrunner register failed (HTTP ${registerRes.status}): ${errBody.slice(0, 180)}`);
 				}
-				const receipt = await registerRes.json().catch(() => null) as { success?: boolean; assignment?: RemoteAssignmentRow };
+				const receipt = (await registerRes.json().catch(() => null)) as {
+					success?: boolean;
+					confirmed?: boolean;
+					pending?: boolean;
+					originalContentDid?: string;
+					variantContentDid?: string;
+					brandedMediaDid?: string;
+					registeredMediaDid?: string;
+					brandedFileHash?: string;
+					siteDid?: string;
+					requestId?: string;
+					assignment?: RemoteAssignmentRow;
+				} | null;
+				const matchesRequest =
+					receipt?.originalContentDid === remoteAssignmentContentDid &&
+					receipt.brandedMediaDid === brandedMediaDid &&
+					typeof receipt.siteDid === 'string' &&
+					areWebvhDidsEquivalent(receipt.siteDid, siteDid);
+				if (registerRes.status === 202) {
+					// Registry has the media, but Showrunner cannot see the variant yet.
+					// Never retry this POST or advance approval from an unconfirmed receipt.
+					if (!matchesRequest || receipt?.pending !== true ||
+						receipt.confirmed !== false || receipt.success !== false ||
+						typeof receipt.requestId !== 'string' || !receipt.requestId.trim()) {
+						throw new Error('Cannot verify pending registration. Check Showrunner before retrying.');
+					}
+					touch({
+						phase: 'registration_pending',
+						percent: 98,
+						brandedMediaDid,
+						message: `Registration pending. Refresh Showrunner before retrying. Request ${receipt.requestId}.`
+					});
+					return;
+				}
+				// Older Showrunners return only success and an assignment. Modern
+				// receipts must confirm the published content and the exact media.
+				const modern = receipt?.confirmed !== undefined || receipt?.pending !== undefined ||
+					receipt?.variantContentDid !== undefined;
 				if (receipt?.success !== true ||
+					(modern && (!matchesRequest || receipt.confirmed !== true || receipt.pending !== false ||
+						receipt.variantContentDid !== published.contentDid ||
+						receipt.registeredMediaDid !== brandedMediaDid ||
+						receipt.brandedFileHash?.toLowerCase() !== localBrandedSha256)) ||
 					(receipt.assignment?.showrunnerDid && !areWebvhDidsEquivalent(receipt.assignment.showrunnerDid, showrunnerDid)) ||
 					(receipt.assignment?.siteDid && !areWebvhDidsEquivalent(receipt.assignment.siteDid, siteDid))) {
 					throw new Error('Registration did not confirm the pending reviewed variant. Check Showrunner before retrying.');

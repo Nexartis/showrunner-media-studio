@@ -275,7 +275,10 @@ describe('branded uploads with an injected Showrunner and Registry', () => {
 		vi.unstubAllEnvs();
 	});
 
-	it.each(['confirmed', 'pending', 'wrong media', 'wrong digest', 'wrong type', '503', '401', 'assign 503'])(
+	it.each([
+		'confirmed', 'pending', 'wrong media', 'wrong digest', 'wrong type', '503', '401', 'assign 503',
+		'modern', 'unconfirmed', 'wrong variant', 'queued', 'wrong pending site'
+	])(
 		'never auto-approves, replays a write or records a pending cloud receipt (%s)',
 		async (scenario) => {
 			const brandedPath = fileURLToPath(import.meta.url);
@@ -286,6 +289,7 @@ describe('branded uploads with an injected Showrunner and Registry', () => {
 			const mediaDid = 'did:webvh:dev.ocmeregistry.com:media:branded';
 			const writes: string[] = [];
 			let hash = '';
+			let registration: Record<string, unknown> | null = null;
 			const fetchFn: typeof fetch = async (input, init) => {
 				const path = new URL(String(input)).pathname;
 				if (init?.method === 'POST') writes.push(path);
@@ -307,7 +311,28 @@ describe('branded uploads with an injected Showrunner and Registry', () => {
 					} });
 				}
 				if (path === '/api/showrunner/branded/register' && !['503', '401'].includes(scenario)) {
-					return Response.json({ success: true, assignment: {
+					registration = JSON.parse(String(init?.body));
+					const receipt = {
+						originalContentDid: item.contentDid, brandedMediaDid: mediaDid,
+						siteDid: scenario === 'wrong pending site'
+							? 'did:webvh:dev.ocmeregistry.com:showrunner:other:site:other'
+							: 'did:webvh:dev.ocmeregistry.com:showrunner:fixture:site:fixture',
+						requestId: 'req_1'
+					};
+					if (scenario === 'queued' || scenario === 'wrong pending site') {
+						return Response.json({ ...receipt, success: false, confirmed: false, pending: true }, {status: 202});
+					}
+					const modern = ['modern', 'unconfirmed', 'wrong variant'].includes(scenario)
+						? {
+							...receipt,
+							confirmed: scenario !== 'unconfirmed',
+							pending: false,
+							registeredMediaDid: mediaDid,
+							variantContentDid: scenario === 'wrong variant' ? contentDid + '-swap' : contentDid,
+							brandedFileHash: hash
+						}
+						: {};
+					return Response.json({ success: true, ...modern, assignment: {
 						contentDid: item.contentDid, status: 'branded_pending_approval',
 						brandedMediaDid: scenario === 'wrong media' ? mediaDid + '-swapped' : mediaDid,
 						brandedFileHash: scenario === 'wrong digest' ? 'd'.repeat(64) : hash
@@ -320,9 +345,26 @@ describe('branded uploads with an injected Showrunner and Registry', () => {
 			await manager.startUpload({ autoApprove: true, trigger: 'autopilot', fetchFn });
 			const job = await finished;
 			expect(job.autoApprove).toBe(false);
+			const confirmed = scenario === 'confirmed' || scenario === 'modern';
+			const queued = scenario === 'queued';
 			expect(job.items[0]?.phase).toBe(
-				scenario === 'confirmed' ? 'completed' : scenario === 'pending' ? 'skipped' : 'failed'
+				confirmed ? 'completed' : queued ? 'registration_pending' : scenario === 'pending' ? 'skipped' : 'failed'
 			);
+			if (queued || confirmed) {
+				expect(registration).toMatchObject({
+					originalContentDid: item.contentDid,
+					variantContentDid: contentDid,
+					brandedMediaDid: mediaDid,
+					brandedFileHash: hash
+				});
+			}
+			expect(job.counts.uploaded).toBe(confirmed ? 1 : 0);
+			expect(job.counts.registrationPending).toBe(queued ? 1 : 0);
+			if (queued) {
+				expect(job.status).toBe('completed_with_pending');
+				expect(job.items[0]?.message).toContain('req_1');
+				expect(job.counts.failed).toBe(0);
+			}
 			expect(fixture.cloud).not.toHaveBeenCalled();
 			if (scenario === 'pending') expect(writes).toEqual([]);
 			else if (scenario === 'assign 503') expect(writes).toEqual(['/api/showrunner/content/assign']);

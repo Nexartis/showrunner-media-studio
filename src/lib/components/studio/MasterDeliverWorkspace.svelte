@@ -78,6 +78,7 @@
 			queued: number;
 			active: number;
 			uploaded: number;
+			registrationPending: number;
 			alreadySynced: number;
 			skipped: number;
 			failed: number;
@@ -681,8 +682,8 @@
 		{@const isUploading = activeJob?.status === 'running'}
 		{@const pendingSyncCount =
 			brandedSummary.pendingUploadCount + brandedSummary.pendingApprovalCount}
-		{@const failedItems = displayJob
-			? displayJob.items.filter((i) => i.phase === 'failed')
+		{@const syncNotes = displayJob
+			? displayJob.items.filter((i) => i.phase === 'failed' || i.phase === 'registration_pending')
 			: []}
 		<section
 			class="branded-sync-bar"
@@ -700,6 +701,9 @@
 							Uploading to {brandedSummary.showrunnerName ?? 'Showrunner'}:
 							{activeJob.counts.uploaded} uploaded, {activeJob.counts.alreadySynced} synced,
 							{activeJob.counts.active} active, {activeJob.counts.queued} queued
+							{#if activeJob.counts.registrationPending > 0}
+								· {activeJob.counts.registrationPending} awaiting registration
+							{/if}
 							{#if activeJob.counts.failed > 0}· {activeJob.counts.failed} failed{/if}
 						</span>
 					{:else}
@@ -707,7 +711,10 @@
 							{brandedSummary.syncedCount} / {brandedSummary.totalApprovedBranded} synced to
 							{brandedSummary.showrunnerName ?? 'Showrunner'}
 							{#if brandedSummary.pendingUploadCount > 0}
-								· {brandedSummary.pendingUploadCount} awaiting upload
+								· {brandedSummary.pendingUploadCount} awaiting sync
+							{/if}
+							{#if displayJob && displayJob.counts.registrationPending > 0}
+								· {displayJob.counts.registrationPending} awaiting registration at last sync
 							{/if}
 							{#if brandedSummary.pendingApprovalCount > 0}
 								· {brandedSummary.pendingApprovalCount} pending approval
@@ -761,16 +768,16 @@
 						{/each}
 					</div>
 				{/if}
-			{:else if failedItems.length > 0}
+			{:else if syncNotes.length > 0}
 				<details class="sync-notes-details">
 					<summary>
-						{failedItems.length} upload note{failedItems.length === 1 ? '' : 's'} from last sync
+						{syncNotes.length} upload note{syncNotes.length === 1 ? '' : 's'} from last sync
 					</summary>
 					<div class="sync-items">
-						{#each failedItems as item (item.sourceSha256)}
+						{#each syncNotes as item (item.sourceSha256)}
 							<div class="sync-item-row">
 								<span class="sync-item-title">{item.title} · {item.artist}</span>
-								<span class="sync-item-state">{item.error ?? item.phase}</span>
+								<span class="sync-item-state">{item.error ?? item.message ?? item.phase}</span>
 							</div>
 						{/each}
 					</div>
