@@ -16,6 +16,7 @@ import {
 	startRebrandJob
 } from '$lib/server/branding-service';
 import {
+	isTrustedAttributionSource,
 	listCreatorAttributions,
 	normalizeAttributionHandle,
 	normalizeCreatorKey,
@@ -58,7 +59,9 @@ function buildCreatorDirectory(runtime: Record<string, unknown>): {
 		const artist = item.label.artist.trim() || 'Unknown Creator';
 		const key = normalizeCreatorKey(artist);
 		if (!key) continue;
-		const reg = registry.get(key);
+		const rawReg = registry.get(key);
+		const reg =
+			rawReg && isTrustedAttributionSource(rawReg.verificationSource) ? rawReg : undefined;
 		let entry = byKey.get(key);
 		if (!entry) {
 			entry = {
@@ -202,12 +205,13 @@ export const POST: RequestHandler = async (event) => {
 	if (action === 'research') {
 		const artist = typeof body.artist === 'string' ? body.artist.trim() : '';
 		const featuredWork = typeof body.featuredWork === 'string' ? body.featuredWork.trim() : '';
+		const creatorDid = typeof body.creatorDid === 'string' ? body.creatorDid.trim() : '';
 		if (!artist) {
 			return localApiError('artist_required', 400, 'Artist name is required for handle research.');
 		}
 
 		try {
-			const res = await researchCreatorHandle(artist, featuredWork);
+			const res = await researchCreatorHandle(artist, featuredWork, creatorDid);
 			return json({ ok: true, ...res }, { headers: NO_STORE });
 		} catch (error) {
 			return localApiError(

@@ -1288,7 +1288,8 @@
 				body: JSON.stringify({
 					action: 'research',
 					artist,
-					featuredWork: item.label.title
+					featuredWork: item.label.title,
+					creatorDid: item.creatorDid ?? ''
 				})
 			});
 			const data = (await res.json()) as {
@@ -1580,7 +1581,10 @@
 					template: item.label.template,
 					decision,
 					note: item.note,
-					reviewerName: item.reviewerName,
+					reviewerName:
+						item.reviewerName.trim() && item.reviewerName.trim() !== 'Auto-Pilot'
+							? item.reviewerName.trim()
+							: 'Curator',
 					isPremiere: Boolean(item.isPremiere),
 					contentTags: item.contentTags ?? [],
 					dismissedFlags: item.dismissedFlags ?? [],
@@ -1595,6 +1599,7 @@
 							...row,
 							saved: true,
 							decision: data.saved.decision,
+							reviewerName: data.saved.reviewerName ?? row.reviewerName,
 							isPremiere: Boolean(data.saved.isPremiere),
 							contentTags: Array.isArray(data.saved.contentTags) ? data.saved.contentTags : [],
 							dismissedFlags: Array.isArray(data.saved.dismissedFlags)

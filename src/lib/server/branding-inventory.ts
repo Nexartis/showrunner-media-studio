@@ -18,7 +18,6 @@ import {
 import { stat } from 'node:fs/promises';
 import { basename, dirname, extname, join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { extractSocialHandles } from '../../../packages/signal-core/src/index';
 import { lookupCreatorAttribution } from './creator-attributions';
 import { classifyContentTemplateAndTags } from './branding-classification';
 import type { BrandingContentTag } from './branding-reviews';
@@ -440,11 +439,15 @@ function labelFor(
 					if (/^(X|IG|YT|TikTok|Suno|Udio):\s*@/.test(raw)) return raw;
 					return `X: ${raw.startsWith('@') ? raw : `@${raw}`}`;
 				}
-				const attr = lookupCreatorAttribution({
-					artist: String(entry.creator ?? entry.artist ?? ''),
-					creatorDid: sidecar?.creatorDid,
-					creatorEmail: sidecar?.creatorEmail
-				});
+				const attr = lookupCreatorAttribution(
+					{
+						artist: String(entry.creator ?? entry.artist ?? ''),
+						creatorDid: sidecar?.creatorDid,
+						creatorEmail: sidecar?.creatorEmail
+					},
+					undefined,
+					{ trustedOnly: true }
+				);
 				return attr?.primaryHandle ?? '';
 			})(),
 			platform: String(entry.platform ?? 'X').trim() || 'X',
@@ -453,20 +456,23 @@ function labelFor(
 	}
 	if (sidecar && (sidecar.title || sidecar.creatorName)) {
 		const fallback = inferLabel(fileName);
-		const fromDesc = sidecar.description ? extractSocialHandles(sidecar.description) : [];
-		const fromRegistry = lookupCreatorAttribution({
-			artist: sidecar.creatorName ?? fallback.artist,
-			creatorDid: sidecar.creatorDid,
-			creatorEmail: sidecar.creatorEmail
-		});
+		const fromRegistry = lookupCreatorAttribution(
+			{
+				artist: sidecar.creatorName ?? fallback.artist,
+				creatorDid: sidecar.creatorDid,
+				creatorEmail: sidecar.creatorEmail
+			},
+			undefined,
+			{ trustedOnly: true }
+		);
 		const rawHandle =
-			[sidecar.handles, sidecar.handle, fromDesc[0]?.handle, fromRegistry?.primaryHandle]
+			[fromRegistry?.primaryHandle, sidecar.handles, sidecar.handle]
 				.find((value): value is string => typeof value === 'string' && value.trim().length > 0)
 				?.trim() ?? '';
 		const handlePrefixPlatform = rawHandle.match(/^(X|IG|YT|TikTok|Suno|Udio):/u)?.[1];
 		const platform =
 			handlePrefixPlatform ||
-			[fromDesc[0]?.platform, fromRegistry?.primaryPlatform, sidecar.platform]
+			[fromRegistry?.primaryPlatform, sidecar.platform]
 				.find((value): value is string => typeof value === 'string' && value.trim().length > 0)
 				?.trim() ||
 			'X';
@@ -484,7 +490,11 @@ function labelFor(
 		};
 	}
 	const inferred = inferLabel(fileName);
-	const fromRegistry = lookupCreatorAttribution({ artist: inferred.artist });
+	const fromRegistry = lookupCreatorAttribution(
+		{ artist: inferred.artist },
+		undefined,
+		{ trustedOnly: true }
+	);
 	if (fromRegistry?.primaryHandle) {
 		return {
 			...inferred,
