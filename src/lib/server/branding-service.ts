@@ -887,12 +887,31 @@ export function resolveEffectiveBrandingPreset(row: {
 	return 'collection-standard';
 }
 
-function rebrandRequestKey(rows: BrandingReviewRecord[]): string {
+function readBrandingWatermark(): Buffer | null {
+	const explicit = process.env.SHOWRUNNER_WATERMARK_LOGO_PATH?.trim();
+	const fallback = join(workstationStateDir(resolveDesktopIntakeRoot()), 'brand-watermark.png');
+	const path = explicit && existsSync(explicit) ? explicit : fallback;
+	return existsSync(path) ? readFileSync(path) : null;
+}
+
+function rebrandRequestKey(rows: BrandingReviewRecord[], watermark: Buffer | null): string {
+	const session = readStoredDesktopSession();
+	const scope = {
+		plane: session?.plane ?? null,
+		showrunnerDid: session?.showrunnerDid ?? null,
+		siteDid: session?.siteDid ?? null,
+		baseUrl: session?.showrunnerBaseUrl?.trim() || process.env.SHOWRUNNER_BASE_URL?.trim() || null,
+		watermarkSha256: watermark ? createHash('sha256').update(watermark).digest('hex') : null
+	};
 	const identity = rows
 		.map((row) => {
 			const preset = resolveEffectiveBrandingPreset(row);
 			return {
 				sourceSha256: row.sourceSha256,
+				title: row.title,
+				artist: row.artist,
+				handle: row.handle,
+				platform: row.platform,
 				updatedAt: row.updatedAt,
 				decision: row.decision,
 				researchStatus: row.researchStatus,
@@ -905,7 +924,7 @@ function rebrandRequestKey(rows: BrandingReviewRecord[]): string {
 			};
 		})
 		.sort((a, b) => a.sourceSha256.localeCompare(b.sourceSha256));
-	return createHash('sha256').update(JSON.stringify(identity)).digest('hex');
+	return createHash('sha256').update(JSON.stringify({ scope, identity })).digest('hex');
 }
 
 function findReplayableRebrandJob(requestKey: string): RebrandJob | null {
@@ -1285,7 +1304,10 @@ export function startRebrandJob(
 				.join(', ')
 		});
 	}
-	const requestKey = rebrandRequestKey(validApproved);
+	// Snapshot once so a logo edit between replay lookup and worker startup
+	// cannot change the artwork rendered under this key.
+	const watermark = readBrandingWatermark();
+	const requestKey = rebrandRequestKey(validApproved, watermark);
 	const replay = findReplayableRebrandJob(requestKey);
 	if (replay) return replay;
 
@@ -1315,6 +1337,8 @@ export function startRebrandJob(
 	const dir = join(jobsRoot(), id);
 	mkdirSync(jobsRoot(), { recursive: true });
 	mkdirSync(dir); // Never inherit evidence from an existing job directory.
+	const watermarkPath = watermark ? join(dir, 'brand-watermark.png') : '';
+	if (watermark) writeFileSync(watermarkPath, watermark, { mode: 0o600, flag: 'wx' });
 	const manifestPath = join(dir, 'manifest.json');
 	const resultsPath = join(dir, 'results.json');
 	const logPath = join(dir, 'brand.log');
@@ -1392,22 +1416,13 @@ export function startRebrandJob(
 				resultsPath
 			];
 	childArgs.push('--studio-run', workerRun(job));
-	const explicitWatermark = process.env.SHOWRUNNER_WATERMARK_LOGO_PATH?.trim();
-	const dataDirWatermark = join(workstationStateDir(resolveDesktopIntakeRoot()), 'brand-watermark.png');
-	const resolvedWatermarkPath =
-		explicitWatermark && existsSync(explicitWatermark)
-			? explicitWatermark
-			: existsSync(dataDirWatermark)
-				? dataDirWatermark
-				: '';
-
 	const child = spawn(childCommand, childArgs, {
 		cwd: useBundledWorker ? runtimeRoot! : process.cwd(),
 		detached: true,
 		stdio: ['ignore', logFd, logFd],
 		env: {
 			...process.env,
-			...(resolvedWatermarkPath ? { SHOWRUNNER_WATERMARK_LOGO_PATH: resolvedWatermarkPath } : {})
+			SHOWRUNNER_WATERMARK_LOGO_PATH: watermarkPath
 		}
 	});
 	if (typeof child.pid === 'number') {
