@@ -11,8 +11,42 @@ function linkedRoot(): string | null {
 	return existsSync(join(root, 'director-intake.json')) ? root : null;
 }
 
+export const DIRECTOR_CHECK_STALE_MS = 90 * 60 * 1000;
+
 export function directorManaged(): boolean {
 	return linkedRoot() !== null;
+}
+
+/**
+ * Returns true when a linked desktop explicitly enables AIMV branding in
+ * `director-intake.json` (`enabled: true, brandAimv: true`) but the external
+ * hourly check (`director-intake-status.json`) is missing or overdue (>90m).
+ * Studio's built-in Auto-Pilot can then carry out AIMV labeling & preview
+ * branding automatically while `protectedDigests()` / `isPreviewOnly()` keep
+ * OCME items strictly preview-only.
+ */
+export function shouldAutopilotBrandAimv(nowMs: number = Date.now()): boolean {
+	const root = linkedRoot();
+	if (!root) return false;
+	try {
+		const raw = JSON.parse(readFileSync(join(root, 'director-intake.json'), 'utf8')) as {
+			enabled?: unknown;
+			brandAimv?: unknown;
+		};
+		if (raw?.enabled !== true || raw?.brandAimv !== true) return false;
+	} catch {
+		return false;
+	}
+	const statusPath = join(root, 'director-intake-status.json');
+	if (!existsSync(statusPath)) return true;
+	try {
+		const status = JSON.parse(readFileSync(statusPath, 'utf8')) as { checkedAt?: unknown };
+		const checkedMs = typeof status?.checkedAt === 'string' ? Date.parse(status.checkedAt) : NaN;
+		if (!Number.isFinite(checkedMs)) return true;
+		return nowMs - checkedMs > DIRECTOR_CHECK_STALE_MS;
+	} catch {
+		return true;
+	}
 }
 
 export function protectedDigests(): ReadonlySet<string> | null {
