@@ -7,7 +7,7 @@
 // SIGNAL/metadata validation, and renders default collection-standard branded
 // copies so every new submission is immediately ready for curator review.
 
-import { directorManaged } from './director-guard';
+import { directorManaged, shouldAutopilotBrandAimv } from './director-guard';
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { workingStorageAvailable, STORAGE_OFFLINE } from './working-storage.ts';
@@ -298,7 +298,7 @@ function sanitizeConfig(raw: Partial<AutopilotConfig> | null | undefined): Autop
 		autoResearch:
 			typeof raw?.autoResearch === 'boolean' ? raw.autoResearch : DEFAULT_CONFIG.autoResearch,
 		autoBrand: managed
-			? false
+			? shouldAutopilotBrandAimv()
 			: typeof raw?.autoBrand === 'boolean'
 				? raw.autoBrand
 				: DEFAULT_CONFIG.autoBrand,
@@ -619,7 +619,7 @@ export class ShowrunnerAutopilot {
 					!this.config.autoDeepCatalog &&
 					!this.config.autoKnowledgeGraphSync &&
 					!this.config.autoResearch &&
-					!this.config.autoBrand
+					!this.effectiveAutoBrand()
 				) {
 					return;
 				}
@@ -742,7 +742,8 @@ export class ShowrunnerAutopilot {
 			autoDeletePublishedWheels: this.config.autoDeletePublishedWheels,
 			localBrandedCacheLimitGb: this.config.localBrandedCacheLimitGb,
 			protectedPaths: this.collectActiveProtectedPaths(),
-			stillSafe: () => canSweepCompilerOutput(outDir) && this.collectActiveProtectedPaths().length === 0,
+			stillSafe: () =>
+				canSweepCompilerOutput(outDir) && this.collectActiveProtectedPaths().length === 0,
 			dryRun: preview
 		});
 		if (!result.dryRun && result.freedBytes > 0) {
@@ -1038,10 +1039,19 @@ export class ShowrunnerAutopilot {
 		return summary;
 	}
 
+	private effectiveAutoBrand(): boolean {
+		return directorManaged() ? shouldAutopilotBrandAimv() : this.config.autoBrand;
+	}
+
 	getSnapshot(): AutopilotSnapshot {
+		const managed = directorManaged();
 		return {
-			config: { ...this.config },
-			directorManaged: directorManaged(),
+			config: {
+				...this.config,
+				autoBrand: managed ? shouldAutopilotBrandAimv() : this.config.autoBrand,
+				autoUploadBranded: managed ? false : this.config.autoUploadBranded
+			},
+			directorManaged: managed,
 			state: this.state,
 			currentStage: this.currentStage,
 			running: this.running,
@@ -1061,7 +1071,8 @@ export class ShowrunnerAutopilot {
 		if (
 			process.env.MEDIA_STUDIO_DISABLE_AUTOPILOT === '1' ||
 			(trigger !== 'manual' && !this.config.enabled)
-		) return this.getSnapshot();
+		)
+			return this.getSnapshot();
 		if (await this.storageBlocked()) return this.getSnapshot();
 		if (this.running) {
 			// Never silently drop a scheduled/manual poll while heavy maintenance is running
@@ -1524,7 +1535,7 @@ export class ShowrunnerAutopilot {
 			let itemsForIntelligence = current.items;
 			const jobs = listRebrandJobs();
 			const hasRunningRebrand = jobs.some((job) => job.status === 'running');
-			if (!safeCodriveOnly && this.config.autoBrand && !hasRunningRebrand) {
+			if (!safeCodriveOnly && this.effectiveAutoBrand() && !hasRunningRebrand) {
 				const refreshed = listBrandingReviews(runtimeEnv);
 				itemsForIntelligence = refreshed.items;
 				const unbranded = refreshed.items.filter(

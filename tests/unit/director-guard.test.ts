@@ -5,11 +5,16 @@ import { join } from 'node:path';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import {
+	DIRECTOR_CHECK_STALE_MS,
 	directorManaged,
 	isPreviewOnly,
-	protectedDigests
+	protectedDigests,
+	shouldAutopilotBrandAimv
 } from '../../src/lib/server/director-guard';
-import { clearBrandingProbeCache, scanIncomingVideos } from '../../src/lib/server/branding-inventory';
+import {
+	clearBrandingProbeCache,
+	scanIncomingVideos
+} from '../../src/lib/server/branding-inventory';
 
 const plain = { sourceSha256: 'a'.repeat(64), filePath: 'musicvideoshow.ai/clip.mp4' };
 let dir: string | undefined;
@@ -111,4 +116,49 @@ echo '{"format":{"duration":"24"},"streams":[{"codec_type":"video","codec_name":
 	writeFileSync(clip + '.meta.json', '{}');
 	expect(scanIncomingVideos(root).items).toHaveLength(1);
 	expect(readFileSync(calls, 'utf8')).toBe('probe\nprobe\n');
+});
+
+it('hands AIMV auto-branding to Auto-Pilot only when enabled, brandAimv is true, and external check is overdue', () => {
+	const root = link();
+	const now = Date.parse('2026-12-20T05:00:00Z');
+	// Paused policy never auto-brands
+	expect(shouldAutopilotBrandAimv(now)).toBe(false);
+	// Enabled without brandAimv never auto-brands
+	writeFileSync(
+		join(root, 'director-intake.json'),
+		JSON.stringify({ enabled: true, brandAimv: false })
+	);
+	expect(shouldAutopilotBrandAimv(now)).toBe(false);
+	// Enabled + brandAimv with no status file -> Auto-Pilot takes over
+	writeFileSync(
+		join(root, 'director-intake.json'),
+		JSON.stringify({ enabled: true, brandAimv: true })
+	);
+	expect(shouldAutopilotBrandAimv(now)).toBe(true);
+	// Fresh external check-in (<= 90m) -> external worker owns branding, Auto-Pilot defers
+	writeFileSync(
+		join(root, 'director-intake-status.json'),
+		JSON.stringify({ checkedAt: new Date(now - 30 * 60 * 1000).toISOString() })
+	);
+	expect(shouldAutopilotBrandAimv(now)).toBe(false);
+	// Overdue external check-in (> 90m) -> Auto-Pilot resumes AIMV branding while OCME remains protected
+	writeFileSync(
+		join(root, 'director-intake-status.json'),
+		JSON.stringify({ checkedAt: new Date(now - DIRECTOR_CHECK_STALE_MS - 60_000).toISOString() })
+	);
+	expect(shouldAutopilotBrandAimv(now)).toBe(true);
+	writeFileSync(join(root, 'director-preview-only.json'), JSON.stringify([plain.sourceSha256]));
+	expect(isPreviewOnly(plain, protectedDigests())).toBe(true);
+});
+
+it('classifies synthetic MusicVideoShow QA uploads as test fixtures', () => {
+	const root = link();
+	const qaClip = join(
+		root,
+		'did_webvh_test__MusicVideoShow QA — Synthetic Registration 2026-12-19.mp4'
+	);
+	writeFileSync(qaClip, 'qa-bytes');
+	const scan = scanIncomingVideos(root);
+	expect(scan.items).toHaveLength(1);
+	expect(scan.items[0]?.isTest).toBe(true);
 });

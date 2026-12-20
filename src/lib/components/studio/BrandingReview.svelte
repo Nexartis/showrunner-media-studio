@@ -2126,7 +2126,9 @@
 							class="btn-mini"
 							type="button"
 							onclick={() => onNavigateStation?.('settings', { tab: 'automation' })}
-							>Hourly AIMV branding →</button
+							>{autopilot.config.autoBrand
+								? 'Auto-brand active (AIMV) →'
+								: 'Hourly AIMV branding →'}</button
 						>
 					{:else}
 						<label class="inline-check"
