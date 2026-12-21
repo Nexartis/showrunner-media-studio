@@ -75,6 +75,8 @@ export interface BrandingReviewItem extends BrandingInventoryItem {
 }
 
 export interface BrandingReviewList {
+	/** Local compiler only. A suppressed intake item must not reappear as a standalone file. */
+	excludedStems?: string[];
 	excluded?: { audioOnly: number; previewOnly: number };
 	root: string;
 	manifestPath: string | null;
@@ -168,7 +170,8 @@ function relativeToRoot(root: string, target: string): string {
 
 export function projectBrandingReviewList(list: BrandingReviewList): BrandingReviewList {
 	return {
-		...list,
+		summary: list.summary,
+		excluded: list.excluded,
 		root: basename(list.root),
 		manifestPath: list.manifestPath ? basename(list.manifestPath) : null,
 		items: list.items.map((item) => ({
@@ -516,7 +519,8 @@ export function listBrandingReviews(runtime: Record<string, unknown> = {}): Bran
 		manifestPath: inventory.manifestPath,
 		items,
 		summary,
-		excluded: inventory.excluded
+		excluded: inventory.excluded,
+		excludedStems: inventory.excludedStems
 	};
 }
 

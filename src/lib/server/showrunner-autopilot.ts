@@ -643,12 +643,12 @@ export class ShowrunnerAutopilot {
 					this.record(
 						'brand',
 						job.status === 'completed_with_errors'
-							? `Rebrand job ${job.id} finished with partial errors (${job.completed ?? 0} ok, ${job.failed ?? 0} failed) — chaining intelligence & upload.`
+							? `Rebrand job ${job.id} finished with partial errors (${job.completed ?? 0} ok, ${job.failed ?? 0} failed). Retry on the next scheduled poll.`
 							: `Rebrand job ${job.id} completed (${succeeded} video(s)) — chaining intelligence & upload.`
 					);
-					// Only re-drain intake when at least one video succeeded; prevents an infinite
-					// 2-second FFmpeg spin loop when every queued item permanently fails.
-					if (succeeded > 0) {
+					// A partial batch supplies no verified previews. Re-entering intake here
+					// would render the same mixed batch every two seconds.
+					if (job.status === 'completed' && succeeded > 0) {
 						if (this.downloadDebounceTimer) clearTimeout(this.downloadDebounceTimer);
 						this.downloadDebounceTimer = setTimeout(() => {
 							this.downloadDebounceTimer = null;
@@ -662,7 +662,7 @@ export class ShowrunnerAutopilot {
 						`Rebrand job ${job.id} failed (${job.error ?? 'unknown error'}) — will wait for next scheduled poll.`
 					);
 				}
-				if (this.config.autoUploadBranded && job.status !== 'failed') {
+				if (this.config.autoUploadBranded && job.status === 'completed') {
 					this.scheduleBrandedUploadSync(3_000);
 				}
 			});
