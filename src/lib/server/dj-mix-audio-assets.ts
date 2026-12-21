@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 import { assertMediaSpace, validMediaSize } from './intake/media-size.ts';
 import { linkOrCopyExclusive } from './atomic-file.ts';
+import { classifiedFilesystemRefusal } from './local-request-guard.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, open, readdir, readFile, unlink, lstat } from 'node:fs/promises';
 import { basename, join, resolve } from 'node:path';
@@ -164,11 +165,12 @@ export function createDjMixAudioAssetService(options: DjMixAudioAssetOptions) {
 					if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
 					return verify(JSON.parse(await readFile(manifest, 'utf8')));
 				} finally {
-					await unlink(pending);
+					await unlink(pending).catch(() => {});
 				}
 				return verify(asset);
 			} catch (error) {
 				if (error instanceof DjMixImportError) throw error;
+				if (classifiedFilesystemRefusal(error)?.status === 507) throw error;
 				const code =
 					error instanceof Error ? /^(source_[a-z_]+)(?::|$)/.exec(error.message)?.[1] : undefined;
 				throw new DjMixImportError(
@@ -176,7 +178,7 @@ export function createDjMixAudioAssetService(options: DjMixAudioAssetOptions) {
 					error instanceof Error ? error.message : 'Audio asset admission failed.'
 				);
 			} finally {
-				if (staged) await unlink(staged);
+				if (staged) await unlink(staged).catch(() => {});
 			}
 		}
 	};
