@@ -17,7 +17,6 @@ export type ShowFinishingPresetId =
 	| 'bumper'
 	| 'music-video'
 	| 'collection-standard'
-	| 'soundroom-standard'
 	| 'short-episodic'
 	| 'film'
 	| 'world-premiere';
@@ -34,12 +33,6 @@ export const SHOW_FINISHING_PRESETS: readonly ShowFinishingPreset[] = [
 		name: 'AI Music Video Show (Default)',
 		description:
 			'1920×1080 broadcast standard: Poppins Medium 53px lower-left attribution (0–5s + final 5s, drop shadow) + top-right animated pastel AI™ channel bug.'
-	},
-	{
-		id: 'soundroom-standard',
-		name: 'The SoundRoom (Simple Underline ≤6m · Logo-Only >6m)',
-		description:
-			'1920×1080 The SoundRoom standard: top-right cream THE SOUND ROOM watermark + red Simple Underline lower-third (Title above, Creator · @handle below) for ≤6m tracks; watermark-only for >6m sets.'
 	},
 	{
 		id: 'bumper',
@@ -72,7 +65,6 @@ export const SHOW_FINISHING_PRESETS: readonly ShowFinishingPreset[] = [
 function labelFor(id: ShowFinishingPresetId): string {
 	if (id === 'world-premiere') return 'World premiere';
 	if (id === 'collection-standard') return 'Collection standard';
-	if (id === 'soundroom-standard') return 'The SoundRoom standard';
 	if (id === 'music-video') return 'Music video';
 	if (id === 'short-episodic') return 'Short / episodic';
 	if (id === 'film') return 'Film';
@@ -132,9 +124,7 @@ export function createShowFinishingProfile(input: {
 	profile.name = `AIMVS ${label}`;
 	profile.output = {
 		...profile.output!,
-		...(input.presetId === 'collection-standard'
-			? { preset: 'landscape' as const, fit: 'pad' as const }
-			: {}),
+		...(input.presetId === 'collection-standard' ? { preset: 'landscape' as const, fit: 'pad' as const } : {}),
 		metadataComment: `Finished by Showrunner Media Studio — ${label}`
 	};
 	const overlays: FinishingOverlay[] = [];
@@ -195,7 +185,10 @@ export function createShowFinishingProfile(input: {
 		);
 	} else if (input.presetId === 'collection-standard') {
 		const introEnd = Math.min(5, input.durationSeconds);
-		const makeCollectionCredit = (id: string, timing: TextOverlay['timing']): TextOverlay => ({
+		const makeCollectionCredit = (
+			id: string,
+			timing: TextOverlay['timing']
+		): TextOverlay => ({
 			...attributionOverlay(id, 'stacked', timing, 'bottom-left'),
 			stylePreset: 'clean',
 			fontFamily: 'poppins',
@@ -239,7 +232,10 @@ export function createShowFinishingProfile(input: {
 	} else if (input.presetId === 'short-episodic') {
 		const introEnd = Math.min(8.2, input.durationSeconds);
 		const outroDuration = Math.min(8.2, input.durationSeconds);
-		const makeShortEpisodicCredit = (id: string, timing: TextOverlay['timing']): TextOverlay => ({
+		const makeShortEpisodicCredit = (
+			id: string,
+			timing: TextOverlay['timing']
+		): TextOverlay => ({
 			...attributionOverlay(id, 'inline', timing, 'bottom-left'),
 			stylePreset: 'clean',
 			fontFamily: 'poppins',
@@ -338,11 +334,7 @@ export function selectFinishingPreset(metadata: {
 	if (metadata.premiere === 'world_premiere' || metadata.premiere === 'channel_premiere') {
 		return 'world-premiere';
 	}
-	if (
-		metadata.format === 'feature_film' ||
-		metadata.format === 'film' ||
-		metadata.format === 'movie'
-	) {
+	if (metadata.format === 'feature_film' || metadata.format === 'film' || metadata.format === 'movie') {
 		return 'film';
 	}
 	if (metadata.format === 'bumper') {

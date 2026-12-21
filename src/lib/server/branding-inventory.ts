@@ -490,9 +490,11 @@ function labelFor(
 		};
 	}
 	const inferred = inferLabel(fileName);
-	const fromRegistry = lookupCreatorAttribution({ artist: inferred.artist }, undefined, {
-		trustedOnly: true
-	});
+	const fromRegistry = lookupCreatorAttribution(
+		{ artist: inferred.artist },
+		undefined,
+		{ trustedOnly: true }
+	);
 	if (fromRegistry?.primaryHandle) {
 		return {
 			...inferred,
@@ -657,7 +659,6 @@ function probe(filePath: string, size: number, mtimeMs: number): ProbeResult {
 export const BUMPER_MAX_DURATION_SECONDS = 30;
 
 const BRAND_SUFFIXES = [
-	'__soundroom-standard.mp4',
 	'__short-episodic.mp4',
 	'__bumper.mp4',
 	'__collection-standard.mp4',
@@ -832,15 +833,9 @@ export function scanIncomingVideos(
 			recordExcludedStem(filePath);
 			continue;
 		}
-		const sidecarSourceHost =
-			sidecar && typeof (sidecar as Record<string, unknown>).sourceHost === 'string'
-				? String((sidecar as Record<string, unknown>).sourceHost)
-				: null;
 		const classified = classifyContentTemplateAndTags({
 			title: label.title,
 			fileName: entry.name,
-			sourceHost: sidecarSourceHost,
-			sourcePath: filePath,
 			durationSeconds: probeResult.durationSeconds,
 			genre: typeof sidecar?.genre === 'string' ? sidecar.genre : null,
 			description: typeof sidecar?.description === 'string' ? sidecar.description : null,
