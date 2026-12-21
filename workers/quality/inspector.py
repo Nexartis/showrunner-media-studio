@@ -7,6 +7,10 @@ import subprocess
 import tempfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+# Intentional Cloudflare Container ephemeral-disk and 9-minute full-decode inspection
+# cap for short-form generated video clips (not desktop Studio / DJ-set intake).
+# Keep synchronized with workers/quality/index.ts and the pinned container image
+# digest in wrangler.quality.jsonc.
 MAX_MEDIA_BYTES = 100 * 1024 * 1024
 PROCESS_TIMEOUT_SECONDS = 9 * 60
 
