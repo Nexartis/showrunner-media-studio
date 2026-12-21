@@ -143,6 +143,32 @@ describe('desktop startup and automatic disk maintenance', () => {
 		expect(fixture.save).not.toHaveBeenCalled();
 	});
 
+	it('never downgrades a stored approved or held review even if reviewerName is Auto-Pilot', async () => {
+		pilot.updateConfig({
+			autoBrand: true, autoAnalyzeQc: false, autoDeepCatalog: false,
+			autoResearch: false, autoKnowledgeGraphSync: false
+		});
+		const internal = pilot as unknown as { processPendingIntake(): Promise<void> };
+		vi.mocked(internal.processPendingIntake).mockRestore();
+		const approvedRow = {
+			sourceSha256: 'b'.repeat(64), saved: true, reviewerName: 'Auto-Pilot',
+			decision: 'pending', storedDecision: 'approved', researchStatus: 'verified',
+			codec: 'h264', byteLength: 100, brandedPath: null, filePath: 'musicvideoshow.ai/clip.mp4',
+			label: { title: 'Keep Me', artist: 'Creator', handle: 'X: @creator', template: 'collection-standard' }
+		};
+		const heldRow = {
+			sourceSha256: 'c'.repeat(64), saved: true, reviewerName: 'Auto-Pilot',
+			decision: 'pending', storedDecision: 'held', researchStatus: 'verified',
+			codec: 'h264', byteLength: 100, brandedPath: null, filePath: 'musicvideoshow.ai/held.mp4',
+			label: { title: 'Stay Held', artist: 'Creator', handle: 'X: @creator', template: 'collection-standard' }
+		};
+		fixture.reviews.mockReturnValue({ items: [approvedRow, heldRow] });
+		await internal.processPendingIntake();
+		expect(fixture.save).not.toHaveBeenCalled();
+		expect(fixture.render).toHaveBeenCalledWith(expect.anything(), [approvedRow.sourceSha256],
+			expect.objectContaining({ includePending: true }));
+	});
+
 	it('cannot resume or poll in a disabled desktop process', async () => {
 		vi.stubEnv('MEDIA_STUDIO_DISABLE_AUTOPILOT', '1');
 		pilot.start();
