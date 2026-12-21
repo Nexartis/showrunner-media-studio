@@ -92,7 +92,10 @@
 		totalApprovedBranded: number;
 		syncedCount: number;
 		pendingUploadCount: number;
+		pendingRegistrationCount: number;
 		pendingApprovalCount: number;
+		blockedCount: number;
+		missingContentDidCount: number;
 		activeJob: BrandedUploadJob | null;
 		lastJob: BrandedUploadJob | null;
 		error?: string;
@@ -401,7 +404,7 @@
 			const res = await fetch('/api/branding/upload-branded', {
 				method: 'POST',
 				headers: { 'content-type': 'application/json' },
-				body: JSON.stringify({ autoApprove: true, trigger: 'manual' })
+				body: JSON.stringify({ trigger: 'manual' })
 			});
 			const data = (await res.json()) as { ok?: boolean; job?: BrandedUploadJob; message?: string };
 			if (!res.ok || !data.ok || !data.job) {
@@ -411,7 +414,6 @@
 			if (brandedSummary) {
 				brandedSummary = { ...brandedSummary, activeJob: data.job };
 			}
-			statusMessage = `Uploading ${data.job.counts.total} approved branded video(s) to ${showrunnerName ?? 'Showrunner'} Branded Library…`;
 			startUploadPolling();
 		} finally {
 			brandedUploadBusy = false;
@@ -681,9 +683,9 @@
 					: 100}
 		{@const isUploading = activeJob?.status === 'running'}
 		{@const pendingSyncCount =
-			brandedSummary.pendingUploadCount + brandedSummary.pendingApprovalCount}
+			brandedSummary.pendingUploadCount + brandedSummary.pendingRegistrationCount}
 		{@const syncNotes = displayJob
-			? displayJob.items.filter((i) => i.phase === 'failed' || i.phase === 'registration_pending')
+			? displayJob.items.filter((i) => ['failed', 'registration_pending', 'skipped'].includes(i.phase))
 			: []}
 		<section
 			class="branded-sync-bar"
@@ -698,14 +700,17 @@
 						<span>Connect Showrunner in Settings to sync approved branded videos.</span>
 					{:else if isUploading && activeJob}
 						<span>
-							Uploading to {brandedSummary.showrunnerName ?? 'Showrunner'}:
+							Syncing to {brandedSummary.showrunnerName ?? 'Showrunner'}:
 							{activeJob.counts.uploaded} uploaded, {activeJob.counts.alreadySynced} synced,
 							{activeJob.counts.active} active, {activeJob.counts.queued} queued
 							{#if activeJob.counts.registrationPending > 0}
 								· {activeJob.counts.registrationPending} awaiting registration
 							{/if}
 							{#if activeJob.counts.failed > 0}· {activeJob.counts.failed} failed{/if}
+							{#if activeJob.counts.skipped > 0}· {activeJob.counts.skipped} skipped{/if}
 						</span>
+					{:else if brandedSummary.error}
+						<span>Library status unavailable. {brandedSummary.error}</span>
 					{:else}
 						<span>
 							{brandedSummary.syncedCount} / {brandedSummary.totalApprovedBranded} synced to
@@ -713,11 +718,17 @@
 							{#if brandedSummary.pendingUploadCount > 0}
 								· {brandedSummary.pendingUploadCount} awaiting sync
 							{/if}
-							{#if displayJob && displayJob.counts.registrationPending > 0}
-								· {displayJob.counts.registrationPending} awaiting registration at last sync
+							{#if brandedSummary.pendingRegistrationCount > 0}
+								· {brandedSummary.pendingRegistrationCount} awaiting registration
 							{/if}
 							{#if brandedSummary.pendingApprovalCount > 0}
-								· {brandedSummary.pendingApprovalCount} pending approval
+								· {brandedSummary.pendingApprovalCount} awaiting approval in Showrunner
+							{/if}
+							{#if brandedSummary.blockedCount > 0}
+								· {brandedSummary.blockedCount} blocked, check the assignment and reviewed file
+							{/if}
+							{#if brandedSummary.missingContentDidCount > 0}
+								· {brandedSummary.missingContentDidCount} missing a content DID
 							{/if}
 						</span>
 					{/if}
@@ -733,15 +744,18 @@
 							class="btn-ghost"
 							data-oaei-target="master-upload-branded-btn"
 							disabled={!brandedSummary.connected ||
+								Boolean(brandedSummary.error) ||
 								brandedUploadBusy ||
-								brandedSummary.totalApprovedBranded === 0}
+								pendingSyncCount === 0}
 							onclick={() => void uploadAllApprovedBranded()}
 						>
 							{brandedUploadBusy
 								? 'Starting…'
-								: pendingSyncCount > 0
-									? `Upload ${pendingSyncCount} approved`
-									: 'Sync library'}
+								: brandedSummary.pendingRegistrationCount > 0
+									? 'Sync library and retry registration'
+									: pendingSyncCount > 0
+										? `Upload ${pendingSyncCount} approved`
+										: 'Upload approved'}
 						</button>
 					{/if}
 				</div>

@@ -32,6 +32,7 @@ const reviewSchema = z.object({
 	isPremiere: z.boolean().optional(),
 	contentTags: z.array(z.enum(BRANDING_CONTENT_TAGS)).optional(),
 	dismissedFlags: z.array(z.enum(BRANDING_CONTEXT_FLAGS)).optional(),
+	reviewedRender: z.string().regex(/^[a-f0-9]{64}$/).nullable().default(null),
 	expectedUpdatedAt: z.string().nullable().optional()
 });
 

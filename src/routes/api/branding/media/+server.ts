@@ -40,7 +40,11 @@ export const GET: RequestHandler = async (event) => {
 		return localApiError('branding_media_not_found', 404, 'No incoming branding item matches that SHA.');
 	}
 
-	const targetPath = variant === 'branded' && item.brandedPath ? item.brandedPath : item.filePath;
+	const targetPath = variant === 'branded' ? item.brandedPath : item.filePath;
+	const expected = event.url.searchParams.get('render');
+	if (!targetPath || (variant === 'branded' && expected && item.renderId !== expected)) {
+		return localApiError('branding_preview_changed', 409, 'Refresh the current branded preview.');
+	}
 	const mediaRoots = resolveMediaRoots(runtime);
 	const root = resolveIncomingRoot(mediaRoots);
 	const absPath = isAbsolute(targetPath) ? targetPath : resolve(root, targetPath);
