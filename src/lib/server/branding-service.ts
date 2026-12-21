@@ -43,8 +43,6 @@ import {
 	type BrandingReviewStore
 } from './branding-reviews';
 import {
-	findBrandedPath,
-	indexBrandedPaths,
 	scanIncomingVideos,
 	sha256FileSync,
 	type BrandingInventoryItem
@@ -57,9 +55,13 @@ import {
 import { readOrAnalyzeClip } from './analysis/pipeline';
 import { createSafetyClassifierFromEnv } from './analysis/safety';
 import { lookupCreatorAttribution, upsertCreatorAttribution } from './creator-attributions';
+import { SOUNDROOM_SHOWRUNNER_HOST } from '../showrunner/canonical-hosts';
 import { readStoredDesktopSession, resolveDesktopIntakeRoot } from './local-showrunner-session';
 
 export interface BrandingReviewItem extends BrandingInventoryItem {
+	/** Digest from the completed worker receipt. Recheck just before delivery. */
+	brandedSha256?: string | null;
+	renderId?: string | null;
 	saved: boolean;
 	decision: BrandingDecision;
 	researchStatus: BrandingResearchStatus;
@@ -73,6 +75,8 @@ export interface BrandingReviewItem extends BrandingInventoryItem {
 }
 
 export interface BrandingReviewList {
+	/** Local compiler only. A suppressed intake item must not reappear as a standalone file. */
+	excludedStems?: string[];
 	excluded?: { audioOnly: number; previewOnly: number };
 	root: string;
 	manifestPath: string | null;
@@ -166,7 +170,8 @@ function relativeToRoot(root: string, target: string): string {
 
 export function projectBrandingReviewList(list: BrandingReviewList): BrandingReviewList {
 	return {
-		...list,
+		summary: list.summary,
+		excluded: list.excluded,
 		root: basename(list.root),
 		manifestPath: list.manifestPath ? basename(list.manifestPath) : null,
 		items: list.items.map((item) => ({
@@ -261,6 +266,11 @@ function assertCasInput(input: {
 	}
 }
 
+function reviewPlatform(input: { handle?: string; platform?: string }) {
+	const prefix = input.handle?.trim().match(/^(X|IG|YT|Suno|Udio|TikTok|Instagram|YouTube|Spotify|FB):/u);
+	return prefix?.[1] ?? (input.platform?.trim() || 'X');
+}
+
 /**
  * Atomic compare-and-set. The store's `get` + `upsert` was a TOCTOU: a second
  * writer could change the row between the revision check and the write. This
@@ -283,7 +293,7 @@ function compareAndSetBrandingReview(input: {
 	contentTags?: readonly string[];
 	dismissedFlags?: readonly string[];
 	expectedUpdatedAt?: string | null;
-}): BrandingReviewRecord {
+}, approvedRender: string | null): BrandingReviewRecord {
 	assertCasInput(input);
 	// Ensure schema migrations (including content_tags_json and dismissed_flags_json) have run before raw CAS SQL.
 	brandingStore();
@@ -345,11 +355,7 @@ function compareAndSetBrandingReview(input: {
 				title: input.title.trim(),
 				artist: input.artist.trim(),
 				handle: input.handle?.trim() ?? '',
-				platform:
-					input.handle
-						?.trim()
-						.match(/^(X|IG|YT|Suno|Udio|TikTok|Instagram|YouTube|Spotify|FB):/u)?.[1] ??
-					(input.platform?.trim() || 'X'),
+				platform: reviewPlatform(input),
 				template: input.template?.trim() || 'collection-standard',
 				decision: input.decision ?? 'pending',
 				note: input.note?.slice(0, 2000) ?? '',
@@ -359,6 +365,7 @@ function compareAndSetBrandingReview(input: {
 				is_premiere: isPremiereValue,
 				content_tags_json: contentTagsValue,
 				dismissed_flags_json: dismissedFlagsValue,
+				approved_render: approvedRender,
 				updated_at: nextUpdatedAt(current?.updated_at)
 			};
 			if (current) {
@@ -370,7 +377,7 @@ function compareAndSetBrandingReview(input: {
 						  decision = @decision, note = @note, reviewer_name = @reviewer_name,
 						  research_status = @research_status, research_json = @research_json,
 						  is_premiere = @is_premiere, content_tags_json = @content_tags_json,
-						  dismissed_flags_json = @dismissed_flags_json,
+						  dismissed_flags_json = @dismissed_flags_json, approved_render = @approved_render,
 						  updated_at = @updated_at
 						 WHERE source_sha256 = @source_sha256 AND updated_at = @expected_updated_at`
 					)
@@ -380,10 +387,10 @@ function compareAndSetBrandingReview(input: {
 				db.prepare(
 					`INSERT INTO branding_reviews (
 					  source_sha256, source_path, title, artist, handle, platform, template,
-					  decision, note, reviewer_name, research_status, research_json, is_premiere, content_tags_json, dismissed_flags_json, updated_at
+					  decision, note, reviewer_name, research_status, research_json, is_premiere, content_tags_json, dismissed_flags_json, approved_render, updated_at
 					) VALUES (
 					  @source_sha256, @source_path, @title, @artist, @handle, @platform, @template,
-					  @decision, @note, @reviewer_name, @research_status, @research_json, @is_premiere, @content_tags_json, @dismissed_flags_json, @updated_at
+					  @decision, @note, @reviewer_name, @research_status, @research_json, @is_premiere, @content_tags_json, @dismissed_flags_json, @approved_render, @updated_at
 					)`
 				).run(values);
 			}
@@ -430,24 +437,28 @@ function incomingRoot(roots: MediaRoots): string {
 	return resolveIncomingRoot(roots);
 }
 
+function renderId(output: RenderOutput): string {
+	return createHash('sha256').update(output.renderKey).update(output.sha256).digest('hex');
+}
+
 function itemFrom(
 	inventory: BrandingInventoryItem,
 	saved: BrandingReviewRecord | null,
-	root: string,
-	brandedPaths: ReadonlyMap<string, string>
+	render: RenderOutput | undefined
 ): BrandingReviewItem {
-	const brandedPath =
-		inventory.brandedPath ??
-		(root && saved?.sourcePath
-			? findBrandedPath(root, basename(saved.sourcePath), brandedPaths)
-			: null);
+	const currentRender = render ? renderId(render) : null;
+	const decision = saved?.decision === 'approved' &&
+		(!currentRender || saved.approvedRender !== currentRender || !APPROVAL_RESEARCH_STATUSES.has(saved.researchStatus))
+		? 'pending' : saved?.decision ?? 'pending';
 	const dismissedFlags = saved?.dismissedFlags ?? [];
 	const dismissedSet = new Set<string>(dismissedFlags);
 	const contextFlags = (inventory.contextFlags ?? []).filter((flag) => !dismissedSet.has(flag));
 	return {
 		...inventory,
 		contextFlags,
-		brandedPath,
+		brandedPath: render?.outputFile ?? null,
+		brandedSha256: render?.sha256 ?? null,
+		renderId: currentRender,
 		label: saved
 			? {
 					title: saved.title,
@@ -458,7 +469,7 @@ function itemFrom(
 				}
 			: inventory.label,
 		saved: Boolean(saved),
-		decision: saved?.decision ?? 'pending',
+		decision,
 		researchStatus: saved?.researchStatus ?? 'pending',
 		research: (saved?.research as ResearchValidation | undefined) ?? null,
 		note: saved?.note ?? '',
@@ -473,14 +484,17 @@ function itemFrom(
 export function listBrandingReviews(runtime: Record<string, unknown> = {}): BrandingReviewList {
 	const mediaRoots = resolveMediaRoots(runtime);
 	const root = incomingRoot(mediaRoots);
-	const brandedPaths = indexBrandedPaths(root);
 	const inventory = scanIncomingVideos(root, {
 		artifactRoot: mediaRoots.artifactRoot,
-		brandedPaths
+		// A filename match is not a completed render for this source and site.
+		brandedPaths: new Map()
 	});
 	const store = brandingStore();
-	const items = inventory.items.map((item) =>
-		itemFrom(item, store.get(item.sourceSha256), root, brandedPaths)
+	const rows = inventory.items.map((item) => store.get(item.sourceSha256));
+	const keys = renderKeys(rows.filter((row): row is BrandingReviewRecord => row !== null));
+	const outputs = reviewedOutputs(root, keys);
+	const items = inventory.items.map((item, index) =>
+		itemFrom(item, rows[index], outputs.get(item.sourceSha256))
 	);
 	const summary = {
 		total: items.length,
@@ -505,7 +519,8 @@ export function listBrandingReviews(runtime: Record<string, unknown> = {}): Bran
 		manifestPath: inventory.manifestPath,
 		items,
 		summary,
-		excluded: inventory.excluded
+		excluded: inventory.excluded,
+		excludedStems: inventory.excludedStems
 	};
 }
 
@@ -553,6 +568,7 @@ export function saveBrandingReview(
 		isPremiere?: boolean;
 		contentTags?: readonly string[];
 		dismissedFlags?: readonly string[];
+		reviewedRender?: string | null;
 		expectedUpdatedAt?: string | null;
 	}
 ) {
@@ -593,8 +609,28 @@ export function saveBrandingReview(
 	}
 	// Ensure the singleton (and its schema) exists before opening the CAS
 	// connection; the CAS itself owns the revision check and the write.
-	brandingStore();
-	const saved = compareAndSetBrandingReview(input);
+	const store = brandingStore();
+	let approvedRender: string | null = null;
+	if (input.decision === 'approved' && input.reviewedRender !== undefined) {
+		const current = store.get(input.sourceSha256);
+		const candidate = {
+			sourceSha256: input.sourceSha256,
+			title: input.title.trim(),
+			artist: input.artist.trim(),
+			handle: input.handle?.trim() ?? '',
+			platform: reviewPlatform(input),
+			template: input.template?.trim() || 'collection-standard',
+			contentTags: input.contentTags ? normalizeBrandingContentTags(input.contentTags) : current?.contentTags ?? []
+		};
+		const keys = renderKeys([candidate]);
+		const output = reviewedOutputs(incomingRoot(mediaRoots), keys).get(input.sourceSha256);
+		if (!output || renderId(output) !== input.reviewedRender) {
+			throw new BrandingReviewError('branding_preview_changed',
+				'The branded preview changed. Reload the label and review the current render before approving.', 409);
+		}
+		approvedRender = input.reviewedRender;
+	}
+	const saved = compareAndSetBrandingReview(input, approvedRender);
 	if (saved.handle.trim() && saved.reviewerName !== 'Auto-Pilot') {
 		// Sync single-handle curator edits to the per-creator registry; leave multi-handle
 		// collaboration attributions scoped to this video without polluting solo defaults.
@@ -873,9 +909,7 @@ function jobsRoot(): string {
 }
 
 /**
- * Identity of a re-brand request: the exact approved label rows and their
- * review revisions. Changing an approval or its research status is new work;
- * retrying the same set is a replay.
+ * The selected template and narrative tags determine the renderer.
  */
 export function resolveEffectiveBrandingPreset(row: {
 	template: string;
@@ -891,28 +925,109 @@ export function resolveEffectiveBrandingPreset(row: {
 	return 'collection-standard';
 }
 
-function rebrandRequestKey(rows: BrandingReviewRecord[]): string {
-	const identity = rows
-		.map((row) => {
-			const preset = resolveEffectiveBrandingPreset(row);
-			return {
-				sourceSha256: row.sourceSha256,
-				updatedAt: row.updatedAt,
-				decision: row.decision,
-				researchStatus: row.researchStatus,
-				template: row.template,
-				contentTags: [...(row.contentTags ?? [])].sort(),
-				renderSpec:
-					preset === 'short-episodic'
-						? 'aimvs-short-episodic-v1'
-						: 'aimvs-collection-standard-v3'
-			};
-		})
-		.sort((a, b) => a.sourceSha256.localeCompare(b.sourceSha256));
-	return createHash('sha256').update(JSON.stringify(identity)).digest('hex');
+function brandingContext() {
+	const session = readStoredDesktopSession();
+	const explicit = process.env.SHOWRUNNER_WATERMARK_LOGO_PATH?.trim();
+	const local = join(workstationStateDir(resolveDesktopIntakeRoot()), 'brand-watermark.png');
+	let path = explicit && existsSync(explicit) ? explicit : local;
+	// Only the paired production desk gets the packaged CH04 artwork.
+	if (!existsSync(path) && session?.plane === 'prod' && session.siteDid?.trim() &&
+		session.showrunnerDid?.trim() &&
+		session.showrunnerBaseUrl?.trim().replace(/\/$/u, '') === 'https://' + SOUNDROOM_SHOWRUNNER_HOST) {
+		path = join(process.env.MEDIA_STUDIO_RUNTIME_ROOT?.trim() || process.cwd(),
+			'static', 'assets', 'soundroom', 'wordmark.png');
+	}
+	return { session, watermark: existsSync(path) ? readFileSync(path) : null };
 }
 
-function findReplayableRebrandJob(requestKey: string): RebrandJob | null {
+type RenderInput = Pick<BrandingReviewRecord,
+	'sourceSha256' | 'title' | 'artist' | 'handle' | 'platform' | 'template' | 'contentTags'>;
+
+// A review decision changes authorization, never the pixels of an existing preview.
+function renderKeys(rows: RenderInput[], { session, watermark } = brandingContext()) {
+	const scope = {
+		plane: session?.plane ?? null,
+		showrunnerDid: session?.showrunnerDid ?? null,
+		siteDid: session?.siteDid ?? null,
+		baseUrl: session?.showrunnerBaseUrl?.trim() || process.env.SHOWRUNNER_BASE_URL?.trim() || null,
+		watermarkSha256: watermark ? createHash('sha256').update(watermark).digest('hex') : null
+	};
+	return new Map(rows.map((row) => {
+		const preset = resolveEffectiveBrandingPreset(row);
+		const identity = {
+			sourceSha256: row.sourceSha256,
+			title: row.title,
+			artist: row.artist,
+			handle: row.handle,
+			platform: row.platform,
+			template: row.template,
+			contentTags: [...(row.contentTags ?? [])].sort(),
+			renderSpec:
+				preset === 'short-episodic'
+					? 'aimvs-short-episodic-v1'
+					: 'aimvs-collection-standard-v3'
+		};
+		const key = createHash('sha256').update(JSON.stringify({ scope, identity })).digest('hex');
+		return [row.sourceSha256, key] as const;
+	}));
+}
+
+interface RenderOutput {
+	sourceSha256: string;
+	renderKey: string;
+	status: string;
+	outputFile: string;
+	sha256: string;
+}
+
+// Polling the review desk must not hash every gigabyte-sized master on each refresh.
+// Delivery independently rehashes the selected file before using it.
+const verifiedMasters = new Map<string, string>();
+function matchesMaster(output: RenderOutput, outDir: string): boolean {
+	const file = output.outputFile;
+	if (!file || !output.sha256 || join(outDir, basename(file)) !== file) return false;
+	const stat = lstatSync(file);
+	if (!stat.isFile() || stat.size === 0) return false;
+	const stamp = [stat.dev, stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs, output.sha256].join(':');
+	if (verifiedMasters.get(file) === stamp) return true;
+	if (sha256FileSync(file) !== output.sha256) return false;
+	if (verifiedMasters.size >= 2048) verifiedMasters.clear();
+	verifiedMasters.set(file, stamp);
+	return true;
+}
+
+function completedOutputs(job: RebrandJob, dir: string, root: string) {
+	const outputs: RenderOutput[] = [];
+	if (job.status !== 'completed' && job.status !== 'running') return [];
+	if (job.outDir !== join(root, `_branded_curated_${job.id.slice(6)}`) ||
+		!lstatSync(job.outDir).isDirectory()) return [];
+	if (workerOutcome(job, dir, outputs)?.status !== 'completed') return [];
+	return outputs.filter(o => o.status === 'branded' || o.status === 'already_branded');
+}
+
+function reviewedOutputs(root: string, keys: Map<string, string>) {
+	const matches = new Map<string, RenderOutput>();
+	const jobs = jobsRoot();
+	if (!keys.size || !existsSync(jobs)) return matches;
+	for (const name of readdirSync(jobs).sort().reverse()) {
+		if (matches.size === keys.size) break;
+		if (!name.startsWith('brand-')) continue;
+		try {
+			const dir = join(jobs, name);
+			const job: RebrandJob = JSON.parse(readFileSync(join(dir, 'job.json'), 'utf8'));
+			for (const output of completedOutputs(job, dir, root)) {
+				if (!output.renderKey || keys.get(output.sourceSha256) !== output.renderKey ||
+					matches.has(output.sourceSha256)) continue;
+				if (matchesMaster(output, job.outDir)) matches.set(output.sourceSha256, output);
+			}
+		} catch {
+			// Never substitute an unverified file when a job is malformed or a volume disappears.
+		}
+	}
+	return matches;
+}
+
+function findReplayableRebrandJob(requestKey: string, intakeRoot: string): RebrandJob | null {
 	const root = jobsRoot();
 	if (!existsSync(root)) return null;
 	const candidates: RebrandJob[] = [];
@@ -930,8 +1045,10 @@ function findReplayableRebrandJob(requestKey: string): RebrandJob | null {
 				continue;
 			const live = readRebrandJob(job.id);
 			if (live.status === 'failed' || live.status === 'completed_with_errors') continue;
-			// The projected record only exposes a basename.
-			if (live.status === 'completed' && !existsSync(job.outDir)) continue;
+			if (live.status === 'completed') {
+				const outputs = completedOutputs(job, join(root, name), intakeRoot);
+				if (outputs.length !== job.itemCount || !outputs.every(o => matchesMaster(o, job.outDir))) continue;
+			}
 			candidates.push(live);
 		} catch {
 			// A malformed job record cannot prove identity; a new job is created.
@@ -972,8 +1089,8 @@ function workerRun(job: RebrandJob): string {
 
 // Inspect only local, regular files. Keep the parent's receipt intact and
 // never use elapsed time, counters alone or a persisted PID to infer exit.
-function workerOutcome(job: RebrandJob, dir: string): Partial<RebrandJob> | null {
-	if (job.status !== 'running' || !job.manifestSha256) return null;
+function workerOutcome(job: RebrandJob, dir: string, outputs?: RenderOutput[]): Partial<RebrandJob> | null {
+	if ((!outputs && job.status !== 'running') || !job.manifestSha256) return null;
 	try {
 		const receipt = join(dir, 'worker-exit.json');
 		if (
@@ -1025,6 +1142,7 @@ function workerOutcome(job: RebrandJob, dir: string): Partial<RebrandJob> | null
 			exitCode !== (failed ? 1 : 0)
 		)
 			return null;
+		if (!failed) outputs?.push(...results);
 		return {
 			status: failed ? (ok ? 'completed_with_errors' : 'failed') : 'completed',
 			completedAt,
@@ -1289,8 +1407,13 @@ export function startRebrandJob(
 				.join(', ')
 		});
 	}
-	const requestKey = rebrandRequestKey(validApproved);
-	const replay = findReplayableRebrandJob(requestKey);
+	// Snapshot once so a logo edit between replay lookup and worker startup
+	// cannot change the artwork rendered under this key.
+	const context = brandingContext();
+	const { watermark } = context;
+	const keys = renderKeys(validApproved, context);
+	const requestKey = createHash('sha256').update(JSON.stringify([...keys.values()].sort())).digest('hex');
+	const replay = findReplayableRebrandJob(requestKey, root);
 	if (replay) return replay;
 
 	// Never reclaim previous renders to make room for a new, unverified batch.
@@ -1319,6 +1442,8 @@ export function startRebrandJob(
 	const dir = join(jobsRoot(), id);
 	mkdirSync(jobsRoot(), { recursive: true });
 	mkdirSync(dir); // Never inherit evidence from an existing job directory.
+	const watermarkPath = watermark ? join(dir, 'brand-watermark.png') : '';
+	if (watermark) writeFileSync(watermarkPath, watermark, { mode: 0o600, flag: 'wx' });
 	const manifestPath = join(dir, 'manifest.json');
 	const resultsPath = join(dir, 'results.json');
 	const logPath = join(dir, 'brand.log');
@@ -1344,6 +1469,8 @@ export function startRebrandJob(
 			const resolvedPlatform = firstPlatform ? firstPlatform[1] : row.platform || 'X';
 			return {
 				source: canonicalSource,
+				sourceSha256: row.sourceSha256,
+				renderKey: keys.get(row.sourceSha256),
 				title: row.title,
 				creator: row.artist,
 				handles: verbatimHandle,
@@ -1396,22 +1523,13 @@ export function startRebrandJob(
 				resultsPath
 			];
 	childArgs.push('--studio-run', workerRun(job));
-	const explicitWatermark = process.env.SHOWRUNNER_WATERMARK_LOGO_PATH?.trim();
-	const dataDirWatermark = join(workstationStateDir(resolveDesktopIntakeRoot()), 'brand-watermark.png');
-	const resolvedWatermarkPath =
-		explicitWatermark && existsSync(explicitWatermark)
-			? explicitWatermark
-			: existsSync(dataDirWatermark)
-				? dataDirWatermark
-				: '';
-
 	const child = spawn(childCommand, childArgs, {
 		cwd: useBundledWorker ? runtimeRoot! : process.cwd(),
 		detached: true,
 		stdio: ['ignore', logFd, logFd],
 		env: {
 			...process.env,
-			...(resolvedWatermarkPath ? { SHOWRUNNER_WATERMARK_LOGO_PATH: resolvedWatermarkPath } : {})
+			SHOWRUNNER_WATERMARK_LOGO_PATH: watermarkPath
 		}
 	});
 	if (typeof child.pid === 'number') {

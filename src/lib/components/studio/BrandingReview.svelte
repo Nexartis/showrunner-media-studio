@@ -618,7 +618,7 @@
 	);
 	const previewSrc = $derived(
 		selectedItem
-			? `/api/branding/media?sha=${encodeURIComponent(selectedItem.sourceSha256)}&variant=${effectivePreviewVariant}&v=${mediaVersion}`
+			? `/api/branding/media?sha=${encodeURIComponent(selectedItem.sourceSha256)}&variant=${effectivePreviewVariant}&render=${selectedItem.renderId ?? ''}&v=${mediaVersion}`
 			: ''
 	);
 	const effectiveDuration = $derived(
@@ -1588,6 +1588,7 @@
 					isPremiere: Boolean(item.isPremiere),
 					contentTags: item.contentTags ?? [],
 					dismissedFlags: item.dismissedFlags ?? [],
+					reviewedRender: decision === 'approved' ? item.renderId : null,
 					expectedUpdatedAt: item.updatedAt
 				})
 			});
@@ -1654,14 +1655,8 @@
 				}
 				current = refreshed;
 			}
-			// Preserve operator approval gate: re-rendering an unapproved video keeps it in
-			// `pending` review so the operator inspects the rendered output before approving.
-			const targetDecision =
-				current.decision === 'needs_correction'
-					? 'needs_correction'
-					: current.decision === 'approved'
-						? 'approved'
-						: 'pending';
+			// Every replacement must be reviewed before it can be delivered.
+			const targetDecision = current.decision === 'needs_correction' ? 'needs_correction' : 'pending';
 			const savedOk = await saveItem(current, targetDecision);
 			if (!savedOk) return;
 			const response = await fetch('/api/branding/rebrand', {

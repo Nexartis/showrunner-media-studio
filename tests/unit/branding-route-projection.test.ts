@@ -80,7 +80,8 @@ function reviewList(): BrandingReviewList {
 
 describe('branding route projections', () => {
 	it('never puts an absolute path on the review wire', () => {
-		const projected = projectBrandingReviewList(reviewList());
+		const projected = projectBrandingReviewList({ ...reviewList(), excludedStems: ['hidden'] });
+		expect(projected).not.toHaveProperty('excludedStems');
 		expect(projected.root).toBe('intake');
 		expect(projected.manifestPath).toBe('_label-manifest.json');
 		expect(projected.items[0].filePath).toBe('clip.mp4');
