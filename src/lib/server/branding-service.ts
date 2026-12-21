@@ -57,6 +57,11 @@ import { createSafetyClassifierFromEnv } from './analysis/safety';
 import { lookupCreatorAttribution, upsertCreatorAttribution } from './creator-attributions';
 import { SOUNDROOM_SHOWRUNNER_HOST } from '../showrunner/canonical-hosts';
 import { readStoredDesktopSession, resolveDesktopIntakeRoot } from './local-showrunner-session';
+import {
+	ensureSoundRoomCardsForReview,
+	isSoundRoomSource,
+	resolveSoundRoomWatermarkOnWorkstation
+} from './soundroom-cards';
 
 export interface BrandingReviewItem extends BrandingInventoryItem {
 	/** Digest from the completed worker receipt. Recheck just before delivery. */
@@ -139,6 +144,49 @@ function notifyRebrandJobCompleted(jobId: string): void {
 		snapshot = readRebrandJob(jobId);
 	} catch {
 		return;
+	}
+	// For completed SoundRoom (>6m) branding runs, automatically stage separate
+	// 10-second Intro & Outro clips into Compilations (attach stays OFF by default).
+	if (snapshot.status === 'completed' || snapshot.status === 'completed_with_errors') {
+		try {
+			const jobDir = join(jobsRoot(), jobId);
+			const resultsFile = join(jobDir, 'results.json');
+			if (existsSync(resultsFile)) {
+				const parsed = JSON.parse(readFileSync(resultsFile, 'utf8')) as {
+					results?: Array<{
+						status?: string;
+						preset?: string;
+						sourceSha256?: string;
+						outputFile?: string;
+						durationSeconds?: number;
+					}>;
+				};
+				for (const item of parsed.results ?? []) {
+					if (
+						(item.status === 'branded' || item.status === 'already_branded') &&
+						item.preset === 'soundroom-standard' &&
+						item.sourceSha256 &&
+						typeof item.durationSeconds === 'number' &&
+						item.durationSeconds > 360
+					) {
+						try {
+							ensureSoundRoomCardsForReview({
+								sourceSha256: item.sourceSha256,
+								brandedOutputPath: item.outputFile ?? null,
+								attach: false
+							});
+						} catch (cardErr) {
+							logger.warn('soundroom_cards_post_rebrand_warning', {
+								sourceSha256: item.sourceSha256,
+								reason: cardErr instanceof Error ? cardErr.message : String(cardErr)
+							});
+						}
+					}
+				}
+			}
+		} catch {
+			// Best-effort SoundRoom card staging never invalidates a completed branding job.
+		}
 	}
 	for (const listener of rebrandCompletionListeners) {
 		try {
@@ -913,8 +961,17 @@ function jobsRoot(): string {
  */
 export function resolveEffectiveBrandingPreset(row: {
 	template: string;
+	sourcePath?: string | null;
 	contentTags?: readonly string[];
-}): 'bumper' | 'short-episodic' | 'music-video' | 'collection-standard' {
+}): 'bumper' | 'short-episodic' | 'music-video' | 'collection-standard' | 'soundroom-standard' {
+	if (
+		row.template === 'soundroom-standard' ||
+		(row.template === 'collection-standard' &&
+			row.sourcePath &&
+			isSoundRoomSource({ sourcePath: row.sourcePath }))
+	) {
+		return 'soundroom-standard';
+	}
 	if (row.template === 'bumper' || row.contentTags?.includes('bumper')) return 'bumper';
 	if (row.template === 'short-episodic') return 'short-episodic';
 	const hasNarrativeTag =
@@ -940,11 +997,18 @@ function brandingContext() {
 	return { session, watermark: existsSync(path) ? readFileSync(path) : null };
 }
 
-type RenderInput = Pick<BrandingReviewRecord,
-	'sourceSha256' | 'title' | 'artist' | 'handle' | 'platform' | 'template' | 'contentTags'>;
+type RenderInput = Pick<
+	BrandingReviewRecord,
+	'sourceSha256' | 'title' | 'artist' | 'handle' | 'platform' | 'template' | 'contentTags'
+> & { sourcePath?: string | null };
 
 // A review decision changes authorization, never the pixels of an existing preview.
 function renderKeys(rows: RenderInput[], { session, watermark } = brandingContext()) {
+	const srLogoPath = resolveSoundRoomWatermarkOnWorkstation();
+	const srWatermarkSha256 =
+		srLogoPath && existsSync(srLogoPath)
+			? createHash('sha256').update(readFileSync(srLogoPath)).digest('hex')
+			: null;
 	const scope = {
 		plane: session?.plane ?? null,
 		showrunnerDid: session?.showrunnerDid ?? null,
@@ -954,6 +1018,10 @@ function renderKeys(rows: RenderInput[], { session, watermark } = brandingContex
 	};
 	return new Map(rows.map((row) => {
 		const preset = resolveEffectiveBrandingPreset(row);
+		const effectiveScope =
+			preset === 'soundroom-standard'
+				? { ...scope, watermarkSha256: srWatermarkSha256 ?? scope.watermarkSha256 }
+				: scope;
 		const identity = {
 			sourceSha256: row.sourceSha256,
 			title: row.title,
@@ -963,11 +1031,13 @@ function renderKeys(rows: RenderInput[], { session, watermark } = brandingContex
 			template: row.template,
 			contentTags: [...(row.contentTags ?? [])].sort(),
 			renderSpec:
-				preset === 'short-episodic'
-					? 'aimvs-short-episodic-v1'
-					: 'aimvs-collection-standard-v3'
+				preset === 'soundroom-standard'
+					? 'soundroom-standard-v1'
+					: preset === 'short-episodic'
+						? 'aimvs-short-episodic-v1'
+						: 'aimvs-collection-standard-v3'
 		};
-		const key = createHash('sha256').update(JSON.stringify({ scope, identity })).digest('hex');
+		const key = createHash('sha256').update(JSON.stringify({ scope: effectiveScope, identity })).digest('hex');
 		return [row.sourceSha256, key] as const;
 	}));
 }
@@ -1467,6 +1537,11 @@ export function startRebrandJob(
 				/^(X|IG|YT|TikTok|Suno|Udio|YouTube|Instagram|Spotify|FB):/u
 			);
 			const resolvedPlatform = firstPlatform ? firstPlatform[1] : row.platform || 'X';
+			const effectivePreset = resolveEffectiveBrandingPreset(row);
+			const soundRoomLogo =
+				effectivePreset === 'soundroom-standard'
+					? resolveSoundRoomWatermarkOnWorkstation()
+					: null;
 			return {
 				source: canonicalSource,
 				sourceSha256: row.sourceSha256,
@@ -1475,7 +1550,8 @@ export function startRebrandJob(
 				creator: row.artist,
 				handles: verbatimHandle,
 				platform: resolvedPlatform,
-				preset: resolveEffectiveBrandingPreset(row)
+				preset: effectivePreset,
+				...(soundRoomLogo ? { logoPath: soundRoomLogo } : {})
 			};
 		})
 		.sort((a, b) => a.source.localeCompare(b.source));
@@ -1523,12 +1599,14 @@ export function startRebrandJob(
 				resultsPath
 			];
 	childArgs.push('--studio-run', workerRun(job));
+	const brandAssetsDir = join(workstationStateDir(resolveDesktopIntakeRoot()), 'brand-assets');
 	const child = spawn(childCommand, childArgs, {
 		cwd: useBundledWorker ? runtimeRoot! : process.cwd(),
 		detached: true,
 		stdio: ['ignore', logFd, logFd],
 		env: {
 			...process.env,
+			SHOWRUNNER_BRAND_ASSETS_DIR: brandAssetsDir,
 			SHOWRUNNER_WATERMARK_LOGO_PATH: watermarkPath
 		}
 	});

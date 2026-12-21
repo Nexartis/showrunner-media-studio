@@ -259,6 +259,7 @@
 	let autosaveTimer: ReturnType<typeof setTimeout> | null = null;
 	let pendingAutosaveSha: string | null = null;
 	let rerenderingSha = $state('');
+	let soundRoomCardsSha = $state('');
 	let syncingCatalog = $state(false);
 	let researchSha = $state('');
 	let researchLinks = $state<Record<string, string>>({});
@@ -1330,6 +1331,37 @@
 		toast = message;
 		if (toastTimer) clearTimeout(toastTimer);
 		toastTimer = setTimeout(() => (toast = ''), 4000);
+	}
+
+	async function runSoundRoomCards(item: BrandingReviewItem, attach: boolean): Promise<void> {
+		if (soundRoomCardsSha) return;
+		soundRoomCardsSha = item.sourceSha256;
+		error = '';
+		try {
+			const res = await fetch('/api/branding/soundroom-cards', {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({
+					sourceSha256: item.sourceSha256,
+					subtitle: item.note?.trim() || undefined,
+					attach
+				})
+			});
+			const data = (await res.json().catch(() => ({}))) as {
+				ok?: boolean;
+				message?: string;
+				error?: string;
+			};
+			if (!res.ok || !data.ok) {
+				error = data.message || data.error || 'SoundRoom Intro/Outro generation failed.';
+			} else {
+				showToast(data.message || 'SoundRoom 10s Intro & Outro ready in Compilations.');
+			}
+		} catch (err) {
+			error = err instanceof Error ? err.message : 'SoundRoom Intro/Outro request failed.';
+		} finally {
+			soundRoomCardsSha = '';
+		}
 	}
 
 	async function load(): Promise<void> {
@@ -2994,6 +3026,9 @@
 											<option value="collection-standard"
 												>Collection Standard (Title, Artist, Handle)</option
 											>
+											<option value="soundroom-standard"
+												>The SoundRoom (Red Underline &le;6m &middot; Logo-Only &gt;6m)</option
+											>
 											<option value="short-episodic"
 												>Short Film / Episodic Short (Bottom-Center Slide · 7s)</option
 											>
@@ -3064,6 +3099,28 @@
 											? 'Checking…'
 											: 'Validate with SIGNAL'}
 									</button>
+									{#if selectedItem.label.template === 'soundroom-standard' && (selectedItem.durationSeconds ?? 0) > 360}
+										<button
+											type="button"
+											class="btn-mini"
+											onclick={() => void runSoundRoomCards(selectedItem, false)}
+											disabled={Boolean(soundRoomCardsSha)}
+										>
+											{soundRoomCardsSha === selectedItem.sourceSha256
+												? 'Rendering cards…'
+												: 'Generate 10s Intro & Outro'}
+										</button>
+										<button
+											type="button"
+											class="btn-mini"
+											onclick={() => void runSoundRoomCards(selectedItem, true)}
+											disabled={Boolean(soundRoomCardsSha)}
+										>
+											{soundRoomCardsSha === selectedItem.sourceSha256
+												? 'Attaching…'
+												: 'Attach Intro & Outro to Set'}
+										</button>
+									{/if}
 									{#if selectedItem.research?.dossier}
 										<button
 											type="button"
