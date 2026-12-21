@@ -36,8 +36,7 @@ import type {
 import { watchedFileKey, watchedPrompt } from '../../intake/watched-folder.ts';
 import type { ControlPlaneStore, CustodiedSourceMedia } from '../local-sqlite/contracts.ts';
 import { probeMedia, sha256File } from '../local-sqlite/node-media.ts';
-
-const DEFAULT_MAX_SOURCE_BYTES = 512 * 1024 * 1024;
+import { assertMediaSpace, validMediaSize } from './media-size.ts';
 
 /**
  * Classified source-media refusal. Carrying the HTTP status with the class
@@ -432,7 +431,6 @@ export async function custodyLocalSourceMedia(input: {
 	const sourcePath = assertContainedSource(input.sourcePath, input.sourceRoots);
 	const originalFileName = basename(sourcePath);
 	const sourceMediaType = mediaTypeForFileName(originalFileName);
-	const maxBytes = input.maxBytes ?? DEFAULT_MAX_SOURCE_BYTES;
 	const sourcesRoot = resolve(input.artifactRoot, 'sources', 'sha256');
 	const tempRoot = resolve(sourcesRoot, '.tmp');
 	mkdirSync(tempRoot, { recursive: true, mode: 0o700 });
@@ -447,7 +445,8 @@ export async function custodyLocalSourceMedia(input: {
 	let destinationDescriptor: number | undefined;
 	try {
 		const before = fstatSync(sourceDescriptor);
-		if (before.size <= 0 || before.size > maxBytes) throw new Error('source_media_size_invalid');
+		if (!validMediaSize(before.size, input.maxBytes)) throw new Error('source_media_size_invalid');
+		assertMediaSpace(tempRoot, before.size);
 		destinationDescriptor = openSync(
 			tempPath,
 			constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL,
@@ -459,7 +458,7 @@ export async function custodyLocalSourceMedia(input: {
 			const bytesRead = readSync(sourceDescriptor, buffer, 0, buffer.byteLength, null);
 			if (bytesRead === 0) break;
 			copied += bytesRead;
-			if (copied > maxBytes) throw new Error('source_media_size_invalid');
+			if (copied > before.size) throw new Error('source_media_changed_during_custody');
 			let written = 0;
 			while (written < bytesRead) {
 				written += writeSync(destinationDescriptor, buffer, written, bytesRead - written);
@@ -525,18 +524,16 @@ export async function custodyRemoteSourceMedia(input: {
 		throw new Error('source_media_digest_invalid');
 	}
 	const sourceMediaType = mediaTypeForFileName(input.sourceFileName);
-	const maxBytes = input.maxBytes ?? DEFAULT_MAX_SOURCE_BYTES;
 	if (
 		input.advertisedByteLength !== undefined &&
-		(!Number.isSafeInteger(input.advertisedByteLength) ||
-			input.advertisedByteLength <= 0 ||
-			input.advertisedByteLength > maxBytes)
+		!validMediaSize(input.advertisedByteLength, input.maxBytes)
 	) {
 		throw new Error('source_media_size_invalid');
 	}
 	const sourcesRoot = resolve(input.artifactRoot, 'sources', 'sha256');
 	const tempRoot = resolve(sourcesRoot, '.tmp');
 	mkdirSync(tempRoot, { recursive: true, mode: 0o700 });
+	assertMediaSpace(tempRoot, input.advertisedByteLength);
 	const tempPath = resolve(tempRoot, `${randomUUID()}.part`);
 	let destinationDescriptor: number | undefined;
 	try {
@@ -548,8 +545,11 @@ export async function custodyRemoteSourceMedia(input: {
 		let copied = 0;
 		for await (const chunk of input.chunks) {
 			if (!(chunk instanceof Uint8Array)) throw new Error('source_media_stream_chunk_invalid');
+			if (chunk.byteLength === 0) continue;
 			copied += chunk.byteLength;
-			if (copied > maxBytes) throw new Error('source_media_size_invalid');
+			if (!validMediaSize(copied, input.maxBytes)) throw new Error('source_media_size_invalid');
+			if (input.advertisedByteLength !== undefined && copied > input.advertisedByteLength)
+				throw new Error('source_media_length_mismatch');
 			let written = 0;
 			while (written < chunk.byteLength) {
 				written += writeSync(destinationDescriptor, chunk, written, chunk.byteLength - written);

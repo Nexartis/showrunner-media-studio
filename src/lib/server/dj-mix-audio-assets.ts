@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
+import { assertMediaSpace, validMediaSize } from './intake/media-size.ts';
 import { linkOrCopyExclusive } from './atomic-file.ts';
+import { classifiedFilesystemRefusal } from './local-request-guard.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, open, readdir, readFile, unlink, lstat } from 'node:fs/promises';
 import { basename, join, resolve } from 'node:path';
@@ -34,7 +36,7 @@ export function createDjMixAudioAssetService(options: DjMixAudioAssetOptions) {
 		'dj-mix-audio-assets',
 		createHash('sha256').update(options.tenantRef).digest('hex')
 	);
-	const maxBytes = options.maxBytes ?? 256 * 1024 ** 2;
+	const { maxBytes } = options;
 	async function verify(asset: DjMixAudioAsset) {
 		if (!/^audio-[a-f0-9]{64}$/.test(asset.id) || asset.id !== `audio-${asset.sha256}`)
 			throw new DjMixImportError('dj_mix_audio_asset_invalid', 'Audio asset manifest is invalid.');
@@ -92,9 +94,7 @@ export function createDjMixAudioAssetService(options: DjMixAudioAssetOptions) {
 				else {
 					if (
 						source.advertisedByteLength !== undefined &&
-						(!Number.isSafeInteger(source.advertisedByteLength) ||
-							source.advertisedByteLength <= 0 ||
-							source.advertisedByteLength > maxBytes)
+						!validMediaSize(source.advertisedByteLength, maxBytes)
 					)
 						throw new DjMixImportError(
 							'dj_mix_import_size_invalid',
@@ -102,13 +102,15 @@ export function createDjMixAudioAssetService(options: DjMixAudioAssetOptions) {
 						);
 					const temp = join(bin, '.tmp');
 					await mkdir(temp, { recursive: true, mode: 0o700 });
+					assertMediaSpace(temp, source.advertisedByteLength);
 					staged = path = join(temp, `${randomUUID()}-${name}`);
 					const handle = await open(path, 'wx', 0o600);
 					let bytes = 0;
 					try {
 						for await (const chunk of source.chunks) {
-							bytes += chunk.length;
-							if (bytes > maxBytes)
+							if (chunk.byteLength === 0) continue;
+							bytes += chunk.byteLength;
+							if (!validMediaSize(bytes, source.advertisedByteLength ?? maxBytes))
 								throw new DjMixImportError(
 									'dj_mix_import_size_invalid',
 									'Audio upload exceeds the limit.'
@@ -163,11 +165,12 @@ export function createDjMixAudioAssetService(options: DjMixAudioAssetOptions) {
 					if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
 					return verify(JSON.parse(await readFile(manifest, 'utf8')));
 				} finally {
-					await unlink(pending);
+					await unlink(pending).catch(() => {});
 				}
 				return verify(asset);
 			} catch (error) {
 				if (error instanceof DjMixImportError) throw error;
+				if (classifiedFilesystemRefusal(error)?.status === 507) throw error;
 				const code =
 					error instanceof Error ? /^(source_[a-z_]+)(?::|$)/.exec(error.message)?.[1] : undefined;
 				throw new DjMixImportError(
@@ -175,7 +178,7 @@ export function createDjMixAudioAssetService(options: DjMixAudioAssetOptions) {
 					error instanceof Error ? error.message : 'Audio asset admission failed.'
 				);
 			} finally {
-				if (staged) await unlink(staged);
+				if (staged) await unlink(staged).catch(() => {});
 			}
 		}
 	};

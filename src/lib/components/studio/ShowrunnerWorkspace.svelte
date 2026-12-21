@@ -1,5 +1,6 @@
 <!-- SPDX-License-Identifier: MIT -->
 <script lang="ts">
+	import { mediaSha256 } from '$lib/intake/media-digest';
 	import { onDestroy, onMount } from 'svelte';
 	import { SvelteMap } from 'svelte/reactivity';
 	import { goto } from '$app/navigation';
@@ -667,16 +668,6 @@
 		showToast('technical_probe_requires_source — no measurements were produced.');
 	}
 
-	async function sha256Hex(file: File): Promise<string | undefined> {
-		if (typeof crypto === 'undefined' || !crypto.subtle) return undefined;
-		try {
-			const digest = await crypto.subtle.digest('SHA-256', await file.arrayBuffer());
-			return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('');
-		} catch {
-			return undefined;
-		}
-	}
-
 	interface IntakeRefusal {
 		code: string;
 		message: string;
@@ -709,7 +700,7 @@
 			message: `Streaming ${file.name} (${formatBytes(file.size)}) to the local intake custody route…`
 		};
 		try {
-			const sha256 = await sha256Hex(file);
+			const sha256 = await mediaSha256(file).catch(() => undefined);
 			if (!sha256) {
 				intakeNotice = {
 					code: 'intake_digest_unavailable',

@@ -1,18 +1,20 @@
 // SPDX-License-Identifier: MIT
-import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, statfsSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
+vi.mock('$app/env/private', () => ({}));
+
+import { createDjMixAudioAssetService } from '../../src/lib/server/dj-mix-audio-assets.ts';
 import {
-	AUDIO_INTAKE_MAX_FILE_BYTES,
-	DEFAULT_MAX_AUDIO_SOURCE_BYTES,
 	audioMediaTypeForFileName,
 	custodyLocalAudioSource,
 	parseAudioProbe
 } from '../../src/lib/server/intake/audio-source-node.ts';
+import { createLocalSqliteControlPlaneStore } from '../../src/lib/server/local-sqlite/node.ts';
+import { POST as postAudioAsset } from '../../src/routes/api/local/dj-mix/audio-assets/+server.ts';
 
 const ffmpegAvailable = spawnSync('ffmpeg', ['-version'], { stdio: 'ignore' }).status === 0;
 
@@ -159,9 +161,84 @@ describe('audio admission guards', () => {
 		).rejects.toThrow('source_media_type_unsupported');
 	});
 
-	it('has a long-form capacity floor', () => {
-		expect(DEFAULT_MAX_AUDIO_SOURCE_BYTES).toBeGreaterThanOrEqual(4 * 1024 ** 3);
-		expect(AUDIO_INTAKE_MAX_FILE_BYTES).toBe(DEFAULT_MAX_AUDIO_SOURCE_BYTES);
-		expect(createHash('sha256').update('x').digest('hex')).toHaveLength(64);
+	it('honours an explicit caller limit before copying', async () => {
+		await expect(
+			custodyLocalAudioSource({
+				sourcePath: wavPath,
+				sourceRoots: [sourceRoot],
+				artifactRoot,
+				ffmpegPath: 'ffmpeg',
+				ffprobePath: 'ffprobe',
+				timeoutMs: 10_000,
+				maxBytes: statSync(wavPath).size - 1
+			})
+		).rejects.toThrow('source_media_size_invalid');
+	});
+
+	it('preserves ENOSPC through audio-asset admission and returns HTTP 507', async () => {
+		mkdirSync(artifactRoot, { recursive: true });
+		const { bavail, bsize } = statfsSync(artifactRoot, { bigint: true });
+		const freeBytes = bavail * bsize;
+		const exceedingBytes =
+			freeBytes < BigInt(Number.MAX_SAFE_INTEGER)
+				? Number(freeBytes + 1n)
+				: Number.MAX_SAFE_INTEGER;
+
+		const readChunk = vi.fn();
+		async function* chunks() {
+			readChunk();
+			yield Buffer.from('RIFF');
+		}
+		const service = createDjMixAudioAssetService({
+			tenantRef: 'test-enospc',
+			artifactRoot,
+			sourceRoots: [sourceRoot]
+		});
+		await expect(
+			service.importAsset({
+				fileName: 'oversized.wav',
+				chunks: chunks(),
+				advertisedByteLength: exceedingBytes
+			})
+		).rejects.toMatchObject({ code: 'ENOSPC' });
+		expect(readChunk).not.toHaveBeenCalled();
+
+		const store = createLocalSqliteControlPlaneStore({ path: ':memory:' });
+		try {
+			const request = new Request(
+				'http://127.0.0.1/api/local/dj-mix/audio-assets?fileName=oversized.wav',
+				{
+					method: 'POST',
+					headers: {
+						'content-type': 'application/octet-stream',
+						'content-length': String(exceedingBytes)
+					},
+					body: 'RIFF'
+				}
+			);
+			const response = await postAudioAsset({
+				request,
+				url: new URL(request.url),
+				platform: {
+					env: {
+						MEDIA_STUDIO_RUNTIME: 'local',
+						MEDIA_STUDIO_ARTIFACT_ROOT: artifactRoot,
+						MEDIA_STUDIO_SOURCE_ROOTS_JSON: JSON.stringify([sourceRoot])
+					}
+				},
+				locals: {
+					user: { isAuthenticated: true, id: 'local-sidecar-operator' },
+					tenantRef: 'test-enospc',
+					platformServices: { localControlPlane: store }
+				}
+			} as never);
+			expect(response.status).toBe(507);
+			await expect(response.json()).resolves.toMatchObject({
+				ok: false,
+				error: 'source_media_storage_full'
+			});
+		} finally {
+			store.close();
+		}
 	});
 });

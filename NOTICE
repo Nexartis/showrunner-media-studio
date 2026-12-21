@@ -10,3 +10,6 @@ THIRD-PARTY-NOTICES.md and the license texts bundled with any distributed artifa
 
 The desktop Showrunner library uses devalue 5.9.4 under the MIT license.
 Copyright (c) 2018-19 the devalue contributors. See the package's LICENSE.
+
+The browser media intake digest uses @noble/hashes 1.8.0 under the MIT license.
+Copyright (c) 2022 Paul Miller (https://paulmillr.com). See THIRD-PARTY-NOTICES.md.
