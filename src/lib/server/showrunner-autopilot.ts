@@ -879,11 +879,11 @@ export class ShowrunnerAutopilot {
 				this.record('error', `Branded library sync check failed: ${summary.error}`);
 				return;
 			}
-			const needed = summary.pendingUploadCount + summary.pendingApprovalCount;
+			// Approvals belong in Showrunner and saved registrations require a manual retry.
+			const needed = summary.pendingUploadCount;
 			if (!summary.connected || needed <= 0) return;
 			const job = await uploader.startUpload({
 				runtime: { ...process.env } as Record<string, unknown>,
-				autoApprove: true,
 				trigger: 'autopilot'
 			});
 			this.record(

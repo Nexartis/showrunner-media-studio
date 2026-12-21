@@ -2,6 +2,7 @@
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import {
+	existsSync,
 	mkdirSync,
 	mkdtempSync,
 	readdirSync,
@@ -34,6 +35,8 @@ import {
 	brandingStore,
 	closeBrandingStore,
 	getActiveRebrandProtectedPaths,
+	listBrandingReviews,
+	saveBrandingReview,
 	listRebrandJobs,
 	pruneSupersededBrandedOutputs,
 	readRebrandJob,
@@ -48,9 +51,13 @@ let sourcePath = '';
 let sourceSha256 = '';
 
 beforeEach(() => {
+	vi.stubEnv('MEDIA_STUDIO_MIN_FREE_DISK_BYTES', '120000000'); // Small test files, no production rendering.
 	root = mkdtempSync(join(tmpdir(), 'branding-job-guards-in-'));
 	jobsRoot = mkdtempSync(join(tmpdir(), 'branding-job-guards-jobs-'));
 	roots.push(root, jobsRoot);
+	vi.stubEnv('MEDIA_STUDIO_LOCAL_STATE_ROOT', root);
+	vi.stubEnv('MEDIA_STUDIO_INTAKE_ROOT', root);
+	vi.stubEnv('SHOWRUNNER_WATERMARK_LOGO_PATH', '');
 	process.env.MEDIA_STUDIO_BRANDING_DB_PATH = join(root, 'branding.db');
 	process.env.MEDIA_STUDIO_BRANDING_JOBS_ROOT = jobsRoot;
 	process.env.MEDIA_STUDIO_INCOMING_ROOT = root;
@@ -229,21 +236,27 @@ describe('startRebrandJob persists the child exit outcome', () => {
 
 describe('detached worker after Studio exits', () => {
 	// Exercise the actual batch CLI without a parent callback or media rendering.
-	function detachedRun(mode: 'failure' | 'interrupted' | 'partial' | 'completed') {
-		approve({ sourcePath });
+	function detachedRun(mode: 'failure' | 'interrupted' | 'partial' | 'completed', bytes = 'fixture') {
+		if (!brandingStore().get(sourceSha256)) approve({ sourcePath });
 		const other = join(root, 'second.mp4');
 		if (mode === 'partial') {
 			writeFileSync(other, 'other');
 			approve({ sourcePath: other }, createHash('sha256').update('other').digest('hex'));
 		}
-		const { id } = startRebrandJob(runtime());
+		const { id } = startRebrandJob(runtime(), undefined, { includePending: true });
 		const job = readJobJson(id);
-		const args = spawnState.spawn.mock.calls[0][1] as string[];
+		const args = spawnState.spawn.mock.calls.at(-1)![1] as string[];
 		const options = ['--import', 'tsx'];
 		if (mode === 'completed') {
-			const [{ preset }] = JSON.parse(readFileSync(job.manifestPath, 'utf8'));
+			const [entry] = JSON.parse(readFileSync(job.manifestPath, 'utf8'));
 			mkdirSync(job.outDir);
-			writeFileSync(join(job.outDir, `clip__${preset}.mp4`), 'fixture');
+			const outputFile = join(job.outDir, `clip__${entry.preset}.mp4`);
+			writeFileSync(outputFile, bytes);
+			// Exercise the real CLI's resume and final receipt paths.
+			writeFileSync(job.resultsPath, JSON.stringify({ results: [{
+				...entry, status: 'branded', outputFile,
+				sha256: createHash('sha256').update(bytes).digest('hex')
+			}] }));
 		} else {
 			rmSync(sourcePath);
 			if (mode === 'interrupted') {
@@ -300,6 +313,92 @@ describe('detached worker after Studio exits', () => {
 		expect(startRebrandJob(runtime()).id).toBe(job.id);
 		expect(spawnState.spawn).toHaveBeenCalledTimes(1);
 		expect(getActiveRebrandProtectedPaths()).toEqual([]);
+	});
+
+	it('approves only the preview that was reviewed and retains it across restarts', () => {
+		brandingStore().upsert({
+			sourceSha256, sourcePath, title: 'Gold Hour', artist: 'Blake Brody',
+			handle: 'X: @blakebrody', decision: 'pending', researchStatus: 'verified'
+		});
+		detachedRun('completed');
+		const latest = () => listBrandingReviews(runtime()).items[0];
+		const preview = latest();
+		expect(preview.renderId).toBeTruthy();
+		const input = {
+			sourceSha256, sourcePath, ...preview.label, decision: 'approved' as const,
+			reviewedRender: preview.renderId!, expectedUpdatedAt: preview.updatedAt
+		};
+		expect(() => saveBrandingReview(runtime(), { ...input, title: 'Different' })).toThrow(/preview changed/u);
+		saveBrandingReview(runtime(), input);
+		closeBrandingStore();
+		expect(latest()).toMatchObject({ decision: 'approved', renderId: preview.renderId });
+		const logo = join(root, 'new.png');
+		writeFileSync(logo, 'different');
+		vi.stubEnv('SHOWRUNNER_WATERMARK_LOGO_PATH', logo);
+		expect(latest()).toMatchObject({ decision: 'pending', renderId: null });
+		expect(() => saveBrandingReview(runtime(), input)).toThrow(/preview changed/u);
+	});
+
+	it('scopes the historical logo to paired Soundroom production sessions and honors overrides', () => {
+		const path = join(root, 'session.json');
+		vi.stubEnv('MEDIA_STUDIO_SHOWRUNNER_SESSION_PATH', path);
+		const session = {
+			schemaVersion: 1, plane: 'prod', email: 'fixture@example.org', accessToken: 'fixture',
+			refreshToken: '', showrunnerDid: 'fixture', siteDid: 'fixture',
+			showrunnerBaseUrl: 'https://upload.thesoundroom.link'
+		};
+		writeFileSync(path, JSON.stringify(session));
+		const job = detachedRun('completed');
+		const logo = join(jobsRoot, job.id, 'brand-watermark.png');
+		expect(readFileSync(logo)).toEqual(readFileSync('static/assets/soundroom/wordmark.png'));
+		for (const change of [{ plane: 'dev' }, { siteDid: null }, { showrunnerBaseUrl: 'https://other.example.org' }]) {
+			writeFileSync(path, JSON.stringify({ ...session, ...change }));
+			const other = detachedRun('completed');
+			expect(existsSync(join(jobsRoot, other.id, 'brand-watermark.png'))).toBe(false);
+		}
+		writeFileSync(path, JSON.stringify(session));
+		const custom = join(root, 'custom.png');
+		writeFileSync(custom, 'custom');
+		vi.stubEnv('SHOWRUNNER_WATERMARK_LOGO_PATH', custom);
+		const next = detachedRun('completed');
+		expect(readFileSync(join(jobsRoot, next.id, 'brand-watermark.png'), 'utf8')).toBe('custom');
+	});
+
+	it('selects the reviewed bytes when switching logos back and never aliases another source', () => {
+		const logo = join(root, 'test-logo.png');
+		vi.stubEnv('SHOWRUNNER_WATERMARK_LOGO_PATH', logo);
+		writeFileSync(logo, 'A');
+		const a = detachedRun('completed', 'first');
+		const selected = () => listBrandingReviews(runtime()).items.find(i => i.sourceSha256 === sourceSha256);
+		expect(selected()?.brandedPath).toContain(a.outDir);
+		writeFileSync(logo, 'B');
+		expect(selected()?.brandedPath).toBeNull();
+		const b = detachedRun('completed', 'second');
+		expect(selected()?.brandedPath).toContain(b.outDir);
+		writeFileSync(logo, 'A');
+		expect(startRebrandJob(runtime()).id).toBe(a.id);
+		expect(selected()?.brandedPath).toContain(a.outDir);
+		const other = join(root, 'clip.mov');
+		writeFileSync(other, 'other');
+		const sha = createHash('sha256').update('other').digest('hex');
+		approve({ sourcePath: other }, sha);
+		expect(listBrandingReviews(runtime()).items.find(i => i.sourceSha256 === sha)?.brandedPath).toBeNull();
+		vi.stubEnv('SHOWRUNNER_BASE_URL', 'https://different.example.org');
+		expect(selected()?.brandedPath).toBeNull();
+	});
+
+	it.each(['modified', 'deleted', 'unconfirmed'] as const)('excludes %s output from review and replay', (mode) => {
+		const job = detachedRun('completed');
+		const path = JSON.parse(readFileSync(job.resultsPath, 'utf8')).results[0].outputFile;
+		expect(listBrandingReviews(runtime()).items[0].brandedPath).toBe(path);
+		if (mode === 'modified') writeFileSync(path, 'changed');
+		else if (mode === 'deleted') rmSync(path);
+		else {
+			spawnState.handlers.exit?.(0, null);
+			rmSync(join(jobsRoot, job.id, 'worker-exit.json'));
+		}
+		expect(listBrandingReviews(runtime()).items[0].brandedPath).toBeNull();
+		expect(startRebrandJob(runtime()).id).not.toBe(job.id);
 	});
 
 	it('retains protection on changed manifests, results, launch identity or missing proof', () => {

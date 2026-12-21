@@ -125,6 +125,7 @@ export function parseBrandingContentTags(rawJson: unknown): BrandingContentTag[]
 }
 
 export interface BrandingReviewRecord {
+	approvedRender?: string | null;
 	sourceSha256: string;
 	sourcePath: string;
 	title: string;
@@ -201,6 +202,7 @@ CREATE TABLE IF NOT EXISTS branding_reviews (
   platform TEXT NOT NULL DEFAULT 'X',
   template TEXT NOT NULL DEFAULT 'collection-standard',
   decision TEXT NOT NULL DEFAULT 'pending',
+  approved_render TEXT,
   note TEXT NOT NULL DEFAULT '',
   reviewer_name TEXT NOT NULL DEFAULT '',
   research_status TEXT NOT NULL DEFAULT 'pending',
@@ -300,6 +302,10 @@ export function openBrandingReviewStore(path = resolveBrandingDatabasePath()) {
 		db.exec("ALTER TABLE branding_reviews ADD COLUMN dismissed_flags_json TEXT NOT NULL DEFAULT '[]'");
 	}
 
+	if (!cols.some((c) => c.name === 'approved_render')) {
+		db.exec('ALTER TABLE branding_reviews ADD COLUMN approved_render TEXT');
+	}
+
 	const upsertStatement = db.prepare(`
 		INSERT INTO branding_reviews (
 			source_sha256, source_path, title, artist, handle, platform, template,
@@ -316,6 +322,7 @@ export function openBrandingReviewStore(path = resolveBrandingDatabasePath()) {
 			platform = excluded.platform,
 			template = excluded.template,
 			decision = excluded.decision,
+			approved_render = CASE WHEN excluded.decision = 'approved' THEN approved_render ELSE NULL END,
 			note = excluded.note,
 			reviewer_name = excluded.reviewer_name,
 			research_status = excluded.research_status,
@@ -336,6 +343,7 @@ export function openBrandingReviewStore(path = resolveBrandingDatabasePath()) {
 			research = { corrupt: true };
 		}
 		return {
+			approvedRender: typeof row.approved_render === 'string' ? row.approved_render : null,
 			sourceSha256: String(row.source_sha256),
 			sourcePath: String(row.source_path),
 			title: String(row.title),
