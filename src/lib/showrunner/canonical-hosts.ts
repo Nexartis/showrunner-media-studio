@@ -7,6 +7,8 @@
  * between server and UI.
  */
 
+export const SOUNDROOM_SHOWRUNNER_HOST = 'upload.thesoundroom.link';
+
 /** Canonical 10-channel OCME Broadcaster apex hostnames (live 2026-12-14). */
 export const CANONICAL_BROADCASTER_HOSTS: readonly string[] = [
 	'musicvideochannel.ai', // CH 01 · The AI Music and Video Channel
@@ -36,7 +38,7 @@ export const CANONICAL_PROD_SHOWRUNNER_HOSTS: readonly string[] = [
 	'mythosengine.link',
 	'boutscout.link',
 	// CH 04 · The Sound Room (Topology Pattern B)
-	'upload.thesoundroom.link',
+	SOUNDROOM_SHOWRUNNER_HOST,
 	// CH 05 · The Deep Archive
 	'spacetimeengine.link',
 	// CH 06 · Desert Shack
@@ -80,7 +82,7 @@ const COMPANION_CHANNEL_BY_SHOWRUNNER_HOST: Readonly<Record<string, string>> = {
 	'popfilms.link': 'https://dirtsurfsnow.com',
 	'mythosengine.link': 'https://dirtsurfsnow.com',
 	'boutscout.link': 'https://dirtsurfsnow.com',
-	'upload.thesoundroom.link': 'https://thesoundroom.link',
+	[SOUNDROOM_SHOWRUNNER_HOST]: 'https://thesoundroom.link',
 	'spacetimeengine.link': 'https://solunaria.link',
 	'captainbrak.link': 'https://desertshack.link',
 	'futureshow.link': 'https://eacc.tv',

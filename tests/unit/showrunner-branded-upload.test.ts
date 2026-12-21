@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: MIT
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BrandingReviewItem } from '../../src/lib/server/branding-service';
+import { sha256FileSync } from '../../src/lib/server/branding-inventory';
 import {
 	ShowrunnerBrandedUploadManager,
 	type BrandedUploadJobSnapshot,
@@ -269,29 +273,110 @@ describe('pending branded variants require review in Showrunner', () => {
 });
 
 describe('branded uploads with an injected Showrunner and Registry', () => {
+	let root: string;
+	beforeEach(() => {
+		root = mkdtempSync(join(tmpdir(), 'branded-registration-'));
+		vi.stubEnv('MEDIA_STUDIO_LOCAL_STATE_ROOT', root);
+		vi.stubEnv('MEDIA_STUDIO_BRANDING_HASH_CACHE', join(root, 'hashes.json'));
+	});
 	afterEach(() => {
+		rmSync(root, { force: true, recursive: true });
 		fixture.items.length = 0;
 		fixture.cloud.mockClear();
 		vi.unstubAllEnvs();
 	});
 
-	it.each(['confirmed', 'pending', 'wrong media', 'wrong digest', 'wrong type', '503', '401', 'assign 503'])(
+	it('reports the same held, pending and synced assignments that execution sees', async () => {
+		const brandedPath = fileURLToPath(import.meta.url);
+		const brandedFileHash = sha256FileSync(brandedPath);
+		const item = makeReviewItem({ decision: 'approved', brandedPath, brandedSha256: brandedFileHash });
+		const pending = {
+			status: 'branded_pending_approval',
+			brandedMediaDid: 'did:webvh:dev.ocmeregistry.com:media:branded',
+			brandedFileHash,
+			brandedTitle: item.label.title,
+			brandedCreatorName: item.label.artist
+		};
+		const approved = { ...pending, status: 'branded_approved' };
+		const data = [
+			pending, approved, { ...pending, brandedFileHash: '0'.repeat(64) },
+			{ ...approved, brandedTitle: 'Superseded' }, { ...pending, flagged: true },
+			{ ...approved, sourceWithdrawnAt: '2026-01-01' }, { status: 'available' },
+			{ status: 'branded_rejected' }, { ...pending, brandedCreatorName: null }
+		].map((row, index) => {
+			const contentDid = `did:webvh:dev.ocmeregistry.com:content:upload-fixture-${index}`;
+			fixture.items.push({ ...item, contentDid, sourceSha256: String(index).repeat(64) });
+			return { ...row, contentDid };
+		});
+		const fetchFn = vi.fn(async () => Response.json({ success: true, data }));
+		const manager = new ShowrunnerBrandedUploadManager();
+		expect(await manager.inspectSyncSummary({}, fetchFn)).toMatchObject({
+			totalApprovedBranded: 9, syncedCount: 1, pendingApprovalCount: 1,
+			blockedCount: 7, pendingUploadCount: 0, pendingRegistrationCount: 0
+		});
+		const done = new Promise<BrandedUploadJobSnapshot>((resolve) => manager.onJobCompleted(resolve));
+		await manager.startUpload({ fetchFn });
+		const job = await done;
+		expect(job.status).toBe('completed_with_pending');
+		expect(job.counts).toMatchObject({ skipped: 8, alreadySynced: 1, uploaded: 0 });
+		expect(job.items[0].message).toContain('Already registered');
+		expect(fixture.cloud).toHaveBeenCalledTimes(1);
+		expect(fetchFn).toHaveBeenCalledTimes(2);
+	});
+
+	it('verifies only current matches even if another assignment is now eligible for upload', async () => {
+		const brandedPath = fileURLToPath(import.meta.url);
+		const brandedFileHash = sha256FileSync(brandedPath);
+		const item = makeReviewItem({ decision: 'approved', brandedPath, brandedSha256: brandedFileHash });
+		fixture.items.push(item, { ...item, contentDid: item.contentDid + '-new', sourceSha256: 'b'.repeat(64) });
+		const fetchFn = vi.fn(async () => Response.json({ success: true, data: [{
+			contentDid: item.contentDid, status: 'branded_approved', brandedFileHash,
+			brandedMediaDid: 'did:webvh:dev.ocmeregistry.com:media:branded',
+			brandedTitle: item.label.title, brandedCreatorName: item.label.artist
+		}] }));
+		const manager = new ShowrunnerBrandedUploadManager();
+		const done = new Promise<BrandedUploadJobSnapshot>((resolve) => manager.onJobCompleted(resolve));
+		await manager.startUpload({ trigger: 'verify', fetchFn });
+		expect((await done).counts).toMatchObject({ skipped: 1, alreadySynced: 1, uploaded: 0 });
+		expect(fixture.cloud).toHaveBeenCalledTimes(1);
+		expect(fetchFn).toHaveBeenCalledTimes(1);
+	});
+
+	it('does not offer automatic upload on an incomplete assignment response', async () => {
+		fixture.items.push(makeReviewItem({ decision: 'approved', brandedPath: fileURLToPath(import.meta.url) }));
+		const summary = await new ShowrunnerBrandedUploadManager().inspectSyncSummary(
+			{}, async () => Response.json({ success: false })
+		);
+		expect(summary.error).toContain('Incomplete assignment page');
+		expect(summary.pendingUploadCount).toBe(0);
+	});
+
+	it.each([
+		'confirmed', 'pending', 'wrong media', 'wrong digest', 'wrong type', '503', '401', 'assign 503',
+		'modern', 'unconfirmed', 'wrong variant', 'queued', 'wrong pending site',
+		'partial receipt', 'wrong status', 'changed bytes'
+	])(
 		'never auto-approves, replays a write or records a pending cloud receipt (%s)',
 		async (scenario) => {
 			const brandedPath = fileURLToPath(import.meta.url);
 			vi.stubEnv('MEDIA_STUDIO_FFMPEG_PATH', brandedPath + '/no-ffmpeg');
 			const item = makeReviewItem({ decision: 'approved', brandedPath });
+			if (scenario === 'changed bytes') item.brandedSha256 = 'f'.repeat(64);
 			fixture.items.push(item);
 			const contentDid = 'did:webvh:dev.ocmeregistry.com:content:upload-branded';
 			const mediaDid = 'did:webvh:dev.ocmeregistry.com:media:branded';
 			const writes: string[] = [];
 			let hash = '';
+			let registration: Record<string, unknown> | null = null;
+			let retry = false;
+			let assignment = true;
+			let flagged = false;
 			const fetchFn: typeof fetch = async (input, init) => {
 				const path = new URL(String(input)).pathname;
 				if (init?.method === 'POST') writes.push(path);
 				if (path === '/api/showrunner/assignments') {
 					const status = scenario === 'pending' ? 'branded_pending_approval' : 'assigned';
-					const data = scenario === 'assign 503' ? [] : [{ contentDid: item.contentDid, status }];
+					const data = scenario === 'assign 503' || !assignment ? [] : [{ contentDid: item.contentDid, status, flagged }];
 					return Response.json({ success: true, data });
 				}
 				if (path === '/api/upload/check-duplicate') {
@@ -307,11 +392,32 @@ describe('branded uploads with an injected Showrunner and Registry', () => {
 					} });
 				}
 				if (path === '/api/showrunner/branded/register' && !['503', '401'].includes(scenario)) {
-					return Response.json({ success: true, assignment: {
+					registration = JSON.parse(String(init?.body));
+					const receipt = {
+						originalContentDid: item.contentDid, brandedMediaDid: mediaDid,
+						siteDid: scenario === 'wrong pending site'
+							? 'did:webvh:dev.ocmeregistry.com:showrunner:other:site:other'
+							: 'did:webvh:dev.ocmeregistry.com:showrunner:fixture:site:fixture',
+						requestId: 'req_1'
+					};
+					if ((scenario === 'queued' && !retry) || scenario === 'wrong pending site') {
+						return Response.json({ ...receipt, success: false, confirmed: false, pending: true }, {status: 202});
+					}
+					const modern = retry || ['modern', 'unconfirmed', 'wrong variant', 'wrong status'].includes(scenario)
+						? {
+							...receipt,
+							confirmed: scenario !== 'unconfirmed',
+							pending: false,
+							registeredMediaDid: mediaDid,
+							variantContentDid: scenario === 'wrong variant' ? contentDid + '-swap' : contentDid,
+							brandedFileHash: hash
+						}
+						: scenario === 'partial receipt' ? { ...receipt, siteDid: 'wrong' } : {};
+					return Response.json({ success: true, ...modern, assignment: {
 						contentDid: item.contentDid, status: 'branded_pending_approval',
 						brandedMediaDid: scenario === 'wrong media' ? mediaDid + '-swapped' : mediaDid,
 						brandedFileHash: scenario === 'wrong digest' ? 'd'.repeat(64) : hash
-					} });
+					} }, { status: scenario === 'wrong status' ? 201 : 200 });
 				}
 				return new Response(null, { status: scenario === '401' ? 401 : 503 });
 			};
@@ -320,14 +426,78 @@ describe('branded uploads with an injected Showrunner and Registry', () => {
 			await manager.startUpload({ autoApprove: true, trigger: 'autopilot', fetchFn });
 			const job = await finished;
 			expect(job.autoApprove).toBe(false);
+			const confirmed = scenario === 'confirmed' || scenario === 'modern';
+			const queued = scenario === 'queued';
 			expect(job.items[0]?.phase).toBe(
-				scenario === 'confirmed' ? 'completed' : scenario === 'pending' ? 'skipped' : 'failed'
+				confirmed ? 'completed' : queued ? 'registration_pending' : scenario === 'pending' ? 'skipped' : 'failed'
 			);
+			if (queued || confirmed) {
+				expect(registration).toMatchObject({
+					originalContentDid: item.contentDid,
+					variantContentDid: contentDid,
+					brandedMediaDid: mediaDid,
+					brandedFileHash: hash
+				});
+			}
+			expect(job.counts.uploaded).toBe(confirmed ? 1 : 0);
+			expect(job.counts.registrationPending).toBe(queued ? 1 : 0);
+			if (queued) {
+				expect(job.status).toBe('completed_with_pending');
+				expect(job.items[0]?.message).toContain('req_1');
+				expect(job.counts.failed).toBe(0);
+			}
 			expect(fixture.cloud).not.toHaveBeenCalled();
-			if (scenario === 'pending') expect(writes).toEqual([]);
+			if (scenario === 'pending' || scenario === 'changed bytes') expect(writes).toEqual([]);
 			else if (scenario === 'assign 503') expect(writes).toEqual(['/api/showrunner/content/assign']);
 			else if (scenario === 'wrong type') expect(writes).toEqual(['/api/upload/check-duplicate']);
 			else expect(writes).toEqual(['/api/upload/check-duplicate', '/api/showrunner/branded/register']);
+
+			if (queued || scenario === '503') {
+				// A restarted desktop and the next automatic poll must not replay an
+				// upload, publish, assignment or registration, even after a lost reply.
+				const firstBody = registration;
+				writes.length = 0;
+				const restart = async (trigger: BrandedUploadJobSnapshot['trigger']) => {
+					const next = new ShowrunnerBrandedUploadManager();
+					const done = new Promise<BrandedUploadJobSnapshot>((resolve) => next.onJobCompleted(resolve));
+					await next.startUpload({ trigger, fetchFn });
+					return done;
+				};
+				const summary = await new ShowrunnerBrandedUploadManager().inspectSyncSummary({}, fetchFn);
+				expect(summary).toMatchObject({ pendingRegistrationCount: 1, pendingUploadCount: 0 });
+				for (const trigger of ['autopilot', 'broadcast-delivery'] as const) {
+					const next = await restart(trigger);
+					expect(next.status).toBe('completed_with_pending');
+					if (queued) expect(next.items[0]?.message).toContain('req_1');
+				}
+				assignment = false;
+				expect(await manager.inspectSyncSummary({}, fetchFn)).toMatchObject({
+					blockedCount: 1, pendingRegistrationCount: 0, pendingUploadCount: 0
+				});
+				expect((await restart('manual')).status).toBe('completed_with_pending');
+				assignment = true;
+				flagged = true;
+				expect(await manager.inspectSyncSummary({}, fetchFn)).toMatchObject({
+					blockedCount: 1, pendingRegistrationCount: 0, pendingUploadCount: 0
+				});
+				expect((await restart('manual')).status).toBe('completed_with_pending');
+				flagged = false;
+				const title = item.label.title;
+				item.label.title += ' edited';
+				expect(await manager.inspectSyncSummary({}, fetchFn)).toMatchObject({
+					blockedCount: 1, pendingRegistrationCount: 0, pendingUploadCount: 0
+				});
+				expect((await restart('manual')).items[0]?.phase).toBe('failed');
+				item.label.title = title;
+				expect(writes).toEqual([]);
+				if (queued) {
+					retry = true;
+					expect((await restart('manual')).items[0]?.phase).toBe('completed');
+					expect(writes).toEqual(['/api/showrunner/branded/register']);
+					expect(registration).toEqual(firstBody);
+					expect(fixture.cloud).not.toHaveBeenCalled();
+				}
+			}
 		}
 	);
 });
