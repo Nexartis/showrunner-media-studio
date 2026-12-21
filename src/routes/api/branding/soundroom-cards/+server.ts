@@ -4,7 +4,7 @@ import { z } from 'zod';
 import type { RequestHandler } from './$types';
 import { requireLocalControlPlane } from '../../local/_control-plane';
 import {
-	ensureSoundRoomCardsForReview,
+	ensureSoundRoomCardsForReviewAsync,
 	inspectSoundRoomCardsForReview
 } from '$lib/server/soundroom-cards';
 import { logger } from '$lib/server/logger';
@@ -12,6 +12,10 @@ import { logger } from '$lib/server/logger';
 const postSchema = z
 	.object({
 		sourceSha256: z.string().regex(/^[a-f0-9]{64}$/u),
+		sourcePath: z.string().max(1024).optional(),
+		title: z.string().max(240).optional(),
+		artist: z.string().max(240).optional(),
+		handle: z.string().max(240).optional(),
 		subtitle: z.string().max(160).optional(),
 		attach: z.boolean().optional().default(false),
 		force: z.boolean().optional().default(false)
@@ -43,8 +47,12 @@ export const POST: RequestHandler = async (event) => {
 		);
 	}
 	try {
-		const result = ensureSoundRoomCardsForReview({
+		const result = await ensureSoundRoomCardsForReviewAsync({
 			sourceSha256: parsed.data.sourceSha256,
+			sourcePath: parsed.data.sourcePath,
+			title: parsed.data.title,
+			artist: parsed.data.artist,
+			handle: parsed.data.handle,
 			subtitle: parsed.data.subtitle,
 			attach: parsed.data.attach,
 			force: parsed.data.force

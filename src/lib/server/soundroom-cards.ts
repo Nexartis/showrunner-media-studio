@@ -7,18 +7,21 @@
 
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { basename, extname, join } from 'node:path';
+import { basename, extname, isAbsolute, join, relative, resolve } from 'node:path';
 
 import {
 	attachSoundRoomCardsToVideo,
+	attachSoundRoomCardsToVideoAsync,
 	detectExistingSoundRoomIntroOutro,
 	renderSoundRoomCard,
+	renderSoundRoomCardAsync,
 	resolveSoundRoomCardAssets
 } from '../../../scripts/render-soundroom-cards.mjs';
 import {
 	SOUNDROOM_LOWER_THIRD_MAX_DURATION_SECONDS,
 	probeVideo
 } from '../../../scripts/brand-showrunner-video.mjs';
+import { scanIncomingVideos } from './branding-inventory';
 import {
 	openBrandingReviewStore,
 	resolveBrandingDatabasePath,
@@ -153,22 +156,44 @@ function cardSignature(input: {
 }
 
 /**
- * Generate separate 10-second Intro & Outro cards in `_branded_soundroom_cards/`
- * (auto-ingested into Compilations) for a SoundRoom video > 6 minutes, with
- * automatic attachment OFF by default (`attach = false`) and duplicate-prevention
- * whenever `attach = true`.
+ * Resolve a stored review or UI source path (which may be root-relative to the
+ * intake root, e.g. `thesoundroom.link/2026-12-07/file.mp4`, or absolute) safely
+ * onto disk, preventing relative path traversal outside `intakeRoot`.
  */
-export function ensureSoundRoomCardsForReview(input: {
+export function resolveSoundRoomSourcePath(
+	candidate: string | null | undefined,
+	intakeRoot: string
+): string | null {
+	const raw = candidate?.trim();
+	if (!raw) return null;
+	if (isAbsolute(raw)) {
+		const abs = resolve(raw);
+		return existsSync(abs) ? abs : null;
+	}
+	const canonicalRoot = resolve(intakeRoot);
+	const resolved = resolve(canonicalRoot, raw);
+	const rel = relative(canonicalRoot, resolved);
+	if (rel.startsWith('..') || isAbsolute(rel)) {
+		return null;
+	}
+	return existsSync(resolved) ? resolved : null;
+}
+
+export interface EnsureSoundRoomCardsInput {
 	sourceSha256: string;
+	sourcePath?: string | null;
 	brandedOutputPath?: string | null;
+	title?: string | null;
+	artist?: string | null;
+	handle?: string | null;
 	subtitle?: string | null;
 	attach?: boolean;
 	force?: boolean;
-}): SoundRoomCardsResult {
+}
+
+function prepareSoundRoomCardsContext(input: EnsureSoundRoomCardsInput) {
+	const intakeRoot = resolveDesktopIntakeRoot();
 	const review = readReviewBySha(input.sourceSha256);
-	if (!review) {
-		throw new Error(`soundroom_review_not_found: ${input.sourceSha256}`);
-	}
 
 	const env = resolveSoundRoomEnv();
 	const assets = resolveSoundRoomCardAssets(env);
@@ -176,44 +201,64 @@ export function ensureSoundRoomCardsForReview(input: {
 		throw new Error('soundroom_card_assets_missing: install Noir Bar loop and 1080p overlay first');
 	}
 
-	const sourceCandidate =
-		(input.brandedOutputPath && existsSync(input.brandedOutputPath)
-			? input.brandedOutputPath
-			: null) ?? (review.sourcePath && existsSync(review.sourcePath) ? review.sourcePath : null);
+	let sourceCandidate =
+		resolveSoundRoomSourcePath(input.brandedOutputPath, intakeRoot) ??
+		resolveSoundRoomSourcePath(input.sourcePath, intakeRoot) ??
+		resolveSoundRoomSourcePath(review?.sourcePath, intakeRoot);
+
+	let inventoryMatch: ReturnType<typeof scanIncomingVideos>['items'][number] | null = null;
 	if (!sourceCandidate) {
-		throw new Error(`soundroom_source_not_on_disk: ${review.sourcePath}`);
+		try {
+			const scanned = scanIncomingVideos(intakeRoot, { brandedPaths: new Map() });
+			inventoryMatch =
+				scanned.items.find((item) => item.sourceSha256 === input.sourceSha256) ?? null;
+			if (inventoryMatch && existsSync(inventoryMatch.filePath)) {
+				sourceCandidate = inventoryMatch.filePath;
+			}
+		} catch {
+			// Fall through to explicit refusal below.
+		}
+	}
+
+	if (!sourceCandidate) {
+		if (!review && !input.sourcePath) {
+			throw new Error(`soundroom_review_not_found: ${input.sourceSha256}`);
+		}
+		throw new Error(
+			`soundroom_source_not_on_disk: ${input.sourcePath ?? review?.sourcePath ?? input.sourceSha256}`
+		);
 	}
 
 	const probe = probeVideo(sourceCandidate);
 	const durationSeconds = probe.durationSeconds;
 
-	if (durationSeconds <= SOUNDROOM_CARDS_MIN_DURATION_SECONDS && !input.force) {
-		return {
-			ok: true,
-			status: 'skipped_under_6_minutes',
-			sourceSha256: review.sourceSha256,
-			durationSeconds,
-			message: `Skipped automatic Intro/Outro (${Math.round(durationSeconds)}s <= 6m cutoff).`
-		};
-	}
-
-	const creator = review.artist.trim() || 'Unknown Creator';
-	const title = review.title.trim() || basename(sourceCandidate, extname(sourceCandidate));
-	const handles = review.handle.trim();
+	const creator =
+		input.artist?.trim() ||
+		review?.artist.trim() ||
+		inventoryMatch?.label.artist?.trim() ||
+		'Unknown Creator';
+	const title =
+		input.title?.trim() ||
+		review?.title.trim() ||
+		inventoryMatch?.label.title?.trim() ||
+		basename(sourceCandidate, extname(sourceCandidate));
+	const handles =
+		typeof input.handle === 'string'
+			? input.handle.trim()
+			: (review?.handle.trim() ?? inventoryMatch?.label.handle?.trim() ?? '');
 	const subtitle = String(input.subtitle ?? '').trim();
 	const sig = cardSignature({
-		sourceSha256: review.sourceSha256,
+		sourceSha256: input.sourceSha256,
 		creator,
 		title,
 		handles,
 		subtitle
 	});
 
-	const intakeRoot = resolveDesktopIntakeRoot();
 	const cardsDir = join(intakeRoot, SOUNDROOM_CARDS_DIR_NAME);
 	mkdirSync(cardsDir, { recursive: true });
 
-	const shortSha = review.sourceSha256.slice(0, 8);
+	const shortSha = input.sourceSha256.slice(0, 8);
 	const safeCreator = safeFileSegment(creator, 'Creator');
 	const safeTitle = safeFileSegment(title, 'Set');
 	const introDisplayTitle = `Intro - ${safeCreator} - ${safeTitle}`;
@@ -235,87 +280,65 @@ export function ensureSoundRoomCardsForReview(input: {
 		}
 	})();
 
-	let status: SoundRoomCardsResult['status'] = 'reused';
-	if (!existingSigMatches) {
-		renderSoundRoomCard({
-			kind: 'intro',
-			outputFile: introFile,
-			creator,
-			title,
-			handles,
-			subtitle,
-			sourceSha256: review.sourceSha256,
-			env
-		});
-		renderSoundRoomCard({
-			kind: 'outro',
-			outputFile: outroFile,
-			creator,
-			title,
-			handles,
-			subtitle,
-			sourceSha256: review.sourceSha256,
-			env
-		});
+	return {
+		sourceSha256: input.sourceSha256,
+		sourceCandidate,
+		durationSeconds,
+		env,
+		creator,
+		title,
+		handles,
+		subtitle,
+		sig,
+		cardsDir,
+		introDisplayTitle,
+		outroDisplayTitle,
+		introFile,
+		outroFile,
+		introMetaPath,
+		outroMetaPath,
+		existingSigMatches
+	};
+}
 
-		const nowIso = new Date().toISOString();
-		const baseMeta = {
-			schema: 'aimvs-soundroom-card/v1' as const,
-			creatorName: creator,
-			handles,
-			subtitle,
-			sourceSha256: review.sourceSha256,
-			sourceTitle: title,
-			signature: sig,
-			generatedAt: nowIso
-		};
-		writeFileSync(
-			introMetaPath,
-			JSON.stringify({ ...baseMeta, kind: 'intro', title: introDisplayTitle }, null, 2)
-		);
-		writeFileSync(
-			outroMetaPath,
-			JSON.stringify({ ...baseMeta, kind: 'outro', title: outroDisplayTitle }, null, 2)
-		);
-		status = 'generated';
-	}
+function writeCardMetaSidecars(ctx: ReturnType<typeof prepareSoundRoomCardsContext>): void {
+	const nowIso = new Date().toISOString();
+	const baseMeta = {
+		schema: 'aimvs-soundroom-card/v1' as const,
+		creatorName: ctx.creator,
+		handles: ctx.handles,
+		subtitle: ctx.subtitle,
+		sourceSha256: ctx.sourceSha256,
+		sourceTitle: ctx.title,
+		signature: ctx.sig,
+		generatedAt: nowIso
+	};
+	writeFileSync(
+		ctx.introMetaPath,
+		JSON.stringify({ ...baseMeta, kind: 'intro', title: ctx.introDisplayTitle }, null, 2)
+	);
+	writeFileSync(
+		ctx.outroMetaPath,
+		JSON.stringify({ ...baseMeta, kind: 'outro', title: ctx.outroDisplayTitle }, null, 2)
+	);
+}
 
-	// Duplicate-prevention detection on the target video (always reported so UI/operator sees it).
-	const detection = detectExistingSoundRoomIntroOutro(sourceCandidate, env);
-	let attachedFile: string | null = null;
-	let attachSkippedReason: string | null = null;
-
-	if (input.attach) {
-		const attachBase = basename(sourceCandidate, extname(sourceCandidate)).replace(
-			/__soundroom-with-cards$/iu,
-			''
-		);
-		const attachTarget = join(cardsDir, `${attachBase}__soundroom-with-cards.mp4`);
-		const attachResult = attachSoundRoomCardsToVideo({
-			source: sourceCandidate,
-			introFile,
-			outroFile,
-			outputFile: attachTarget,
-			force: Boolean(input.force),
-			env
-		});
-		if (attachResult.skipped) {
-			status = 'skipped_duplicate_attach';
-			attachSkippedReason = attachResult.reason ?? 'duplicate_intro_outro_prevented';
-		} else if (attachResult.outputFile) {
-			attachedFile = attachResult.outputFile;
-		}
-	}
-
+function buildSoundRoomCardsResult(
+	ctx: ReturnType<typeof prepareSoundRoomCardsContext>,
+	status: SoundRoomCardsResult['status'],
+	detection: ReturnType<typeof detectExistingSoundRoomIntroOutro>,
+	attachedFile: string | null,
+	attachSkippedReason: string | null
+): SoundRoomCardsResult {
 	return {
 		ok: true,
 		status,
-		sourceSha256: review.sourceSha256,
-		durationSeconds,
-		introFile,
-		outroFile,
-		introTitle: introDisplayTitle,
-		outroTitle: outroDisplayTitle,
+		sourceSha256: ctx.sourceSha256,
+		durationSeconds: ctx.durationSeconds,
+		introFile: ctx.introFile,
+		outroFile: ctx.outroFile,
+		introTitle: ctx.introDisplayTitle,
+		outroTitle: ctx.outroDisplayTitle,
 		attachedFile,
 		attachSkippedReason,
 		detection,
@@ -325,9 +348,159 @@ export function ensureSoundRoomCardsForReview(input: {
 				: attachedFile
 					? `Generated Intro & Outro cards and attached them to ${basename(attachedFile)}.`
 					: status === 'reused'
-						? `Reused existing 10s Intro & Outro cards in Compilations (${introDisplayTitle} / ${outroDisplayTitle}).`
-						: `Generated separate 10s Intro & Outro cards for Compilations (${introDisplayTitle} / ${outroDisplayTitle}).`
+						? `Reused existing 10s Intro & Outro cards in Compilations (${ctx.introDisplayTitle} / ${ctx.outroDisplayTitle}).`
+						: `Generated separate 10s Intro & Outro cards for Compilations (${ctx.introDisplayTitle} / ${ctx.outroDisplayTitle}).`
 	};
+}
+
+/**
+ * Generate separate 10-second Intro & Outro cards in `_branded_soundroom_cards/`
+ * (auto-ingested into Compilations) for a SoundRoom video > 6 minutes, with
+ * automatic attachment OFF by default (`attach = false`) and duplicate-prevention
+ * whenever `attach = true`.
+ */
+export function ensureSoundRoomCardsForReview(
+	input: EnsureSoundRoomCardsInput
+): SoundRoomCardsResult {
+	const ctx = prepareSoundRoomCardsContext(input);
+
+	if (ctx.durationSeconds <= SOUNDROOM_CARDS_MIN_DURATION_SECONDS && !input.force) {
+		return {
+			ok: true,
+			status: 'skipped_under_6_minutes',
+			sourceSha256: ctx.sourceSha256,
+			durationSeconds: ctx.durationSeconds,
+			message: `Skipped automatic Intro/Outro (${Math.round(ctx.durationSeconds)}s <= 6m cutoff).`
+		};
+	}
+
+	let status: SoundRoomCardsResult['status'] = 'reused';
+	if (!ctx.existingSigMatches) {
+		renderSoundRoomCard({
+			kind: 'intro',
+			outputFile: ctx.introFile,
+			creator: ctx.creator,
+			title: ctx.title,
+			handles: ctx.handles,
+			subtitle: ctx.subtitle,
+			sourceSha256: ctx.sourceSha256,
+			env: ctx.env
+		});
+		renderSoundRoomCard({
+			kind: 'outro',
+			outputFile: ctx.outroFile,
+			creator: ctx.creator,
+			title: ctx.title,
+			handles: ctx.handles,
+			subtitle: ctx.subtitle,
+			sourceSha256: ctx.sourceSha256,
+			env: ctx.env
+		});
+		writeCardMetaSidecars(ctx);
+		status = 'generated';
+	}
+
+	const detection = detectExistingSoundRoomIntroOutro(ctx.sourceCandidate, ctx.env);
+	let attachedFile: string | null = null;
+	let attachSkippedReason: string | null = null;
+
+	if (input.attach) {
+		const attachBase = basename(ctx.sourceCandidate, extname(ctx.sourceCandidate)).replace(
+			/__soundroom-with-cards$/iu,
+			''
+		);
+		const attachTarget = join(ctx.cardsDir, `${attachBase}__soundroom-with-cards.mp4`);
+		const attachResult = attachSoundRoomCardsToVideo({
+			source: ctx.sourceCandidate,
+			introFile: ctx.introFile,
+			outroFile: ctx.outroFile,
+			outputFile: attachTarget,
+			force: Boolean(input.force),
+			env: ctx.env
+		});
+		if (attachResult.skipped) {
+			status = 'skipped_duplicate_attach';
+			attachSkippedReason = attachResult.reason ?? 'duplicate_intro_outro_prevented';
+		} else if (attachResult.outputFile) {
+			attachedFile = attachResult.outputFile;
+		}
+	}
+
+	return buildSoundRoomCardsResult(ctx, status, detection, attachedFile, attachSkippedReason);
+}
+
+/**
+ * Non-blocking async variant for Studio HTTP routes so FFmpeg card rendering and
+ * long-set attachment never stall the SvelteKit/Node event loop.
+ */
+export async function ensureSoundRoomCardsForReviewAsync(
+	input: EnsureSoundRoomCardsInput
+): Promise<SoundRoomCardsResult> {
+	const ctx = prepareSoundRoomCardsContext(input);
+
+	if (ctx.durationSeconds <= SOUNDROOM_CARDS_MIN_DURATION_SECONDS && !input.force) {
+		return {
+			ok: true,
+			status: 'skipped_under_6_minutes',
+			sourceSha256: ctx.sourceSha256,
+			durationSeconds: ctx.durationSeconds,
+			message: `Skipped automatic Intro/Outro (${Math.round(ctx.durationSeconds)}s <= 6m cutoff).`
+		};
+	}
+
+	let status: SoundRoomCardsResult['status'] = 'reused';
+	if (!ctx.existingSigMatches) {
+		await renderSoundRoomCardAsync({
+			kind: 'intro',
+			outputFile: ctx.introFile,
+			creator: ctx.creator,
+			title: ctx.title,
+			handles: ctx.handles,
+			subtitle: ctx.subtitle,
+			sourceSha256: ctx.sourceSha256,
+			env: ctx.env
+		});
+		await renderSoundRoomCardAsync({
+			kind: 'outro',
+			outputFile: ctx.outroFile,
+			creator: ctx.creator,
+			title: ctx.title,
+			handles: ctx.handles,
+			subtitle: ctx.subtitle,
+			sourceSha256: ctx.sourceSha256,
+			env: ctx.env
+		});
+		writeCardMetaSidecars(ctx);
+		status = 'generated';
+	}
+
+	const detection = detectExistingSoundRoomIntroOutro(ctx.sourceCandidate, ctx.env);
+	let attachedFile: string | null = null;
+	let attachSkippedReason: string | null = null;
+
+	if (input.attach) {
+		const attachBase = basename(ctx.sourceCandidate, extname(ctx.sourceCandidate)).replace(
+			/__soundroom-with-cards$/iu,
+			''
+		);
+		const attachTarget = join(ctx.cardsDir, `${attachBase}__soundroom-with-cards.mp4`);
+		const attachResult = await attachSoundRoomCardsToVideoAsync({
+			source: ctx.sourceCandidate,
+			introFile: ctx.introFile,
+			outroFile: ctx.outroFile,
+			outputFile: attachTarget,
+			force: Boolean(input.force),
+			env: ctx.env
+		});
+		if (attachResult.skipped) {
+			status = 'skipped_duplicate_attach';
+			attachSkippedReason = attachResult.reason ?? 'duplicate_intro_outro_prevented';
+		} else if (attachResult.outputFile) {
+			attachedFile = attachResult.outputFile;
+		}
+	}
+
+	return buildSoundRoomCardsResult(ctx, status, detection, attachedFile, attachSkippedReason);
 }
 
 /**
@@ -347,10 +520,8 @@ export function inspectSoundRoomCardsForReview(sourceSha256: string) {
 	const introFile = join(cardsDir, `${introDisplayTitle}__${shortSha}.mp4`);
 	const outroFile = join(cardsDir, `${outroDisplayTitle}__${shortSha}.mp4`);
 	const env = resolveSoundRoomEnv();
-	const detection =
-		review.sourcePath && existsSync(review.sourcePath)
-			? detectExistingSoundRoomIntroOutro(review.sourcePath, env)
-			: null;
+	const resolvedSource = resolveSoundRoomSourcePath(review.sourcePath, intakeRoot);
+	const detection = resolvedSource ? detectExistingSoundRoomIntroOutro(resolvedSource, env) : null;
 	return {
 		sourceSha256: review.sourceSha256,
 		introExists: existsSync(introFile),

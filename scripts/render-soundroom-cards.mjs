@@ -18,7 +18,7 @@ import {
 	unlinkSync
 } from 'node:fs';
 import { basename, dirname, extname, resolve } from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 
 import { writeOmarchyMediaSidecarAtomicSync } from '../src/lib/server/omarchy-media-sidecar.ts';
@@ -433,6 +433,119 @@ export function renderSoundRoomCard(options) {
 }
 
 /**
+ * Non-blocking child spawn returning `{ status, stdout, stderr }` matching
+ * `spawnSync` so HTTP endpoints never freeze the Studio event loop during renders.
+ * @param {string} command
+ * @param {string[]} args
+ * @param {{ timeout?: number }} [options]
+ */
+function spawnCommandAsync(command, args, options = {}) {
+	return new Promise((resolvePromise) => {
+		const child = spawn(command, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+		let stdout = '';
+		let stderr = '';
+		let timedOut = false;
+		const timer =
+			options.timeout && options.timeout > 0
+				? setTimeout(() => {
+						timedOut = true;
+						try {
+							child.kill('SIGKILL');
+						} catch {
+							// process already exited
+						}
+					}, options.timeout)
+				: null;
+		child.stdout?.on('data', (chunk) => {
+			if (stdout.length < 256_000) stdout += String(chunk);
+		});
+		child.stderr?.on('data', (chunk) => {
+			stderr = (stderr + String(chunk)).slice(-8192);
+		});
+		child.on('error', (err) => {
+			if (timer) clearTimeout(timer);
+			resolvePromise({ status: 1, stdout, stderr: `${stderr}\n${err.message}`.trim() });
+		});
+		child.on('close', (code) => {
+			if (timer) clearTimeout(timer);
+			resolvePromise({
+				status: timedOut ? 124 : (code ?? 1),
+				stdout,
+				stderr: timedOut ? `${stderr}\nffmpeg_timed_out`.trim() : stderr
+			});
+		});
+	});
+}
+
+/**
+ * Async variant of `renderSoundRoomCard` for Studio HTTP/MCP routes.
+ * @param {Parameters<typeof renderSoundRoomCard>[0]} options
+ */
+export async function renderSoundRoomCardAsync(options) {
+	const outputFile = resolve(cwd, options.outputFile);
+	mkdirSync(dirname(outputFile), { recursive: true });
+	const tmpFile = `${outputFile}.${process.pid}.${randomBytes(4).toString('hex')}.tmp.mp4`;
+	const ffmpegBin = resolveBinary('MEDIA_STUDIO_FFMPEG_PATH', 'ffmpeg');
+	const encoder =
+		options.encoder ?? (process.platform === 'darwin' ? 'mac-hardware-h264' : 'software-h264');
+
+	try {
+		const primary = buildSoundRoomCardArgs({ ...options, outputFile: tmpFile, encoder });
+		let run = await spawnCommandAsync(ffmpegBin, primary.args, { timeout: 120_000 });
+		if (run.status !== 0 && encoder === 'mac-hardware-h264') {
+			const fallback = buildSoundRoomCardArgs({
+				...options,
+				outputFile: tmpFile,
+				encoder: 'software-h264'
+			});
+			run = await spawnCommandAsync(ffmpegBin, fallback.args, { timeout: 180_000 });
+		}
+		if (run.status !== 0) {
+			throw new Error(`soundroom_card_ffmpeg_failed: ${(run.stderr ?? '').trim().slice(-400)}`);
+		}
+		if (!existsSync(tmpFile) || statSync(tmpFile).size <= 0) {
+			throw new Error('soundroom_card_empty_output');
+		}
+		renameSync(tmpFile, outputFile);
+		const sha256 = sha256File(outputFile);
+		try {
+			writeOmarchyMediaSidecarAtomicSync(outputFile, {
+				sha256,
+				durationSeconds: SOUNDROOM_CARD_DURATION_SECONDS,
+				mimeType: 'video/mp4',
+				title: basename(outputFile, extname(outputFile)),
+				projectSlug: 'the-soundroom-cards',
+				takeGroupId: `tg_soundroom_${options.kind}`,
+				takeNumber: 1,
+				width: 1920,
+				height: 1080,
+				videoCodec: 'h264',
+				audioCodec: 'aac',
+				triageState: 'approved',
+				tags: ['soundroom', 'bumper', `soundroom-${options.kind}-card`],
+				crateHints: ['the-soundroom']
+			});
+		} catch {
+			// Best-effort sidecar
+		}
+		return {
+			kind: options.kind,
+			outputFile,
+			sha256,
+			width: 1920,
+			height: 1080,
+			durationSeconds: SOUNDROOM_CARD_DURATION_SECONDS
+		};
+	} finally {
+		try {
+			if (existsSync(tmpFile)) unlinkSync(tmpFile);
+		} catch {
+			// cleaned up or renamed
+		}
+	}
+}
+
+/**
  * Sample a normalized 64x36 RGB patch of the right-side Noir Bar region
  * (bar lamp, glass, bottles, lily — untouched by left-side typography) at `atSeconds`.
  * @param {string} videoPath
@@ -727,6 +840,140 @@ export function attachSoundRoomCardsToVideo(options) {
 		if (run.status !== 0 && encoder === 'mac-hardware-h264') {
 			run = spawnSync(ffmpegBin, buildConcatArgs('software-h264'), {
 				encoding: 'utf8',
+				timeout: timeoutMs
+			});
+		}
+		if (run.status !== 0) {
+			throw new Error(`soundroom_attach_ffmpeg_failed: ${(run.stderr ?? '').trim().slice(-400)}`);
+		}
+		if (!existsSync(tmpFile) || statSync(tmpFile).size <= 0) {
+			throw new Error('soundroom_attach_empty_output');
+		}
+		renameSync(tmpFile, outputFile);
+		const finalProbe = probeVideo(outputFile);
+		const sha256 = sha256File(outputFile);
+		return {
+			attached: true,
+			skipped: false,
+			outputFile,
+			sha256,
+			width: finalProbe.width,
+			height: finalProbe.height,
+			durationSeconds: finalProbe.durationSeconds,
+			detection
+		};
+	} finally {
+		try {
+			if (existsSync(tmpFile)) unlinkSync(tmpFile);
+		} catch {
+			// cleaned up or renamed
+		}
+	}
+}
+
+/**
+ * Async variant of `attachSoundRoomCardsToVideo` so long-set concatenation never
+ * blocks the Studio HTTP server event loop.
+ * @param {Parameters<typeof attachSoundRoomCardsToVideo>[0]} options
+ */
+export async function attachSoundRoomCardsToVideoAsync(options) {
+	const source = resolve(cwd, options.source);
+	const introFile = resolve(cwd, options.introFile);
+	const outroFile = resolve(cwd, options.outroFile);
+	const outputFile = resolve(cwd, options.outputFile);
+	const env = options.env ?? process.env;
+
+	if (!existsSync(source)) throw new Error(`source_not_found: ${source}`);
+	if (!existsSync(introFile)) throw new Error(`intro_card_not_found: ${introFile}`);
+	if (!existsSync(outroFile)) throw new Error(`outro_card_not_found: ${outroFile}`);
+
+	const detection = detectExistingSoundRoomIntroOutro(source, env);
+	if (detection.alreadyEdited && !options.force) {
+		return {
+			attached: false,
+			skipped: true,
+			reason: 'duplicate_intro_outro_prevented',
+			detection
+		};
+	}
+
+	mkdirSync(dirname(outputFile), { recursive: true });
+	const tmpFile = `${outputFile}.${process.pid}.${randomBytes(4).toString('hex')}.tmp.mp4`;
+	const ffmpegBin = resolveBinary('MEDIA_STUDIO_FFMPEG_PATH', 'ffmpeg');
+	const encoder =
+		options.encoder ?? (process.platform === 'darwin' ? 'mac-hardware-h264' : 'software-h264');
+
+	/** @param {string} enc */
+	const buildConcatArgs = (enc) => {
+		const filterComplex = [
+			`[0:v]scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:(ow-iw)/2:(oh-ih)/2:black,setsar=1,fps=30,format=yuv420p[v0]`,
+			`[1:v]scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:(ow-iw)/2:(oh-ih)/2:black,setsar=1,fps=30,format=yuv420p[v1]`,
+			`[2:v]scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:(ow-iw)/2:(oh-ih)/2:black,setsar=1,fps=30,format=yuv420p[v2]`,
+			`[0:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo[a0]`,
+			`[1:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo[a1]`,
+			`[2:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo[a2]`,
+			`[v0][a0][v1][a1][v2][a2]concat=n=3:v=1:a=1[vout][aout]`
+		].join(';');
+		const args = [
+			'-nostdin',
+			'-hide_banner',
+			'-loglevel',
+			'error',
+			'-y',
+			'-i',
+			introFile,
+			'-i',
+			source,
+			'-i',
+			outroFile,
+			'-filter_complex',
+			filterComplex,
+			'-map',
+			'[vout]',
+			'-map',
+			'[aout]'
+		];
+		if (enc === 'mac-hardware-h264') {
+			args.push('-c:v', 'h264_videotoolbox', '-b:v', '12M', '-maxrate', '16M', '-bufsize', '24M');
+		} else {
+			args.push('-c:v', 'libx264', '-preset', 'medium', '-crf', '18');
+		}
+		args.push(
+			'-pix_fmt',
+			'yuv420p',
+			'-colorspace',
+			'bt709',
+			'-color_primaries',
+			'bt709',
+			'-color_trc',
+			'bt709',
+			'-color_range',
+			'tv',
+			'-c:a',
+			'aac',
+			'-ac',
+			'2',
+			'-b:a',
+			'192k',
+			'-ar',
+			'48000',
+			'-metadata',
+			`comment=Finished by Showrunner Media Studio (The SoundRoom Standard; ${SOUNDROOM_ATTACHED_COMMENT_MARKER})`,
+			'-movflags',
+			'+faststart',
+			'-f',
+			'mp4',
+			tmpFile
+		);
+		return args;
+	};
+
+	try {
+		const probe = probeVideo(source);
+		const timeoutMs = Math.max(300_000, Math.round(probe.durationSeconds * 2500));
+		let run = await spawnCommandAsync(ffmpegBin, buildConcatArgs(encoder), { timeout: timeoutMs });
+		if (run.status !== 0 && encoder === 'mac-hardware-h264') {
+			run = await spawnCommandAsync(ffmpegBin, buildConcatArgs('software-h264'), {
 				timeout: timeoutMs
 			});
 		}

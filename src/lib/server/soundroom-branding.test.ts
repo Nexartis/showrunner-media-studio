@@ -13,7 +13,7 @@ import {
 	projectBrandingReviewList,
 	resolveEffectiveBrandingPreset
 } from './branding-service';
-import { isSoundRoomSource } from './soundroom-cards';
+import { isSoundRoomSource, resolveSoundRoomSourcePath } from './soundroom-cards';
 import {
 	SOUNDROOM_LOWER_THIRD_MAX_DURATION_SECONDS,
 	buildSoundRoomStandardArgs,
@@ -275,5 +275,12 @@ describe('Brand & Label Showrunner scoping and legacy SoundRoom projection', () 
 		expect(projected.items.find((i) => i.sourceSha256 === srSha)?.sourceShowrunner).toBe(
 			'soundroom'
 		);
+
+		// Relative UI/SQLite paths must resolve cleanly against intakeRoot while rejecting traversal
+		expect(
+			resolveSoundRoomSourcePath('thesoundroom.link/2026-12-07/lit-for-christmas.mp4', root)
+		).toBe(srFile);
+		expect(resolveSoundRoomSourcePath(srFile, root)).toBe(srFile);
+		expect(resolveSoundRoomSourcePath('../escape.mp4', root)).toBeNull();
 	});
 });
