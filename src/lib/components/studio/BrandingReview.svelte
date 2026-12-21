@@ -1370,6 +1370,10 @@
 				headers: { 'Content-Type': 'application/json' },
 				body: JSON.stringify({
 					sourceSha256: item.sourceSha256,
+					sourcePath: item.filePath,
+					title: item.label.title,
+					artist: item.label.artist,
+					handle: item.label.handle,
 					subtitle: item.note?.trim() || undefined,
 					attach
 				})
@@ -1383,6 +1387,11 @@
 				error = data.message || data.error || 'SoundRoom Intro/Outro generation failed.';
 			} else {
 				showToast(data.message || 'SoundRoom 10s Intro & Outro ready in Compilations.');
+				void fetch('/api/local/show-compiler/sync-local', {
+					method: 'POST',
+					headers: { 'content-type': 'application/json' },
+					body: JSON.stringify({})
+				}).catch(() => {});
 			}
 		} catch (err) {
 			error = err instanceof Error ? err.message : 'SoundRoom Intro/Outro request failed.';
