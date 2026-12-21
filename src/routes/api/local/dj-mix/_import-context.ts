@@ -6,6 +6,7 @@ import {
 	DjMixImportError,
 	type DjMixImportSource
 } from '$lib/server/dj-mix-import';
+import { classifiedFilesystemRefusal } from '$lib/server/local-request-guard';
 import { resolveMediaRoots } from '$lib/server/media-boundary';
 import { isResponse, localApiError, requireLocalControlPlane } from '../_control-plane';
 
@@ -71,6 +72,9 @@ export async function importInput(
 }
 
 export function importFailure(error: unknown) {
+	const fsError = classifiedFilesystemRefusal(error);
+	if (fsError?.status === 507)
+		return localApiError(fsError.errorClass, fsError.status, 'Insufficient media storage space.');
 	if (error instanceof DjMixImportError)
 		return localApiError(error.code, error.status, error.message);
 	if (

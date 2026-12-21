@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 import { dirname, join } from "node:path";
 import process from "node:process";
+import { isStreamingMediaUpload } from "../../src/lib/intake/media-upload.ts";
 import { probeHttpOrigin } from "./attach.ts";
 
 export type HardwareAcceleration = "videotoolbox" | "nvenc" | "vaapi" | "software" | "unknown";
@@ -867,20 +868,16 @@ export function createDesktopHandler(
       // browser-specific list can request codings the proxy does not support.
       headers.delete("accept-encoding");
 
-      // A streamed body loses Content-Length at the upstream, which makes
-      // strict parsers answer 411. Buffer bounded bodies (reference images,
-      // JSON) and preserve the length; only a body DECLARED above the ceiling
-      // streams, with duplex set. A chunked body (nothing declared) is
-      // buffered under the same ceiling, because streaming it reproduces the
-      // 411 on every mutating call; crossing the ceiling is a loud 413, never
-      // an unbounded buffer.
+      // The media intake routes accept streams without Content-Length. Keep
+      // the buffer bounded for chunked JSON and strict reference parsers.
       const MAX_BUFFERED_BODY_BYTES = 64 * 1024 * 1024;
       const hasBody = req.method !== "GET" && req.method !== "HEAD";
       let body: BodyInit | undefined;
       if (hasBody) {
         const declared = Number(req.headers.get("content-length") ?? "0");
         const streams =
-          Number.isFinite(declared) && declared > MAX_BUFFERED_BODY_BYTES;
+          isStreamingMediaUpload(url.pathname, req) ||
+          (Number.isFinite(declared) && declared > MAX_BUFFERED_BODY_BYTES);
         if (streams) {
           body = req.body ?? undefined;
         } else if (req.body) {

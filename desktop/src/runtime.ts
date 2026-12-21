@@ -251,6 +251,7 @@ export async function startBundledStudio(
 		if (value) optionalEnv[key] = value;
 	}
 	const optionalKeys = [
+		"BODY_SIZE_LIMIT",
 		"TMPDIR",
 		"LANG",
 		"LC_ALL",
@@ -282,8 +283,6 @@ export async function startBundledStudio(
 				PORT: String(plan.port),
 				HOST: "127.0.0.1",
 				ORIGIN: origin,
-				// Allow streaming local video uploads (>2M) via Media Ingest; JSON endpoints enforce their own 2M cap.
-				BODY_SIZE_LIMIT: Deno.env.get("BODY_SIZE_LIMIT") ?? "2G",
 				ENVIRONMENT: "local",
 				MEDIA_STUDIO_RUNTIME: "local",
 				MEDIA_STUDIO_DESKTOP_RUNTIME: "1",

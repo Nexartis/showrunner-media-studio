@@ -110,6 +110,7 @@
 		"@modelcontextprotocol/sdk": "1.32.2",
 		"@nexartis/owner-preferences": "1.0.1",
 		"@nexartis/sentinel-sdk": "^1.10.1",
+		"@noble/hashes": "1.8.0",
 		"better-sqlite3": "13.0.3",
 		"clsx": "2.1.1",
 		"devalue": "5.9.4",

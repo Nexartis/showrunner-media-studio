@@ -5,6 +5,7 @@ import type { Handle } from '@sveltejs/kit/hooks';
 import { createAuthHandle } from '$lib/auth/hooks';
 import { isLocalRuntime, mergeDefinedRuntimeEnv } from '$lib/config/runtime';
 import { getLocalControlPlaneStore } from '$lib/server/local-sqlite/host';
+import { desktopRequestBody } from '$lib/server/local-request-guard';
 import { logger } from '$lib/server/logger';
 import { deploymentCsp } from '$lib/server/studio-csp';
 import {
@@ -443,7 +444,9 @@ export const handle: Handle = async ({ event, resolve }) => {
 	const start = Date.now();
 	let response: Response;
 	if (local) {
-		response = await resolve(event);
+		const request = mediaReady ? desktopRequestBody(event.request, event.url.pathname) : event.request;
+		if (request instanceof Response) return request;
+		response = await resolve(request === event.request ? event : { ...event, request });
 	} else {
 		let plane: RemotePlane;
 		try {

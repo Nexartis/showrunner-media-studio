@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+import { assertMediaSpace, validMediaSize } from './intake/media-size.ts';
 import { linkOrCopyExclusive } from './atomic-file.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import { createDjMixProvenanceService } from './dj-mix-provenance';
@@ -152,7 +153,7 @@ async function probeVisual(path: string, command: string, timeoutMs: number) {
 export function createDjMixImportService(options: DjMixImportOptions) {
 	if (!options.tenantRef.trim()) throw new Error('tenant_context_required');
 	const artifactRoot = resolve(options.artifactRoot);
-	const maxBytes = options.maxBytes ?? 16 * 1024 ** 3;
+	const { maxBytes } = options;
 	const timeoutMs = options.timeoutMs ?? 120_000;
 	const scope = createHash('sha256').update(options.tenantRef).digest('hex');
 	const binRoot = join(artifactRoot, 'dj-mix-assets', scope);
@@ -191,7 +192,7 @@ export function createDjMixImportService(options: DjMixImportOptions) {
 					'Source is outside the configured media folders or unavailable.'
 				);
 			const info = await stat(verdict.canonical);
-			if (!info.isFile() || info.size <= 0 || info.size > maxBytes)
+			if (!info.isFile() || !validMediaSize(info.size, maxBytes))
 				throw new DjMixImportError(
 					'dj_mix_import_size_invalid',
 					'Source is empty or exceeds the import limit.'
@@ -200,9 +201,7 @@ export function createDjMixImportService(options: DjMixImportOptions) {
 		}
 		if (
 			source.advertisedByteLength !== undefined &&
-			(!Number.isSafeInteger(source.advertisedByteLength) ||
-				source.advertisedByteLength <= 0 ||
-				source.advertisedByteLength > maxBytes)
+			!validMediaSize(source.advertisedByteLength, maxBytes)
 		)
 			throw new DjMixImportError(
 				'dj_mix_import_size_invalid',
@@ -210,13 +209,14 @@ export function createDjMixImportService(options: DjMixImportOptions) {
 			);
 		const tempRoot = join(artifactRoot, 'dj-mix-imports', '.tmp');
 		await mkdir(tempRoot, { recursive: true, mode: 0o700 });
+		assertMediaSpace(tempRoot, source.advertisedByteLength);
 		const path = join(tempRoot, `${randomUUID()}${extension}`);
 		let received = 0;
 		const guard = new Transform({
 			transform(chunk: Buffer, _encoding, done) {
 				received += chunk.byteLength;
 				done(
-					received > maxBytes
+					!validMediaSize(received, source.advertisedByteLength ?? maxBytes)
 						? new DjMixImportError('dj_mix_import_size_invalid', 'Upload exceeds the import limit.')
 						: null,
 					chunk
@@ -380,6 +380,7 @@ export function createDjMixImportService(options: DjMixImportOptions) {
 				const sha256 = await hashFile(staged.path);
 				const byteLength = (await stat(staged.path)).size;
 				await mkdir(binRoot, { recursive: true, mode: 0o700 });
+				assertMediaSpace(binRoot, byteLength);
 				const id = `asset-${sha256}`;
 				const filePath = join(binRoot, `${sha256}${extension}`);
 				const temp = join(binRoot, `${randomUUID()}.part`);
