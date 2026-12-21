@@ -324,6 +324,24 @@ describe('branded uploads with an injected Showrunner and Registry', () => {
 		expect(fetchFn).toHaveBeenCalledTimes(2);
 	});
 
+	it('verifies only current matches even if another assignment is now eligible for upload', async () => {
+		const brandedPath = fileURLToPath(import.meta.url);
+		const brandedFileHash = sha256FileSync(brandedPath);
+		const item = makeReviewItem({ decision: 'approved', brandedPath, brandedSha256: brandedFileHash });
+		fixture.items.push(item, { ...item, contentDid: item.contentDid + '-new', sourceSha256: 'b'.repeat(64) });
+		const fetchFn = vi.fn(async () => Response.json({ success: true, data: [{
+			contentDid: item.contentDid, status: 'branded_approved', brandedFileHash,
+			brandedMediaDid: 'did:webvh:dev.ocmeregistry.com:media:branded',
+			brandedTitle: item.label.title, brandedCreatorName: item.label.artist
+		}] }));
+		const manager = new ShowrunnerBrandedUploadManager();
+		const done = new Promise<BrandedUploadJobSnapshot>((resolve) => manager.onJobCompleted(resolve));
+		await manager.startUpload({ trigger: 'verify', fetchFn });
+		expect((await done).counts).toMatchObject({ skipped: 1, alreadySynced: 1, uploaded: 0 });
+		expect(fixture.cloud).toHaveBeenCalledTimes(1);
+		expect(fetchFn).toHaveBeenCalledTimes(1);
+	});
+
 	it('does not offer automatic upload on an incomplete assignment response', async () => {
 		fixture.items.push(makeReviewItem({ decision: 'approved', brandedPath: fileURLToPath(import.meta.url) }));
 		const summary = await new ShowrunnerBrandedUploadManager().inspectSyncSummary(

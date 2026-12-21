@@ -397,14 +397,14 @@
 		}
 	}
 
-	async function uploadAllApprovedBranded() {
+	async function uploadAllApprovedBranded(verifyOnly: boolean) {
 		brandedUploadBusy = true;
 		statusMessage = '';
 		try {
 			const res = await fetch('/api/branding/upload-branded', {
 				method: 'POST',
 				headers: { 'content-type': 'application/json' },
-				body: JSON.stringify({ trigger: 'manual' })
+				body: JSON.stringify({ trigger: verifyOnly ? 'verify' : 'manual' })
 			});
 			const data = (await res.json()) as { ok?: boolean; job?: BrandedUploadJob; message?: string };
 			if (!res.ok || !data.ok || !data.job) {
@@ -746,8 +746,8 @@
 							disabled={!brandedSummary.connected ||
 								Boolean(brandedSummary.error) ||
 								brandedUploadBusy ||
-								pendingSyncCount === 0}
-							onclick={() => void uploadAllApprovedBranded()}
+								(pendingSyncCount === 0 && brandedSummary.syncedCount === 0)}
+							onclick={() => void uploadAllApprovedBranded(pendingSyncCount === 0)}
 						>
 							{brandedUploadBusy
 								? 'Starting…'
@@ -755,7 +755,7 @@
 									? 'Sync library and retry registration'
 									: pendingSyncCount > 0
 										? `Upload ${pendingSyncCount} approved`
-										: 'Upload approved'}
+										: 'Verify synced files'}
 						</button>
 					{/if}
 				</div>

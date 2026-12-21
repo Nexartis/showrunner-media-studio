@@ -9,6 +9,10 @@ import { ShowrunnerAutopilot } from '../../src/lib/server/showrunner-autopilot';
 
 const fixture = vi.hoisted(() => ({
 	catalog: vi.fn(),
+	reviews: vi.fn(() => ({ items: [] as unknown[] })),
+	completion: vi.fn(),
+	save: vi.fn(),
+	render: vi.fn(() => ({ id: 'preview' })),
 	sweep: vi.fn(() => ({ dryRun: false, freedBytes: 0 })),
 	protected: vi.fn<() => string[]>(() => []),
 	upload: vi.fn()
@@ -23,8 +27,12 @@ vi.mock('../../src/lib/server/multi-source-catalog', () => ({
 }));
 vi.mock('../../src/lib/server/branding-service', () => ({
 	getActiveRebrandProtectedPaths: fixture.protected,
-	listBrandingReviews: () => ({ items: [] }),
-	onRebrandJobCompleted: () => () => {}
+	listBrandingReviews: fixture.reviews,
+	saveBrandingReview: fixture.save,
+	listRebrandJobs: () => [],
+	onRebrandJobCompleted: fixture.completion,
+	startRebrandJob: fixture.render,
+	resolveEffectiveBrandingPreset: () => 'collection-standard'
 }));
 vi.mock('../../src/lib/server/showrunner-downloads', () => ({
 	getShowrunnerDownloadManager: () => ({
@@ -51,6 +59,7 @@ describe('desktop startup and automatic disk maintenance', () => {
 	beforeEach(() => {
 		vi.useFakeTimers();
 		vi.clearAllMocks();
+		fixture.reviews.mockReturnValue({ items: [] });
 		fixture.catalog.mockResolvedValue(healthy);
 		dir = mkdtempSync(join(tmpdir(), 'startup-safety-'));
 		const config = join(dir, 'config.json');
@@ -94,6 +103,44 @@ describe('desktop startup and automatic disk maintenance', () => {
 		pilot.stop();
 		await vi.advanceTimersByTimeAsync(300_000);
 		expect(fixture.catalog).toHaveBeenCalledTimes(1);
+	});
+
+	it('only re-enters intake immediately for a fully successful branding batch', async () => {
+		pilot.start();
+		pilot.updateConfig({ autoUploadBranded: true });
+		const intake = vi.spyOn(pilot, 'processIntakeOnly');
+		const schedule = vi.spyOn(pilot, 'scheduleBrandedUploadSync').mockImplementation(() => {});
+		const completed = fixture.completion.mock.calls[0][0];
+		completed({ status: 'completed_with_errors', completed: 1, failed: 1 });
+		await vi.advanceTimersByTimeAsync(5_000);
+		expect(intake).not.toHaveBeenCalled();
+		expect(schedule).not.toHaveBeenCalled();
+		completed({ status: 'completed', completed: 1 });
+		await vi.advanceTimersByTimeAsync(2_000);
+		expect(intake).toHaveBeenCalledTimes(1);
+		expect(schedule).toHaveBeenCalledTimes(1);
+	});
+
+	it('renders a pending human label once and waits for review of the preview', async () => {
+		pilot.updateConfig({
+			autoBrand: true, autoAnalyzeQc: false, autoDeepCatalog: false,
+			autoResearch: false, autoKnowledgeGraphSync: false
+		});
+		const internal = pilot as unknown as { processPendingIntake(): Promise<void> };
+		vi.mocked(internal.processPendingIntake).mockRestore();
+		const label = {
+			sourceSha256: 'a'.repeat(64), saved: true, reviewerName: 'Operator',
+			decision: 'pending', researchStatus: 'verified', codec: 'h264', byteLength: 100,
+			label: { handle: 'X: @fixture', template: 'collection-standard' }
+		};
+		fixture.reviews.mockReturnValue({ items: [{ ...label, brandedPath: null }] });
+		await internal.processPendingIntake();
+		expect(fixture.render).toHaveBeenCalledWith(expect.anything(), [label.sourceSha256],
+			expect.objectContaining({ includePending: true }));
+		fixture.reviews.mockReturnValue({ items: [{ ...label, brandedPath: 'clip__collection-standard.mp4' }] });
+		await internal.processPendingIntake();
+		expect(fixture.render).toHaveBeenCalledTimes(1);
+		expect(fixture.save).not.toHaveBeenCalled();
 	});
 
 	it('cannot resume or poll in a disabled desktop process', async () => {

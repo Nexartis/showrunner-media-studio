@@ -55,8 +55,8 @@ import {
 	type AnalyticsCompInput
 } from '../../show-compiler/analytics.ts';
 import { writeJsonAtomic } from '../atomic-file.ts';
-import { inventoryFileSha256, resolveDisplayDimensions, scanIncomingVideos, type VideoStreamProbeLike } from '../branding-inventory.ts';
-import { brandingStore, resolveIncomingRoot } from '../branding-service.ts';
+import { inventoryFileSha256, resolveDisplayDimensions, type VideoStreamProbeLike } from '../branding-inventory.ts';
+import { listBrandingReviews, resolveIncomingRoot } from '../branding-service.ts';
 import { resolveArtifactRoot, resolveMediaRoots } from '../media-boundary.ts';
 import { listExternalDriveEntries, probeExternalDriveVideo } from './external-drive.ts';
 import { getShowrunnerBrandedUploadManager } from '../showrunner-branded-upload.ts';
@@ -2872,21 +2872,26 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 
 						const envMap = process.env as Record<string, unknown>;
 						const intakeRoot = resolveIncomingRoot(resolveMediaRoots(envMap));
-						const artifactRoot = resolveArtifactRoot(envMap);
 						let synced = 0;
 						const syncedStems = new Set<string>();
 
 						if (existsSync(intakeRoot)) {
-							const scanned = scanIncomingVideos(intakeRoot, { artifactRoot });
+							const scanned = listBrandingReviews(envMap);
 							const protectedFiles = protectedDigests();
 							for (const stem of scanned.excludedStems ?? []) {
 								syncedStems.add(stem.normalize('NFC'));
 							}
-							let store: ReturnType<typeof brandingStore> | null;
-							try {
-								store = brandingStore();
-							} catch {
-								store = null;
+							// Rebuild the Studio-owned rows from this review snapshot. An old
+							// approval or missing original cannot authorize the last cached path.
+							const previousLocal = new Map<string, Record<string, unknown>>();
+							for (const [id, entry] of byKey) {
+								if (
+									typeof entry.originalSha256 === 'string' &&
+									id === `local-${entry.originalSha256.slice(0, 16)}`
+								) {
+									previousLocal.set(id, entry);
+									byKey.delete(id);
+								}
 							}
 
 							// Build creatorDid lookup tables from (1) local scanned sidecars,
@@ -3027,69 +3032,71 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 								syncedStems.add(basename(item.filePath, extname(item.filePath)).normalize('NFC'));
 								if (item.isTest || item.probeError || !item.durationSeconds) continue;
 								const id = `local-${item.sourceSha256.slice(0, 16)}`;
-								const savedReview = store ? store.get(item.sourceSha256) : null;
-								const effectiveDecision = savedReview?.decision ?? 'pending';
-								if (effectiveDecision !== 'approved' || item.analysis?.safetyStatus === 'blocked') {
+								// Use the same receipt and site-scoped approval as Brand & Label and
+								// Showrunner delivery. Never fall back to a name match or the source.
+								if (
+									item.decision !== 'approved' ||
+									!item.renderId ||
+									!item.brandedPath ||
+									!item.brandedSha256 ||
+									item.analysis?.safetyStatus === 'blocked'
+								) {
 									byKey.delete(id);
 									continue;
 								}
-								const usingBranded = Boolean(item.brandedPath && existsSync(item.brandedPath));
-								const preferredPath = usingBranded ? item.brandedPath! : item.filePath;
-								const existingEntry = byKey.get(id);
-								const title = savedReview?.title || item.label.title;
-								const artist = savedReview?.artist || item.label.artist;
-								const handle = savedReview?.handle || item.label.handle || undefined;
-								const effectiveTemplate = savedReview?.template || item.label.template || 'standard';
+								const preferredPath = item.brandedPath;
+								const existingEntry = previousLocal.get(id);
+								const { title, artist, template: effectiveTemplate } = item.label;
+								const handle = item.label.handle || undefined;
 
 								// CRITICAL: Compute actual sha256 + ffprobe metadata of the BRANDED file
 								// (cached by path + size + mtime) so Show Compiler's render_source_changed
 								// and render_source_clock_mismatch guards match the file on disk!
-								let effectiveSha256 = item.sourceSha256;
+								let effectiveSha256: string;
 								let effectiveDuration = item.durationSeconds;
 								let effectiveWidth = item.width ?? undefined;
 								let effectiveHeight = item.height ?? undefined;
 								let effectiveCodec = item.codec ?? undefined;
 								let effectiveAudioCodec = item.audioCodec ?? undefined;
-								let fileStatSig = '';
-								if (usingBranded) {
-									try {
-										const st = statSync(preferredPath);
-										if (st.size <= 0) continue;
-										fileStatSig = `${preferredPath}:${st.size}:${Math.trunc(st.mtimeMs)}`;
-										const cachedSig =
-											typeof existingEntry?.brandedStatSig === 'string'
-												? existingEntry.brandedStatSig
-												: '';
-										if (
-											cachedSig === fileStatSig &&
-											typeof existingEntry?.sha256 === 'string' &&
-											typeof existingEntry?.durationSeconds === 'number' &&
-											existingEntry.durationSeconds > 0
-										) {
-											effectiveSha256 = existingEntry.sha256;
-											effectiveDuration = existingEntry.durationSeconds;
-											effectiveWidth = (existingEntry.width as number | undefined) ?? effectiveWidth;
-											effectiveHeight =
-												(existingEntry.height as number | undefined) ?? effectiveHeight;
-											effectiveCodec =
-												(existingEntry.videoCodec as string | undefined) ?? effectiveCodec;
-											effectiveAudioCodec =
-												(existingEntry.audioCodec as string | undefined) ?? effectiveAudioCodec;
-										} else {
-											effectiveSha256 = await inventoryFileSha256(preferredPath);
-											const probed = probeLocalVideo(preferredPath);
-											if (probed) {
-												effectiveDuration = probed.durationSeconds;
-												effectiveWidth = probed.width ?? effectiveWidth;
-												effectiveHeight = probed.height ?? effectiveHeight;
-												effectiveCodec = probed.codec ?? effectiveCodec;
-												effectiveAudioCodec = probed.audioCodec ?? effectiveAudioCodec;
-											}
+								let fileStatSig: string;
+								try {
+									const st = statSync(preferredPath);
+									if (st.size <= 0) continue;
+									fileStatSig = `${preferredPath}:${st.size}:${Math.trunc(st.mtimeMs)}`;
+									const cachedSig =
+										typeof existingEntry?.brandedStatSig === 'string'
+											? existingEntry.brandedStatSig
+											: '';
+									if (
+										cachedSig === fileStatSig &&
+										existingEntry?.sha256 === item.brandedSha256 &&
+										typeof existingEntry?.durationSeconds === 'number' &&
+										existingEntry.durationSeconds > 0
+									) {
+										effectiveSha256 = existingEntry.sha256;
+										effectiveDuration = existingEntry.durationSeconds;
+										effectiveWidth = (existingEntry.width as number | undefined) ?? effectiveWidth;
+										effectiveHeight =
+											(existingEntry.height as number | undefined) ?? effectiveHeight;
+										effectiveCodec =
+											(existingEntry.videoCodec as string | undefined) ?? effectiveCodec;
+										effectiveAudioCodec =
+											(existingEntry.audioCodec as string | undefined) ?? effectiveAudioCodec;
+									} else {
+										effectiveSha256 = await inventoryFileSha256(preferredPath);
+										const probed = probeLocalVideo(preferredPath);
+										if (probed) {
+											effectiveDuration = probed.durationSeconds;
+											effectiveWidth = probed.width ?? effectiveWidth;
+											effectiveHeight = probed.height ?? effectiveHeight;
+											effectiveCodec = probed.codec ?? effectiveCodec;
+											effectiveAudioCodec = probed.audioCodec ?? effectiveAudioCodec;
 										}
-									} catch {
-										continue;
 									}
+								} catch {
+									continue;
 								}
+								if (effectiveSha256 !== item.brandedSha256) continue;
 
 								const isBumper =
 									effectiveTemplate === 'bumper' ||
@@ -3106,20 +3113,16 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 									(typeof existingEntry?.uploadedAt === 'string' ? existingEntry.uploadedAt : undefined) ||
 									item.modifiedAt ||
 									undefined;
-								const isPremiere = Boolean(savedReview?.isPremiere);
-								const contentTags = savedReview?.contentTags ?? [];
+								const isPremiere = item.isPremiere;
+								const contentTags = item.contentTags;
 								const contentTagAliases = expandBrandingContentTagAliases(contentTags);
-								const dismissedFlags = new Set<string>(savedReview?.dismissedFlags ?? []);
-								const effectiveContextFlags = (item.contextFlags ?? []).filter(
-									(flag) => !dismissedFlags.has(flag)
-								);
 								const tags = [
 									...new Set([
-										...(usingBranded ? ['branded'] : ['intake']),
+										'branded',
 										...(isBumper ? ['bumper'] : []),
 										...(isPremiere ? ['premiere'] : []),
 										...contentTagAliases,
-										...effectiveContextFlags,
+										...(item.contextFlags ?? []),
 										...(item.analysis?.safetyStatus ? [`safety:${item.analysis.safetyStatus}`] : [])
 									])
 								];
@@ -3129,7 +3132,7 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 									path: preferredPath,
 									originalPath: item.filePath,
 									originalSha256: item.sourceSha256,
-									...(fileStatSig ? { brandedStatSig: fileStatSig } : {}),
+									brandedStatSig: fileStatSig,
 									...(resolvedUploadedAt ? { uploadedAt: resolvedUploadedAt } : {}),
 									name: title || basename(preferredPath),
 									title,
@@ -3173,6 +3176,7 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 								const duration = Number(entry.durationSeconds ?? 0);
 								if (
 									!entryPath ||
+									basename(dirname(entryPath)).startsWith('_branded_curated_') ||
 									!existsSync(entryPath) ||
 									!Number.isFinite(duration) ||
 									duration <= 0 ||
@@ -3192,7 +3196,11 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 							// Only ingest genuinely standalone branded clips (never superseded renders
 							// of synced intake clips and never 0-byte / unprobeable zombie clips)
 							for (const dirEntry of readdirSync(intakeRoot, { withFileTypes: true })) {
-								if (!dirEntry.isDirectory() || !dirEntry.name.startsWith('_branded')) continue;
+								if (
+									!dirEntry.isDirectory() ||
+									!dirEntry.name.startsWith('_branded') ||
+									dirEntry.name.startsWith('_branded_curated_')
+								) continue;
 								const subDir = join(intakeRoot, dirEntry.name);
 								for (const fileEntry of readdirSync(subDir, { withFileTypes: true })) {
 									if (

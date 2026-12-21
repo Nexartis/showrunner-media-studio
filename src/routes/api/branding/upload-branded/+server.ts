@@ -12,7 +12,7 @@ const uploadRequestSchema = z
 		sourceShas: z.array(z.string().regex(/^[a-f0-9]{64}$/u)).max(500).optional(),
 		autoApprove: z.boolean().optional(),
 		compId: z.string().max(120).nullable().optional(),
-		trigger: z.enum(['manual', 'broadcast-delivery']).optional()
+		trigger: z.enum(['manual', 'broadcast-delivery', 'verify']).optional()
 	})
 	.strict();
 

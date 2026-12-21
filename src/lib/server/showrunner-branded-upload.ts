@@ -118,7 +118,7 @@ export interface BrandedUploadJobSnapshot {
 	showrunnerDid: string | null;
 	siteDid: string | null;
 	autoApprove: boolean;
-	trigger: 'manual' | 'broadcast-delivery' | 'autopilot';
+	trigger: 'manual' | 'broadcast-delivery' | 'autopilot' | 'verify';
 	compId: string | null;
 	startedAt: string;
 	completedAt: string | null;
@@ -820,7 +820,7 @@ export class ShowrunnerBrandedUploadManager {
 		runtime?: Record<string, unknown>;
 		sourceShas?: string[];
 		autoApprove?: boolean;
-		trigger?: 'manual' | 'broadcast-delivery' | 'autopilot';
+		trigger?: BrandedUploadJobSnapshot['trigger'];
 		compId?: string | null;
 		fetchFn?: typeof fetch;
 	} = {}): Promise<BrandedUploadJobSnapshot> {
@@ -1122,6 +1122,12 @@ export class ShowrunnerBrandedUploadManager {
 			const path = registrationFile(baseUrl, showrunnerDid, siteDid, originalContentDid);
 			const saved = readRegistration(path);
 			const action = syncDisposition(existingRemote, originalContentDid, localBrandedSha256, reviewItem, saved);
+			// A fresh read may differ from the summary shown when Verify was clicked.
+			// Verification can update the local ledger but must never initiate remote writes.
+			if (job.trigger === 'verify' && action !== 'already_synced') {
+				touch({ phase: 'skipped', percent: 100, message: 'No matching approved variant in Showrunner.' });
+				return;
+			}
 			const reviewKey = (variant: PublishedVariant) => registrationReviewKey(
 				baseUrl, showrunnerDid, siteDid, remoteAssignmentContentDid, reviewItem, localBrandedSha256, variant
 			);
