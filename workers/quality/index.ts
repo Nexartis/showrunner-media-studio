@@ -11,6 +11,10 @@ import type { CustodyMarker } from '../generation/contracts';
 const SHA256 = /^[a-f0-9]{64}$/u;
 const JOB_ID = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/u;
 const MAX_REQUEST_BYTES = 64 * 1024;
+// Intentional Cloudflare Container ephemeral-disk and 9-minute full-decode inspection
+// cap for short-form generated video clips (not desktop Studio / DJ-set intake).
+// Keep synchronized with workers/quality/inspector.py and the pinned container image
+// digest in wrangler.quality.jsonc.
 const MAX_MEDIA_BYTES = 100 * 1024 * 1024;
 const INSPECTOR_TIMEOUT_MS = 10 * 60 * 1000;
 

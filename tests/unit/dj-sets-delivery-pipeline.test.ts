@@ -2,11 +2,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createHash } from 'node:crypto';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { open } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { djMixDraftSchema } from '../../src/lib/dj-mix/contracts.ts';
 import { compileDjMixDeliverables } from '../../src/lib/dj-mix/deliverables.ts';
+import { ricDiskSource } from '../../src/lib/server/ric-disk-source.ts';
 import {
 	DELIVERY_ENV_NAMES,
 	DeliveryPortError,
@@ -16,7 +18,8 @@ import {
 import {
 	deliverDjSet,
 	missingDeliveryEnv,
-	submitDjSetToBroadcaster
+	submitDjSetToBroadcaster,
+	transferDeliverySource
 } from '../../src/lib/server/showrunner-delivery/dj-sets-delivery.ts';
 
 function draft() {
@@ -546,4 +549,214 @@ describe('DJ Sets upload → encode → submit receipt contract (fake transport)
 			createFakeDeliveryPort().submit({ idempotencyKey: 'absent', playlistId: 'playlist-1' })
 		).rejects.toBeInstanceOf(DeliveryPortError);
 	});
+
+	it('streams exact bytes and content-length on single-PUT delivery without openAsBlob', async () => {
+		const expectedBytes = Buffer.from('pipeline-master-fixture');
+		let receivedBytes: Buffer | undefined;
+		let receivedContentLength: string | null = null;
+		let bodyWasStream = false;
+		const previousFetch = globalThis.fetch;
+		vi.stubGlobal(
+			'fetch',
+			vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+				if (init?.method === 'PUT') {
+					bodyWasStream = init.body instanceof ReadableStream;
+					receivedContentLength = new Headers(init.headers).get('content-length');
+					receivedBytes = Buffer.from(await new Response(init.body).arrayBuffer());
+					state = 'encoding';
+					return new Response(JSON.stringify({ ok: true }), {
+						status: 200,
+						headers: { 'content-type': 'application/json' }
+					});
+				}
+				return previousFetch(input, init);
+			})
+		);
+
+		const result = await deliverDjSet({
+			env: {
+				SHOWRUNNER_BASE_URL: 'https://showrunner.test',
+				SHOWRUNNER_SERVICE_TOKEN: 'service-token'
+			},
+			artifactPath,
+			artifactSha256: artifactSha,
+			projectId: 'p',
+			revision: 1,
+			playlistId: 'playlist-1',
+			splitSheet: compileDjMixDeliverables(draft()).splitSheet
+		});
+
+		expect(result.upload).toEqual({ status: 'uploaded', httpStatus: 200 });
+		expect(bodyWasStream).toBe(true);
+		expect(receivedContentLength).toBe(String(expectedBytes.byteLength));
+		expect(receivedBytes).toEqual(expectedBytes);
+	});
+
+	it('refuses a disk mutation between multipart parts via positional source checks', async () => {
+		const bytes = Buffer.from('0123456789abcdef');
+		writeFileSync(artifactPath, bytes);
+		const artifactDigest = createHash('sha256').update(bytes).digest('hex');
+		let puts = 0;
+		vi.stubGlobal(
+			'fetch',
+			vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+				const url =
+					typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+				if (url.endsWith('/api/showrunner-delivery/uploads')) {
+					const req = JSON.parse(String(init?.body)) as { idempotencyKey: string };
+					deliveryKey = req.idempotencyKey;
+					return new Response(
+						JSON.stringify({
+							ticketId: 'ticket-mutate',
+							idempotencyKey: req.idempotencyKey,
+							targetUrl: 'https://uploads.test/ticket-mutate',
+							draftDid: 'dj-sets:p:r1',
+							expiresAt: '2030-01-01T00:00:00.000Z',
+							uploadToken: 'cap-token',
+							uploadPlan: { strategy: 'multipart', partSize: 8, partCount: 2 }
+						}),
+						{ status: 200, headers: { 'content-type': 'application/json' } }
+					);
+				}
+				if (init?.method === 'PUT') {
+					puts += 1;
+					writeFileSync(artifactPath, Buffer.from('fedcba9876543210'));
+					return new Response('{}', {
+						status: 200,
+						headers: { 'content-type': 'application/json' }
+					});
+				}
+				return new Response(
+					JSON.stringify({
+						id: 'rcpt-mutate',
+						kind: 'upload',
+						idempotencyKey: deliveryKey,
+						status: 'pending',
+						at: '2026-11-26T00:00:00.000Z',
+						stage: 'ticketed'
+					}),
+					{ status: 200, headers: { 'content-type': 'application/json' } }
+				);
+			})
+		);
+
+		await expect(
+			deliverDjSet({
+				env: {
+					SHOWRUNNER_BASE_URL: 'https://showrunner.test',
+					SHOWRUNNER_SERVICE_TOKEN: 'service-token'
+				},
+				artifactPath,
+				artifactSha256: artifactDigest,
+				projectId: 'p',
+				revision: 1,
+				playlistId: 'playlist-1',
+				splitSheet: compileDjMixDeliverables(draft()).splitSheet
+			})
+		).rejects.toMatchObject({ code: 'dj_sets_delivery_artifact_digest_mismatch' });
+		expect(puts).toBe(1);
+	});
+
+	it(
+		'handles real sparse artifacts above 4 GiB without 32-bit size truncation',
+		async () => {
+			const sparsePath = join(root, 'wheel-over-4gib.mp4');
+			const markerOffset = 2 ** 32 + 16;
+			const marker = Buffer.from('dj-sets-wheel-tail-past-4gib-boundary-marker-ok!');
+			const handle = await open(sparsePath, 'w');
+			try {
+				await handle.write(marker, 0, marker.length, markerOffset);
+			} finally {
+				await handle.close();
+			}
+
+			const expectedSize = markerOffset + marker.length;
+			const source = ricDiskSource(sparsePath, 'wheel-over-4gib.mp4', 'video/mp4');
+			expect(source.size).toBe(expectedSize);
+			expect(Buffer.from(await source.slice(markerOffset, expectedSize).arrayBuffer())).toEqual(
+				marker
+			);
+
+			const artifact = { path: sparsePath, sha256: 'c'.repeat(64), bytes: expectedSize };
+			const baseTicket = {
+				ticketId: 'ticket-over-4gib',
+				idempotencyKey: 'dj-sets-upload:p:r1:cccccccccccccccc',
+				targetUrl: 'https://uploads.test/ticket-over-4gib',
+				draftDid: 'dj-sets:p:r1',
+				expiresAt: '2030-01-01T00:00:00.000Z',
+				uploadToken: 'cap-token'
+			};
+
+			// A 32-bit truncated plan (partCount=1 for 4 GiB + 64 bytes) must fail closed.
+			const truncatedFetch = vi.fn<typeof fetch>();
+			await expect(
+				transferDeliverySource(
+					truncatedFetch,
+					{
+						...baseTicket,
+						uploadPlan: { strategy: 'multipart', partSize: 64 * 1024 * 1024, partCount: 1 }
+					},
+					artifact,
+					source,
+					{}
+				)
+			).rejects.toMatchObject({ code: 'dj_sets_delivery_upload_failed' });
+			expect(truncatedFetch).not.toHaveBeenCalled();
+
+			// Full 64-bit multipart plan (65 x 64 MiB parts) uploads the exact tail part past 4 GiB.
+			const partSize = 64 * 1024 * 1024;
+			const expectedPartCount = Math.ceil(expectedSize / partSize);
+			expect(expectedPartCount).toBe(65);
+
+			const partRecords: Array<{ part: string | null; sha: string | null; bytes: number }> = [];
+			let lastPartBody: Buffer | undefined;
+			const multipartFetch = vi.fn<typeof fetch>(async (input, init) => {
+				const url = new URL(
+					typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+				);
+				const part = url.searchParams.get('part');
+				const headers = new Headers(init?.headers);
+				const blob = init?.body as Blob;
+				partRecords.push({ part, sha: headers.get('x-part-sha256'), bytes: blob.size });
+				if (part === String(expectedPartCount)) {
+					lastPartBody = Buffer.from(await blob.arrayBuffer());
+				}
+				return new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } });
+			});
+
+			const status = await transferDeliverySource(
+				multipartFetch,
+				{
+					...baseTicket,
+					uploadPlan: { strategy: 'multipart', partSize, partCount: expectedPartCount }
+				},
+				artifact,
+				source,
+				{}
+			);
+			expect(status).toBe(200);
+			expect(partRecords).toHaveLength(expectedPartCount);
+			expect(partRecords.reduce((sum, entry) => sum + entry.bytes, 0)).toBe(expectedSize);
+			expect(lastPartBody?.subarray(16)).toEqual(marker);
+			expect(partRecords[expectedPartCount - 1]?.sha).toBe(
+				createHash('sha256')
+					.update(Buffer.concat([Buffer.alloc(16), marker]))
+					.digest('hex')
+			);
+
+			// Single-PUT declares the exact 64-bit Content-Length without truncating to 32 bits.
+			let declaredSingleLength: string | null = null;
+			const singlePutFetch = vi.fn<typeof fetch>(async (_input, init) => {
+				declaredSingleLength = new Headers(init?.headers).get('content-length');
+				expect(init?.body).toBeInstanceOf(ReadableStream);
+				await (init?.body as ReadableStream).cancel();
+				return new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } });
+			});
+			await expect(
+				transferDeliverySource(singlePutFetch, baseTicket, artifact, source, {})
+			).resolves.toBe(200);
+			expect(declaredSingleLength).toBe(String(expectedSize));
+		},
+		30_000
+	);
 });
