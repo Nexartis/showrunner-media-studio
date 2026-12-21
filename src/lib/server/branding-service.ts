@@ -67,6 +67,8 @@ export interface BrandingReviewItem extends BrandingInventoryItem {
 	/** Digest from the completed worker receipt. Recheck just before delivery. */
 	brandedSha256?: string | null;
 	renderId?: string | null;
+	/** Showrunner origin inferred from intake path or SoundRoom template. */
+	sourceShowrunner?: 'soundroom' | 'aimv' | 'other';
 	saved: boolean;
 	decision: BrandingDecision;
 	researchStatus: BrandingResearchStatus;
@@ -79,10 +81,18 @@ export interface BrandingReviewItem extends BrandingInventoryItem {
 	updatedAt: string | null;
 }
 
+export interface ActiveBrandingShowrunner {
+	slug: string | null;
+	name: string | null;
+	baseUrl: string | null;
+	isSoundRoom: boolean;
+}
+
 export interface BrandingReviewList {
 	/** Local compiler only. A suppressed intake item must not reappear as a standalone file. */
 	excludedStems?: string[];
 	excluded?: { audioOnly: number; previewOnly: number };
+	activeShowrunner?: ActiveBrandingShowrunner | null;
 	root: string;
 	manifestPath: string | null;
 	items: BrandingReviewItem[];
@@ -220,6 +230,7 @@ export function projectBrandingReviewList(list: BrandingReviewList): BrandingRev
 	return {
 		summary: list.summary,
 		excluded: list.excluded,
+		...(list.activeShowrunner !== undefined ? { activeShowrunner: list.activeShowrunner } : {}),
 		root: basename(list.root),
 		manifestPath: list.manifestPath ? basename(list.manifestPath) : null,
 		items: list.items.map((item) => ({
@@ -489,33 +500,61 @@ function renderId(output: RenderOutput): string {
 	return createHash('sha256').update(output.renderKey).update(output.sha256).digest('hex');
 }
 
+function sourceShowrunnerFor(
+	filePath: string,
+	template?: string | null
+): 'soundroom' | 'aimv' | 'other' {
+	if (isSoundRoomSource({ sourcePath: filePath }) || template === 'soundroom-standard') {
+		return 'soundroom';
+	}
+	if (/(?:^|[/\\])(?:upload\.)?musicvideoshow\.ai(?:[/\\]|$)/iu.test(filePath)) {
+		return 'aimv';
+	}
+	return 'other';
+}
+
 function itemFrom(
 	inventory: BrandingInventoryItem,
 	saved: BrandingReviewRecord | null,
 	render: RenderOutput | undefined
 ): BrandingReviewItem {
 	const currentRender = render ? renderId(render) : null;
-	const decision = saved?.decision === 'approved' &&
-		(!currentRender || saved.approvedRender !== currentRender || !APPROVAL_RESEARCH_STATUSES.has(saved.researchStatus))
-		? 'pending' : saved?.decision ?? 'pending';
+	// Preserve legacy pre-approved_render approvals whose current verified render
+	// matches on disk, while still invalidating any item whose verified render is
+	// missing or differs from a recorded approvedRender hash.
+	const renderMismatch =
+		Boolean(saved?.approvedRender) && saved?.approvedRender !== currentRender;
+	const decision =
+		saved?.decision === 'approved' &&
+		(!currentRender || renderMismatch || !APPROVAL_RESEARCH_STATUSES.has(saved.researchStatus))
+			? 'pending'
+			: (saved?.decision ?? 'pending');
 	const dismissedFlags = saved?.dismissedFlags ?? [];
 	const dismissedSet = new Set<string>(dismissedFlags);
 	const contextFlags = (inventory.contextFlags ?? []).filter((flag) => !dismissedSet.has(flag));
+	const effectiveSavedTemplate =
+		saved &&
+		saved.template === 'collection-standard' &&
+		isSoundRoomSource({ sourcePath: inventory.filePath })
+			? 'soundroom-standard'
+			: saved?.template;
+	const label = saved
+		? {
+				title: saved.title,
+				artist: saved.artist,
+				handle: saved.handle,
+				platform: saved.platform,
+				template: effectiveSavedTemplate || 'collection-standard'
+			}
+		: inventory.label;
 	return {
 		...inventory,
 		contextFlags,
 		brandedPath: render?.outputFile ?? null,
 		brandedSha256: render?.sha256 ?? null,
 		renderId: currentRender,
-		label: saved
-			? {
-					title: saved.title,
-					artist: saved.artist,
-					handle: saved.handle,
-					platform: saved.platform,
-					template: saved.template
-				}
-			: inventory.label,
+		sourceShowrunner: sourceShowrunnerFor(inventory.filePath, label.template),
+		label,
 		saved: Boolean(saved),
 		decision,
 		researchStatus: saved?.researchStatus ?? 'pending',
@@ -539,11 +578,27 @@ export function listBrandingReviews(runtime: Record<string, unknown> = {}): Bran
 	});
 	const store = brandingStore();
 	const rows = inventory.items.map((item) => store.get(item.sourceSha256));
-	const keys = renderKeys(rows.filter((row): row is BrandingReviewRecord => row !== null));
+	const context = brandingContext();
+	const keys = renderKeys(
+		rows.filter((row): row is BrandingReviewRecord => row !== null),
+		context
+	);
 	const outputs = reviewedOutputs(root, keys);
 	const items = inventory.items.map((item, index) =>
 		itemFrom(item, rows[index], outputs.get(item.sourceSha256))
 	);
+	const session = context.session;
+	const activeShowrunner: ActiveBrandingShowrunner | null = session
+		? {
+				slug: session.showrunnerSlug ?? null,
+				name: session.showrunnerName ?? session.siteLabel ?? null,
+				baseUrl: session.showrunnerBaseUrl ?? null,
+				isSoundRoom: isSoundRoomSource({
+					showrunnerSlug: session.showrunnerSlug,
+					sourceHost: session.showrunnerBaseUrl
+				})
+			}
+		: null;
 	const summary = {
 		total: items.length,
 		approved: items.filter((item) => item.decision === 'approved').length,
@@ -565,6 +620,7 @@ export function listBrandingReviews(runtime: Record<string, unknown> = {}): Bran
 	return {
 		root,
 		manifestPath: inventory.manifestPath,
+		activeShowrunner,
 		items,
 		summary,
 		excluded: inventory.excluded,
@@ -648,7 +704,16 @@ export function saveBrandingReview(
 			422
 		);
 	}
-	if (input.decision === 'approved' && !String(input.handle ?? '').trim()) {
+	const effectiveInputPreset = resolveEffectiveBrandingPreset({
+		template: input.template?.trim() || 'collection-standard',
+		sourcePath: containment.canonical,
+		contentTags: input.contentTags
+	});
+	if (
+		input.decision === 'approved' &&
+		effectiveInputPreset !== 'soundroom-standard' &&
+		!String(input.handle ?? '').trim()
+	) {
 		throw new BrandingReviewError(
 			'branding_handle_required',
 			'Cannot approve a video for broadcast without a verified creator social handle. Add the creator handle first.',
@@ -663,6 +728,7 @@ export function saveBrandingReview(
 		const current = store.get(input.sourceSha256);
 		const candidate = {
 			sourceSha256: input.sourceSha256,
+			sourcePath: containment.canonical,
 			title: input.title.trim(),
 			artist: input.artist.trim(),
 			handle: input.handle?.trim() ?? '',
@@ -1379,8 +1445,13 @@ export function startRebrandJob(
 			(options.includePending === true && row.decision === 'pending') ||
 			(options.includeNeedsCorrection === true && row.decision === 'needs_correction')
 	);
-	// Hard handle gate: never burn a branded lower-third missing the creator's social handle
-	const approved = eligibleByDecision.filter((row) => Boolean(row.handle?.trim()));
+	// Hard handle gate for AI MVS templates; SoundRoom sets (>6m logo-only or
+	// creator-only short tracks) render cleanly without requiring a handle.
+	const approved = eligibleByDecision.filter(
+		(row) =>
+			Boolean(row.handle?.trim()) ||
+			resolveEffectiveBrandingPreset(row) === 'soundroom-standard'
+	);
 	if (!approved.length) {
 		if (eligibleByDecision.length > 0) {
 			throw new BrandingReviewError(

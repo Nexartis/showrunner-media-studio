@@ -339,6 +339,19 @@ describe('detached worker after Studio exits', () => {
 		expect(() => saveBrandingReview(runtime(), input)).toThrow(/preview changed/u);
 	});
 
+	it('preserves legacy pre-approvedRender approvals with verified renders while demoting if watermark changes', () => {
+		approve({ sourcePath });
+		detachedRun('completed');
+		const latest = () => listBrandingReviews(runtime()).items[0];
+		expect(latest()).toMatchObject({ decision: 'approved' });
+		expect(latest().renderId).toBeTruthy();
+
+		const logo = join(root, 'switched.png');
+		writeFileSync(logo, 'different-watermark');
+		vi.stubEnv('SHOWRUNNER_WATERMARK_LOGO_PATH', logo);
+		expect(latest()).toMatchObject({ decision: 'pending', renderId: null });
+	});
+
 	it('scopes the historical logo to paired Soundroom production sessions and honors overrides', () => {
 		const path = join(root, 'session.json');
 		vi.stubEnv('MEDIA_STUDIO_SHOWRUNNER_SESSION_PATH', path);

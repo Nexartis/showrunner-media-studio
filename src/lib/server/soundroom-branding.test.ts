@@ -1,9 +1,18 @@
 // SPDX-License-Identifier: MIT
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
+import { createHash } from 'node:crypto';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { classifyContentTemplateAndTags } from './branding-classification';
-import { resolveEffectiveBrandingPreset } from './branding-service';
+import {
+	brandingStore,
+	closeBrandingStore,
+	listBrandingReviews,
+	projectBrandingReviewList,
+	resolveEffectiveBrandingPreset
+} from './branding-service';
 import { isSoundRoomSource } from './soundroom-cards';
 import {
 	SOUNDROOM_LOWER_THIRD_MAX_DURATION_SECONDS,
@@ -181,5 +190,90 @@ describe('The SoundRoom branding & card generation', () => {
 		expect(outroFilter).toContain('Thanks for listening.');
 		expect(outroFilter).toContain('X\\: @Inkythecat1');
 		expect(outroFilter).toContain('Find your next mood.');
+	});
+});
+
+describe('Brand & Label Showrunner scoping and legacy SoundRoom projection', () => {
+	const tempDirs: string[] = [];
+
+	afterEach(() => {
+		closeBrandingStore();
+		delete process.env.MEDIA_STUDIO_BRANDING_DB_PATH;
+		delete process.env.MEDIA_STUDIO_BRANDING_JOBS_ROOT;
+		delete process.env.MEDIA_STUDIO_INCOMING_ROOT;
+		delete process.env.MEDIA_STUDIO_BRANDING_HASH_CACHE;
+		delete process.env.MEDIA_STUDIO_SHOWRUNNER_SESSION_PATH;
+		for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+	});
+
+	it('tags sourceShowrunner cleanly, upgrades legacy SoundRoom collection-standard rows, and projects activeShowrunner', () => {
+		const root = mkdtempSync(join(tmpdir(), 'soundroom-scope-'));
+		tempDirs.push(root);
+		const srDir = join(root, 'thesoundroom.link', '2026-12-07');
+		const aimvDir = join(root, 'musicvideoshow.ai', '2026-12-19');
+		mkdirSync(srDir, { recursive: true });
+		mkdirSync(aimvDir, { recursive: true });
+		const srFile = join(srDir, 'lit-for-christmas.mp4');
+		const aimvFile = join(aimvDir, 'holiday-track.mp4');
+		writeFileSync(srFile, 'soundroom-video-bytes');
+		writeFileSync(aimvFile, 'aimv-video-bytes');
+
+		const sessionPath = join(root, 'showrunner-connection.json');
+		writeFileSync(
+			sessionPath,
+			JSON.stringify({
+				schemaVersion: 1,
+				plane: 'prod',
+				email: 'operator@example.com',
+				accessToken: 'tok',
+				refreshToken: 'ref',
+				showrunnerDid: 'did:example:ot89',
+				showrunnerSlug: 'ot89',
+				showrunnerName: 'zoeausteen',
+				siteDid: 'did:example:site-ot89',
+				siteSlug: 'ot89',
+				siteLabel: 'upload.thesoundroom.link',
+				showrunnerBaseUrl: 'https://upload.thesoundroom.link',
+				role: 'admin',
+				connectedAt: '2026-12-21T00:00:00.000Z',
+				updatedAt: '2026-12-21T00:00:00.000Z'
+			})
+		);
+
+		process.env.MEDIA_STUDIO_BRANDING_DB_PATH = join(root, 'branding.db');
+		process.env.MEDIA_STUDIO_BRANDING_JOBS_ROOT = join(root, 'jobs');
+		process.env.MEDIA_STUDIO_INCOMING_ROOT = root;
+		process.env.MEDIA_STUDIO_BRANDING_HASH_CACHE = join(root, 'hash-cache.json');
+		process.env.MEDIA_STUDIO_SHOWRUNNER_SESSION_PATH = sessionPath;
+
+		const srSha = createHash('sha256').update('soundroom-video-bytes').digest('hex');
+		brandingStore().upsert({
+			sourceSha256: srSha,
+			sourcePath: srFile,
+			title: 'Lit For Christmas',
+			artist: 'Aaron Schubert',
+			handle: '',
+			template: 'collection-standard',
+			decision: 'held',
+			researchStatus: 'verified'
+		});
+		closeBrandingStore();
+
+		const list = listBrandingReviews({ MEDIA_STUDIO_SOURCE_ROOTS_JSON: JSON.stringify([root]) });
+		expect(list.activeShowrunner).toMatchObject({
+			slug: 'ot89',
+			isSoundRoom: true
+		});
+		const srItem = list.items.find((i) => i.sourceSha256 === srSha);
+		const aimvItem = list.items.find((i) => i.fileName === 'holiday-track.mp4');
+		expect(srItem?.sourceShowrunner).toBe('soundroom');
+		expect(srItem?.label.template).toBe('soundroom-standard');
+		expect(aimvItem?.sourceShowrunner).toBe('aimv');
+
+		const projected = projectBrandingReviewList(list);
+		expect(projected.activeShowrunner?.isSoundRoom).toBe(true);
+		expect(projected.items.find((i) => i.sourceSha256 === srSha)?.sourceShowrunner).toBe(
+			'soundroom'
+		);
 	});
 });
