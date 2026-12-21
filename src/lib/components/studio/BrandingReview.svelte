@@ -7,7 +7,11 @@
 	import { VideoScrubOverlay, WorkspaceHeader } from '$lib/components/shared';
 	import StudioIcon from '$lib/components/ui/StudioIcon.svelte';
 	import type { BrandingContentTag, BrandingContextFlag } from '$lib/server/branding-reviews';
-	import type { BrandingReviewItem, RebrandJob } from '$lib/server/branding-service';
+	import type {
+		ActiveBrandingShowrunner,
+		BrandingReviewItem,
+		RebrandJob
+	} from '$lib/server/branding-service';
 	import type { AutopilotSnapshot } from '$lib/server/showrunner-autopilot';
 	import type { SignalDeskHealth } from '$lib/server/research-validation';
 	import { formatDuration } from '$lib/studio/shared';
@@ -239,6 +243,9 @@
 
 	let items = $state<BrandingReviewItem[]>([]);
 	let excluded = $state<{ audioOnly: number; previewOnly: number } | null>(null);
+	let activeShowrunner = $state<ActiveBrandingShowrunner | null>(null);
+	let sourceFilter = $state<'all' | 'soundroom' | 'aimv'>('all');
+	let sourceFilterInitialized = $state(false);
 	function awaitsRender(item: BrandingReviewItem) {
 		return (
 			!item.isTest && !item.brandedPath && ['pending', 'needs_correction'].includes(item.decision)
@@ -259,6 +266,7 @@
 	let autosaveTimer: ReturnType<typeof setTimeout> | null = null;
 	let pendingAutosaveSha: string | null = null;
 	let rerenderingSha = $state('');
+	let soundRoomCardsSha = $state('');
 	let syncingCatalog = $state(false);
 	let researchSha = $state('');
 	let researchLinks = $state<Record<string, string>>({});
@@ -359,9 +367,28 @@
 		baseline = Object.fromEntries(rows.map((item) => [item.sourceSha256, editableSignature(item)]));
 	}
 
+	const sourceCounts = $derived.by(() => {
+		const nonTest = items.filter((item) => !item.isTest);
+		return {
+			all: nonTest.length,
+			soundroom: nonTest.filter((item) => item.sourceShowrunner === 'soundroom').length,
+			aimv: nonTest.filter((item) => item.sourceShowrunner === 'aimv').length
+		};
+	});
+
+	const scopedItems = $derived.by(() => {
+		if (sourceFilter === 'soundroom') {
+			return items.filter((item) => item.sourceShowrunner === 'soundroom');
+		}
+		if (sourceFilter === 'aimv') {
+			return items.filter((item) => item.sourceShowrunner === 'aimv');
+		}
+		return items;
+	});
+
 	const visible = $derived.by(() => {
 		const needle = search.trim().toLowerCase();
-		return items.filter((item) => {
+		return scopedItems.filter((item) => {
 			if (filter === 'corrections' && item.decision !== 'needs_correction') return false;
 			if (filter === 'unbranded' && !awaitsRender(item)) return false;
 			if (filter === 'branded' && !item.brandedPath) return false;
@@ -409,9 +436,10 @@
 	);
 	const selectedItem = $derived(visible[selectedIndex] ?? visible[0] ?? null);
 
-	const realItems = $derived(items.filter((item) => !item.isTest));
+	const realItems = $derived(scopedItems.filter((item) => !item.isTest));
 	const filterCounts = $derived.by(() => {
-		const count = (matcher: (item: BrandingReviewItem) => boolean) => items.filter(matcher).length;
+		const count = (matcher: (item: BrandingReviewItem) => boolean) =>
+			scopedItems.filter(matcher).length;
 		return {
 			review: count(
 				(item) => !item.isTest && ['pending', 'needs_correction'].includes(item.decision)
@@ -1332,6 +1360,37 @@
 		toastTimer = setTimeout(() => (toast = ''), 4000);
 	}
 
+	async function runSoundRoomCards(item: BrandingReviewItem, attach: boolean): Promise<void> {
+		if (soundRoomCardsSha) return;
+		soundRoomCardsSha = item.sourceSha256;
+		error = '';
+		try {
+			const res = await fetch('/api/branding/soundroom-cards', {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({
+					sourceSha256: item.sourceSha256,
+					subtitle: item.note?.trim() || undefined,
+					attach
+				})
+			});
+			const data = (await res.json().catch(() => ({}))) as {
+				ok?: boolean;
+				message?: string;
+				error?: string;
+			};
+			if (!res.ok || !data.ok) {
+				error = data.message || data.error || 'SoundRoom Intro/Outro generation failed.';
+			} else {
+				showToast(data.message || 'SoundRoom 10s Intro & Outro ready in Compilations.');
+			}
+		} catch (err) {
+			error = err instanceof Error ? err.message : 'SoundRoom Intro/Outro request failed.';
+		} finally {
+			soundRoomCardsSha = '';
+		}
+	}
+
 	async function load(): Promise<void> {
 		if (dirtyRows.length > 0) {
 			error = 'Save or discard your edits before reloading.';
@@ -1344,8 +1403,29 @@
 			const data = await response.json();
 			if (!response.ok || !data.ok) throw new Error(data.message ?? 'Branding review unavailable');
 			excluded = data.excluded ?? null;
+			activeShowrunner = data.activeShowrunner ?? null;
 			items = data.items;
 			rememberBaseline(items);
+			if (!sourceFilterInitialized) {
+				sourceFilterInitialized = true;
+				if (activeShowrunner?.isSoundRoom) {
+					sourceFilter = 'soundroom';
+					const srItems = items.filter(
+						(item) => !item.isTest && item.sourceShowrunner === 'soundroom'
+					);
+					const srNeedsReview = srItems.some((item) =>
+						['pending', 'needs_correction'].includes(item.decision)
+					);
+					if (srItems.length > 0 && !srNeedsReview && filter === 'review') {
+						filter = 'all';
+					}
+				} else if (
+					activeShowrunner?.baseUrl &&
+					/musicvideoshow\.ai/iu.test(activeShowrunner.baseUrl)
+				) {
+					sourceFilter = 'aimv';
+				}
+			}
 			if (pendingSelectSha || pendingSelectFilePath) {
 				const deferred = items.find(
 					(item) =>
@@ -1770,13 +1850,42 @@
 		}
 	}
 
+	function setSourceFilter(next: 'all' | 'soundroom' | 'aimv'): void {
+		sourceFilter = next;
+		const matching = items.filter((item) => {
+			if (item.isTest) return false;
+			if (next === 'soundroom') return item.sourceShowrunner === 'soundroom';
+			if (next === 'aimv') return item.sourceShowrunner === 'aimv';
+			return true;
+		});
+		const hasReview = matching.some((item) =>
+			['pending', 'needs_correction'].includes(item.decision)
+		);
+		if (filter === 'review' && !hasReview && matching.length > 0) {
+			filter = 'all';
+		} else if (filter !== 'review' && hasReview && visible.length === 0) {
+			filter = 'review';
+		}
+	}
+
 	async function rebrand(): Promise<void> {
 		error = '';
 		try {
+			const scopedApprovedShas =
+				sourceFilter !== 'all'
+					? scopedItems
+							.filter((item) => !item.isTest && item.decision === 'approved')
+							.map((item) => item.sourceSha256)
+					: undefined;
+			const sourceShas = selected.size
+				? [...selected]
+				: scopedApprovedShas?.length
+					? scopedApprovedShas
+					: undefined;
 			const response = await fetch('/api/branding/rebrand', {
 				method: 'POST',
 				headers: { 'content-type': 'application/json' },
-				body: JSON.stringify({ sourceShas: selected.size ? [...selected] : undefined })
+				body: JSON.stringify({ sourceShas })
 			});
 			const data = await response.json();
 			if (!response.ok || !data.ok) throw new Error(data.message ?? 'Re-brand refused');
@@ -2884,7 +2993,70 @@
 									<option value="held">Held</option>
 								</select>
 							</label>
+							<label class="field field-wide">
+								<span>Label style</span>
+								<select
+									aria-label={`${selectedItem.fileName} template`}
+									value={selectedItem.label.template || 'collection-standard'}
+									onchange={(event) =>
+										updateField(
+											selectedItem.sourceSha256,
+											'template',
+											event.currentTarget.value
+										)}
+								>
+									<option value="collection-standard"
+										>AI MVS — Collection Standard (Title, Artist, Handle)</option
+									>
+									<option value="soundroom-standard"
+										>The SoundRoom (Red Underline &le;6m &middot; Logo-Only &gt;6m)</option
+									>
+									<option value="short-episodic"
+										>Short Film / Episodic Short (Bottom-Center Slide · 7s)</option
+									>
+									<option value="bumper">Bumper (Handle Only · &le;30s)</option>
+									<option value="music-video">Music Video (Legacy Panel)</option>
+								</select>
+							</label>
 						</div>
+
+						{#if selectedItem.label.template === 'soundroom-standard' || selectedItem.sourceShowrunner === 'soundroom'}
+							{@const isLongSoundRoomSet = (selectedItem.durationSeconds ?? 0) > 360}
+							<div class="soundroom-bar">
+								<div class="soundroom-bar-copy">
+									<strong>The SoundRoom</strong>
+									<span>
+										{isLongSoundRoomSet
+											? 'Over 6 min: Top-right cream logo only (no lower-third) · 10s Noir Bar Intro & Outro staged into Compilations.'
+											: '6 min or less: Top-right cream logo + Red Simple Underline (Title above · Creator & @handle below).'}
+									</span>
+								</div>
+								{#if isLongSoundRoomSet}
+									<div class="soundroom-bar-actions">
+										<button
+											type="button"
+											class="btn-mini"
+											onclick={() => void runSoundRoomCards(selectedItem, false)}
+											disabled={Boolean(soundRoomCardsSha)}
+										>
+											{soundRoomCardsSha === selectedItem.sourceSha256
+												? 'Rendering cards…'
+												: 'Generate 10s Intro & Outro'}
+										</button>
+										<button
+											type="button"
+											class="btn-mini"
+											onclick={() => void runSoundRoomCards(selectedItem, true)}
+											disabled={Boolean(soundRoomCardsSha)}
+										>
+											{soundRoomCardsSha === selectedItem.sourceSha256
+												? 'Attaching…'
+												: 'Attach Intro & Outro to Set'}
+										</button>
+									</div>
+								{/if}
+							</div>
+						{/if}
 
 						<div class="editor-footer">
 							<div class="editor-primary-actions">
@@ -2979,28 +3151,6 @@
 						{#if detailsOpen}
 							<div class="details-drawer">
 								<div class="details-grid">
-									<label class="field">
-										<span>Label style</span>
-										<select
-											aria-label={`${selectedItem.fileName} template`}
-											value={selectedItem.label.template || 'collection-standard'}
-											onchange={(event) =>
-												updateField(
-													selectedItem.sourceSha256,
-													'template',
-													event.currentTarget.value
-												)}
-										>
-											<option value="collection-standard"
-												>Collection Standard (Title, Artist, Handle)</option
-											>
-											<option value="short-episodic"
-												>Short Film / Episodic Short (Bottom-Center Slide · 7s)</option
-											>
-											<option value="bumper">Bumper (Handle Only · &le;30s)</option>
-											<option value="music-video">Music Video (Legacy Panel)</option>
-										</select>
-									</label>
 									<label class="field">
 										<span>Curator note</span>
 										<input
@@ -3133,6 +3283,15 @@
 									Show all ({realItems.length})
 								</button>
 							{/if}
+							{#if sourceFilter !== 'all' && sourceCounts.all > realItems.length}
+								<button
+									type="button"
+									class="btn-ghost"
+									onclick={() => setSourceFilter('all')}
+								>
+									Show all Showrunners ({sourceCounts.all})
+								</button>
+							{/if}
 						</div>
 					</div>
 				{/if}
@@ -3148,6 +3307,37 @@
 				onmousedown={() => (focusZone = 'queue')}
 			>
 				<div class="queue-controls">
+					{#if sourceCounts.soundroom > 0 || activeShowrunner?.isSoundRoom}
+						<div class="source-tabs" role="group" aria-label="Filter by Showrunner">
+							<button
+								type="button"
+								aria-pressed={sourceFilter === 'soundroom'}
+								class:active={sourceFilter === 'soundroom'}
+								onclick={() => setSourceFilter('soundroom')}
+							>
+								The SoundRoom
+								<span class="tab-count">{sourceCounts.soundroom}</span>
+							</button>
+							<button
+								type="button"
+								aria-pressed={sourceFilter === 'aimv'}
+								class:active={sourceFilter === 'aimv'}
+								onclick={() => setSourceFilter('aimv')}
+							>
+								AI MVS
+								<span class="tab-count">{sourceCounts.aimv}</span>
+							</button>
+							<button
+								type="button"
+								aria-pressed={sourceFilter === 'all'}
+								class:active={sourceFilter === 'all'}
+								onclick={() => setSourceFilter('all')}
+							>
+								All
+								<span class="tab-count">{sourceCounts.all}</span>
+							</button>
+						</div>
+					{/if}
 					<div class="queue-search-row">
 						<input
 							class="search-input"
@@ -3867,6 +4057,36 @@
 		align-items: start;
 		gap: 0.45rem 0.6rem;
 	}
+	.field-wide {
+		grid-column: 1 / -1;
+	}
+	.soundroom-bar {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 0.65rem;
+		flex-wrap: wrap;
+		padding: 0.45rem 0.6rem;
+		border-radius: var(--radius-md);
+		border: 1px solid var(--color-status-danger-border);
+		background: var(--color-status-danger-soft);
+	}
+	.soundroom-bar-copy {
+		display: grid;
+		gap: 0.12rem;
+		font-size: var(--text-2xs);
+		color: var(--color-text-secondary);
+	}
+	.soundroom-bar-copy strong {
+		color: var(--color-text-primary);
+		font-size: var(--text-xs);
+		letter-spacing: 0.02em;
+	}
+	.soundroom-bar-actions {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 0.35rem;
+	}
 	.field {
 		display: grid;
 		gap: 0.2rem;
@@ -3967,7 +4187,7 @@
 	}
 	.details-grid {
 		display: grid;
-		grid-template-columns: repeat(3, minmax(0, 1fr));
+		grid-template-columns: repeat(2, minmax(0, 1fr));
 		gap: 0.6rem;
 	}
 	.detail-line {
@@ -4024,6 +4244,36 @@
 		gap: 0.5rem;
 		padding: 0.65rem;
 		border-bottom: 1px solid var(--color-border-subtle);
+	}
+	.source-tabs {
+		display: grid;
+		grid-template-columns: repeat(3, minmax(0, 1fr));
+		gap: 0.3rem;
+		padding: 0.2rem;
+		border-radius: var(--radius-md);
+		background: var(--color-surface-inset);
+		border: 1px solid var(--color-border-subtle);
+	}
+	.source-tabs button {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		gap: 0.3rem;
+		font: inherit;
+		font-size: var(--text-2xs);
+		font-weight: 500;
+		padding: 0.28rem 0.4rem;
+		border-radius: var(--radius-sm);
+		border: 1px solid transparent;
+		background: transparent;
+		color: var(--color-text-secondary);
+		cursor: pointer;
+	}
+	.source-tabs button.active {
+		background: var(--color-surface-card);
+		border-color: var(--color-accent-interactive-border);
+		color: var(--color-text-primary);
+		font-weight: 600;
 	}
 	.queue-search-row {
 		display: flex;

@@ -193,6 +193,7 @@ for (const [index, entry] of entries.entries()) {
 			presetId: args.preset ?? entry.preset,
 			variantId: plan.variantId,
 			encoder: entry.encoder,
+			...(entry.logoPath ? { logoPath: entry.logoPath } : {}),
 			attribution: {
 				title: nonEmpty(entry.title) ?? titleFromFileName(entry.source),
 				creator: nonEmpty(entry.creator) ?? 'Unknown Creator',
