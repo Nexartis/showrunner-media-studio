@@ -96,7 +96,8 @@ writeFileSync(
 	'utf8'
 );
 cpSync(BUILD, join(OUT, 'build'), { recursive: true });
-// Apply the local JSON budget before adapter-node evaluates its body reader.
+// adapter-node has one limit for all routes. The desktop hook preserves the
+// regular request budget while allowing streamed media to pass through.
 // Preserve build/index.js as the launch entry for existing desktop installs.
 renameSync(join(OUT, 'build', 'index.js'), join(OUT, 'build', 'server.js'));
 let sourceSha = null;
@@ -111,7 +112,13 @@ const shaLine = sourceSha
 	: '';
 writeFileSync(
 	join(OUT, 'build', 'index.js'),
-	`// SPDX-License-Identifier: MIT\nprocess.env.BODY_SIZE_LIMIT ??= '2G';\n${shaLine}await import('./server.js');\n`
+	`// SPDX-License-Identifier: MIT
+const localDesktop = process.env.MEDIA_STUDIO_DESKTOP_RUNTIME === '1' &&
+	process.env.MEDIA_STUDIO_RUNTIME === 'local' &&
+	process.env.ENVIRONMENT === 'local';
+process.env.BODY_SIZE_LIMIT ??= localDesktop ? 'Infinity' : '2G';
+${shaLine}await import('./server.js');
+`
 );
 const excludedAimvsMarketing = join(REPO, 'static', 'assets', 'aimvs-marketing');
 for (const staticDir of ['static/fonts', 'static/assets']) {

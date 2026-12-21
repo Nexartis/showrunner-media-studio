@@ -893,3 +893,40 @@ Deno.test("desktop proxy preserves X-Frame-Options DENY / frame-ancestors none a
     await upstream.shutdown();
   }
 });
+
+Deno.test("desktop proxy streams a chunked source beyond its JSON buffer", async () => {
+  const chunk = new Uint8Array(1024 * 1024);
+  let sent = 0;
+  let received = 0;
+  const upstream = Deno.serve(
+    { hostname: "127.0.0.1", port: 0, onListen: () => {} },
+    async (request) => {
+      for await (const bytes of request.body!) received += bytes.byteLength;
+      return new Response("accepted");
+    },
+  );
+  try {
+    const handler = createDesktopHandler({
+      studioOrigin: `http://127.0.0.1:${upstream.addr.port}`,
+    });
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (sent++ === 65) controller.close();
+        else controller.enqueue(chunk);
+      },
+    });
+    const result = await handler(
+      localRequest("http://127.0.0.1:5180/api/local/intake/source/stream", {
+        method: "POST",
+        headers: { origin: "http://127.0.0.1:5180", "content-type": "video/mp4" },
+        body,
+        duplex: "half",
+      } as RequestInit),
+    );
+    assertEquals(result.status, 200);
+    assertEquals(await result.text(), "accepted");
+    assertEquals(received, 65 * chunk.byteLength);
+  } finally {
+    await upstream.shutdown();
+  }
+});

@@ -25,9 +25,7 @@ import type {
 	AudioProbe,
 	CustodiedAudioSource
 } from '../../intake/audio-contracts.ts';
-
-export const DEFAULT_MAX_AUDIO_SOURCE_BYTES = 16 * 1024 ** 3;
-export const AUDIO_INTAKE_MAX_FILE_BYTES = DEFAULT_MAX_AUDIO_SOURCE_BYTES;
+import { assertMediaSpace, validMediaSize } from './media-size.ts';
 
 const EXTENSION_TYPES: Record<string, AudioMediaType> = {
 	'.wav': 'audio/wav',
@@ -191,7 +189,6 @@ export async function custodyLocalAudioSource(input: {
 	const originalFileName = basename(sourcePath);
 	const extension = extname(originalFileName).toLowerCase();
 	const sourceMediaType = audioMediaTypeForFileName(originalFileName);
-	const maxBytes = input.maxBytes ?? DEFAULT_MAX_AUDIO_SOURCE_BYTES;
 	const sourcesRoot = resolve(input.artifactRoot, 'audio-sources', 'sha256');
 	const tempRoot = resolve(sourcesRoot, '.tmp');
 	mkdirSync(tempRoot, { recursive: true, mode: 0o700 });
@@ -201,7 +198,8 @@ export async function custodyLocalAudioSource(input: {
 	let destinationDescriptor: number | undefined;
 	try {
 		const before = fstatSync(sourceDescriptor);
-		if (before.size <= 0 || before.size > maxBytes) throw new Error('source_media_size_invalid');
+		if (!validMediaSize(before.size, input.maxBytes)) throw new Error('source_media_size_invalid');
+		assertMediaSpace(tempRoot, before.size);
 		destinationDescriptor = openSync(
 			tempPath,
 			constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL,
@@ -214,7 +212,7 @@ export async function custodyLocalAudioSource(input: {
 			const bytesRead = readSync(sourceDescriptor, buffer, 0, buffer.byteLength, null);
 			if (bytesRead === 0) break;
 			copied += bytesRead;
-			if (copied > maxBytes) throw new Error('source_media_size_invalid');
+			if (copied > before.size) throw new Error('source_media_changed_during_custody');
 			digest.update(buffer.subarray(0, bytesRead));
 			let written = 0;
 			while (written < bytesRead) {

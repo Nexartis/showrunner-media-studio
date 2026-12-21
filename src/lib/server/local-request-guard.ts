@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+import { isStreamingMediaUpload } from '../intake/media-upload.ts';
 
 /**
  * Bounded request-body readers and refusal classifiers for the local sidecar.
@@ -61,6 +62,38 @@ export function assertDeclaredContentLength(
 		);
 	}
 	return declared;
+}
+
+/** Keep the adapter's former budget for every desktop route except raw media. */
+export function desktopRequestBody(
+	request: Request,
+	pathname: string,
+	limit = 2 * 1024 ** 3
+): Request | Response {
+	if (!request.body || isStreamingMediaUpload(pathname, request)) return request;
+	// Node's HTTP parser already enforces declared lengths. Count chunked bytes ourselves.
+	try {
+		if (assertDeclaredContentLength(request, limit) !== undefined) return request;
+	} catch (error) {
+		if (!(error instanceof RequestBodyError)) throw error;
+		return Response.json({ ok: false, error: error.errorClass }, { status: error.status });
+	}
+	let read = 0;
+	const body = request.body.pipeThrough(
+		new TransformStream<Uint8Array, Uint8Array>({
+			transform(chunk, controller) {
+				read += chunk.byteLength;
+				if (read > limit)
+					throw new RequestBodyError(
+						'request_body_too_large',
+						413,
+						'Request body exceeds the desktop limit.'
+					);
+				controller.enqueue(chunk);
+			}
+		})
+	);
+	return new Request(request, { body, duplex: 'half' } as RequestInit);
 }
 
 /** Stream a request body into memory under a hard byte cap. */
@@ -130,6 +163,8 @@ export function classifiedFilesystemRefusal(
 	error: unknown
 ): { errorClass: string; status: number } | undefined {
 	const code = (error as { code?: string } | null)?.code;
+	if (code === 'ENOSPC' || code === 'EDQUOT')
+		return { errorClass: 'source_media_storage_full', status: 507 };
 	if (code === 'ENOENT') return { errorClass: 'source_media_missing', status: 404 };
 	if (code === 'EACCES' || code === 'EPERM') {
 		return { errorClass: 'source_media_unreadable', status: 403 };
