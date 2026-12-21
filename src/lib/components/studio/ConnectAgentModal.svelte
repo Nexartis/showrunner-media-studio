@@ -106,7 +106,7 @@
 		{
 			id: 'xai',
 			name: 'xAI Grok',
-			desc: 'Grok 3 / Grok 4 frontier tool calling via api.x.ai.',
+			desc: 'Grok needs an xAI API key and a team with API credits or a license. Test Live sends a short prompt.',
 			placeholder: 'xai-…',
 			keyUrl: 'https://console.x.ai/',
 			keyLabel: 'xAI Console'
@@ -1111,7 +1111,11 @@
 										<div class="card-title-row">
 											<strong>{p.name}</strong>
 											{#if isActive}
-												<span class="badge ok">Active</span>
+												{#if p.id === 'xai'}
+													<span class="badge info">Configured</span>
+												{:else}
+													<span class="badge ok">Active</span>
+												{/if}
 											{:else if keyState.hasKey}
 												<span class="badge info">Key Saved</span>
 											{/if}
@@ -1182,7 +1186,7 @@
 											class="btn subtle"
 											onclick={() => void openExternalUrl(p.keyUrl, p.keyLabel)}
 										>
-											Get Key ↗
+											{p.id === 'xai' ? 'xAI Console' : 'Get Key'} ↗
 										</button>
 									</div>
 								</article>

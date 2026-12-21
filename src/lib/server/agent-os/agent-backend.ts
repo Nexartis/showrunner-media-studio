@@ -1009,6 +1009,7 @@ export function getAgentBackendPublicView(
 		);
 	} else if (cfg.provider === 'xai') {
 		keyStatus('xAI Grok', cfg.xaiModel, xaiKey, 'add an xAI API key to activate.');
+		if (ready) statusNote = `Grok (${activeModel}) configured. Use Test Live to verify API access.`;
 	} else if (cfg.provider === 'groq') {
 		keyStatus('Groq', cfg.groqModel, groqKey, 'add a Groq API key to activate.');
 	} else if (cfg.provider === 'mistral') {
@@ -1234,6 +1235,34 @@ function scrubSecretFromText(text: string, secret?: string): string {
 		cleaned = cleaned.split(secret).join('[REDACTED]');
 	}
 	return cleaned.slice(0, 500);
+}
+
+// Grok can return a string error containing a private team URL. Classify access
+// failures without copying upstream text into chat, turn history or Test Live.
+function compatError(
+	provider: OpenAiCompatProviderId | 'ollama',
+	status: number,
+	error: unknown,
+	key: string,
+	label: string,
+	chat = false
+): string {
+	const detail = error && typeof error === 'object' && 'message' in error ? error.message : undefined;
+	if (provider === 'xai' && status === 401) {
+		return 'Grok rejected the API key (HTTP 401). Check the key in console.x.ai and update it in Co-Drive.';
+	}
+	if (provider === 'xai' && status === 403) {
+		const message = typeof error === 'string' ? error : detail;
+		const missingCredits =
+			/\b(no|insufficient|out of|not enough|does(?: not|n['’]t) have(?: any)?) (?:API )?(?:credits?|licenses?)\b/i;
+		if (typeof message === 'string' && missingCredits.test(message)) {
+			return 'Grok denied access (HTTP 403). This API team lacks credits or a license. Check Billing in console.x.ai, then run Test Live again.';
+		}
+		return 'Grok denied access (HTTP 403). Check the API key permissions and team access to the selected model in console.x.ai.';
+	}
+	const fallback = `${label}${chat ? ' API' : ''} HTTP ${status}`;
+	const text = scrubSecretFromText(typeof detail === 'string' && detail ? detail : fallback, key);
+	return chat ? `${label} error: ${text}` : text;
 }
 
 function stripSchemaMeta(raw: Record<string, unknown>): Record<string, unknown> {
@@ -2212,6 +2241,7 @@ function buildAnthropicTools(tools: readonly StudioActionDefinition[]) {
 }
 
 async function runOpenAiCompatCoDriveTurn(options: {
+	provider: OpenAiCompatProviderId | 'ollama';
 	userMessage: string;
 	apiKey: string;
 	model: string;
@@ -2338,7 +2368,7 @@ async function runOpenAiCompatCoDriveTurn(options: {
 			}
 
 			const payload = (await res.json().catch(() => null)) as {
-				error?: { message?: string };
+				error?: unknown;
 				choices?: Array<{
 					finish_reason?: string;
 					message?: {
@@ -2355,17 +2385,20 @@ async function runOpenAiCompatCoDriveTurn(options: {
 			} | null;
 
 			if (!res.ok || payload?.error) {
-				const errMsg = scrubSecretFromText(
-					payload?.error?.message || `${options.providerLabel} API HTTP ${res.status}`,
-					options.apiKey
-				);
 				return {
 					handled: true,
 					agentId,
 					agentLabel,
 					toolCallsCount,
 					lastReceipt,
-					errorMessage: `${options.providerLabel} error: ${errMsg}`
+					errorMessage: compatError(
+						options.provider,
+						res.status,
+						payload?.error,
+						options.apiKey,
+						options.providerLabel,
+						true
+					)
 				};
 			}
 
@@ -2598,6 +2631,7 @@ export async function runOpenRouterCoDriveTurn(options: {
 }): Promise<LlmCoDriveTurnResult> {
 	return runOpenAiCompatCoDriveTurn({
 		...options,
+		provider: 'openrouter',
 		endpointUrl: 'https://openrouter.ai/api/v1/chat/completions',
 		agentId: 'internal-openrouter',
 		providerLabel: 'OpenRouter',
@@ -3247,7 +3281,7 @@ export async function testAgentBackendConnection(
 			})
 		});
 		const body = (await res.json().catch(() => null)) as {
-			error?: { message?: string };
+			error?: unknown;
 			choices?: Array<{ message?: { content?: string } }>;
 		} | null;
 		if (!res.ok || body?.error) {
@@ -3256,13 +3290,20 @@ export async function testAgentBackendConnection(
 				provider: compatProvider,
 				model: compatModel,
 				latencyMs: Date.now() - startedAt,
-				error: scrubSecretFromText(
-					body?.error?.message || `${compatSpec.label} HTTP ${res.status}`,
-					key
-				)
+				error: compatError(compatProvider, res.status, body?.error, key, compatSpec.label)
 			};
 		}
-		const reply = body?.choices?.[0]?.message?.content?.trim() || 'OK';
+		const content = body?.choices?.[0]?.message?.content;
+		if (typeof content !== 'string' || !content.trim()) {
+			return {
+				ok: false,
+				provider: compatProvider,
+				model: compatModel,
+				latencyMs: Date.now() - startedAt,
+				error: `${compatSpec.label} returned no text. Check the selected model and try again.`
+			};
+		}
+		const reply = scrubSecretFromText(content.trim(), key);
 		return {
 			ok: true,
 			provider: compatProvider,
@@ -3410,6 +3451,7 @@ export async function dispatchConfiguredAgentBackend(
 		} else if (cfg.provider === 'ollama') {
 			res = await runOpenAiCompatCoDriveTurn({
 				...commonOpts,
+				provider: 'ollama',
 				apiKey: '',
 				endpointUrl: `${normalizeLoopbackOllamaUrl(cfg.ollamaBaseUrl)}/v1/chat/completions`,
 				agentId: 'internal-ollama',
@@ -3419,6 +3461,7 @@ export async function dispatchConfiguredAgentBackend(
 			const spec = OPENAI_COMPAT_SPECS[cfg.provider];
 			res = await runOpenAiCompatCoDriveTurn({
 				...commonOpts,
+				provider: cfg.provider,
 				endpointUrl: spec.endpointUrl,
 				agentId,
 				providerLabel: spec.label,
