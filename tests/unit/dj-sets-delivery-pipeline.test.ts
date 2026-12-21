@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { open } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -629,6 +629,74 @@ describe('DJ Sets upload → encode → submit receipt contract (fake transport)
 				return new Response(
 					JSON.stringify({
 						id: 'rcpt-mutate',
+						kind: 'upload',
+						idempotencyKey: deliveryKey,
+						status: 'pending',
+						at: '2026-11-26T00:00:00.000Z',
+						stage: 'ticketed'
+					}),
+					{ status: 200, headers: { 'content-type': 'application/json' } }
+				);
+			})
+		);
+
+		await expect(
+			deliverDjSet({
+				env: {
+					SHOWRUNNER_BASE_URL: 'https://showrunner.test',
+					SHOWRUNNER_SERVICE_TOKEN: 'service-token'
+				},
+				artifactPath,
+				artifactSha256: artifactDigest,
+				projectId: 'p',
+				revision: 1,
+				playlistId: 'playlist-1',
+				splitSheet: compileDjMixDeliverables(draft()).splitSheet
+			})
+		).rejects.toMatchObject({ code: 'dj_sets_delivery_artifact_digest_mismatch' });
+		expect(puts).toBe(1);
+	});
+
+	it('refuses a symlink swap between multipart parts fail-closed', async () => {
+		const bytes = Buffer.from('0123456789abcdef');
+		const decoyPath = join(root, 'decoy.mp4');
+		writeFileSync(artifactPath, bytes);
+		writeFileSync(decoyPath, Buffer.from('fedcba9876543210'));
+		const artifactDigest = createHash('sha256').update(bytes).digest('hex');
+		let puts = 0;
+		vi.stubGlobal(
+			'fetch',
+			vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+				const url =
+					typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+				if (url.endsWith('/api/showrunner-delivery/uploads')) {
+					const req = JSON.parse(String(init?.body)) as { idempotencyKey: string };
+					deliveryKey = req.idempotencyKey;
+					return new Response(
+						JSON.stringify({
+							ticketId: 'ticket-symlink-swap',
+							idempotencyKey: req.idempotencyKey,
+							targetUrl: 'https://uploads.test/ticket-symlink-swap',
+							draftDid: 'dj-sets:p:r1',
+							expiresAt: '2030-01-01T00:00:00.000Z',
+							uploadToken: 'cap-token',
+							uploadPlan: { strategy: 'multipart', partSize: 8, partCount: 2 }
+						}),
+						{ status: 200, headers: { 'content-type': 'application/json' } }
+					);
+				}
+				if (init?.method === 'PUT') {
+					puts += 1;
+					unlinkSync(artifactPath);
+					symlinkSync(decoyPath, artifactPath);
+					return new Response('{}', {
+						status: 200,
+						headers: { 'content-type': 'application/json' }
+					});
+				}
+				return new Response(
+					JSON.stringify({
+						id: 'rcpt-symlink-swap',
 						kind: 'upload',
 						idempotencyKey: deliveryKey,
 						status: 'pending',

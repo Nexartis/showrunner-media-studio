@@ -381,7 +381,15 @@ async function uploadBytes(
 	env: Record<string, string | undefined>
 ): Promise<number> {
 	const measured = measuredFiles.get(artifact);
-	const current = await lstat(artifact.path);
+	let current: Awaited<ReturnType<typeof lstat>>;
+	try {
+		current = await lstat(artifact.path);
+	} catch {
+		throw new DjSetsDeliveryError(
+			'dj_sets_delivery_artifact_digest_mismatch',
+			'The artifact changed after hashing and before its upload'
+		);
+	}
 	if (
 		!measured ||
 		!current.isFile() ||
@@ -397,12 +405,29 @@ async function uploadBytes(
 			'The artifact changed after hashing and before its upload'
 		);
 	}
-	const source = ricDiskSource(
-		artifact.path,
-		basename(artifact.path),
-		DJ_SETS_ARTIFACT_CONTENT_TYPE,
-		artifact.sha256
-	);
+	let source: ReturnType<typeof ricDiskSource>;
+	try {
+		source = ricDiskSource(
+			artifact.path,
+			basename(artifact.path),
+			DJ_SETS_ARTIFACT_CONTENT_TYPE,
+			artifact.sha256,
+			{
+				dev: measured.dev,
+				ino: measured.ino,
+				size: measured.size,
+				mtimeMs: measured.mtimeMs,
+				ctimeMs: measured.ctimeMs
+			}
+		);
+	} catch (error) {
+		throw new DjSetsDeliveryError(
+			'dj_sets_delivery_artifact_digest_mismatch',
+			error instanceof Error
+				? error.message
+				: 'The artifact changed after hashing and before its upload'
+		);
+	}
 	return transferDeliverySource(fetchImpl, ticket, artifact, source, env);
 }
 

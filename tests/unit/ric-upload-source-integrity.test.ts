@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 import { createHash } from 'node:crypto';
-import { mkdtemp, open, rm, writeFile } from 'node:fs/promises';
+import { lstat, mkdtemp, open, rename, rm, symlink, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
@@ -39,6 +39,76 @@ describe('verified wheel upload source', () => {
 			expect(new Uint8Array(await source.slice(markerOffset, source.size).arrayBuffer())).toEqual(
 				bytes
 			);
+		} finally {
+			await rm(dir, { recursive: true, force: true });
+		}
+	});
+
+	it('rejects symlink paths and symlink-swap TOCTOU on disk fail-closed', async () => {
+		const dir = await mkdtemp(join(tmpdir(), 'ric-symlink-'));
+		try {
+			const targetPath = join(dir, 'target.mp4');
+			const decoyPath = join(dir, 'decoy.mp4');
+			const linkPath = join(dir, 'link.mp4');
+			await writeFile(targetPath, bytes);
+			await writeFile(decoyPath, Uint8Array.from([9, 8, 7, 6, 5, 4]));
+			await symlink(targetPath, linkPath);
+
+			expect(() => ricDiskSource(linkPath, filename, mimeType)).toThrow(
+				'symbolic links are not allowed'
+			);
+
+			const source = ricDiskSource(targetPath, filename, mimeType);
+			await unlink(targetPath);
+			await symlink(decoyPath, targetPath);
+			await expect(source.slice(0, bytes.length).arrayBuffer()).rejects.toThrow(
+				'symbolic link rejected'
+			);
+		} finally {
+			await rm(dir, { recursive: true, force: true });
+		}
+	});
+
+	it('rejects expectedStat drift and atomic file replacement on disk fail-closed', async () => {
+		const dir = await mkdtemp(join(tmpdir(), 'ric-stat-drift-'));
+		try {
+			const filePath = join(dir, filename);
+			const replacementPath = join(dir, 'replacement.mp4');
+			await writeFile(filePath, bytes);
+			const measured = await lstat(filePath);
+			const expectedStat = {
+				dev: measured.dev,
+				ino: measured.ino,
+				size: measured.size,
+				mtimeMs: measured.mtimeMs,
+				ctimeMs: measured.ctimeMs
+			};
+
+			expect(() =>
+				ricDiskSource(filePath, filename, mimeType, expectedSha256, {
+					...expectedStat,
+					ino: expectedStat.ino + 1
+				})
+			).toThrow('changed on disk');
+			expect(() =>
+				ricDiskSource(filePath, filename, mimeType, expectedSha256, {
+					...expectedStat,
+					size: expectedStat.size + 1
+				})
+			).toThrow('changed on disk');
+			expect(() =>
+				ricDiskSource(filePath, filename, mimeType, expectedSha256, {
+					...expectedStat,
+					mtimeMs: expectedStat.mtimeMs + 1000
+				})
+			).toThrow('changed on disk');
+
+			const source = ricDiskSource(filePath, filename, mimeType, expectedSha256, expectedStat);
+			expect(new Uint8Array(await source.slice(0, bytes.length).arrayBuffer())).toEqual(bytes);
+
+			await writeFile(replacementPath, Uint8Array.from([6, 5, 4, 3, 2, 1]));
+			await rename(replacementPath, filePath);
+			await expect(source.slice(0, bytes.length).arrayBuffer()).rejects.toThrow('changed on disk');
 		} finally {
 			await rm(dir, { recursive: true, force: true });
 		}
