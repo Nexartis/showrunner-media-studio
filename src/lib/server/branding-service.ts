@@ -631,8 +631,8 @@ export function saveBrandingReview(
 		approvedRender = input.reviewedRender;
 	}
 	const saved = compareAndSetBrandingReview(input, approvedRender);
-	if (saved.handle.trim()) {
-		// Sync single-handle edits to the per-creator registry; leave multi-handle
+	if (saved.handle.trim() && saved.reviewerName !== 'Auto-Pilot') {
+		// Sync single-handle curator edits to the per-creator registry; leave multi-handle
 		// collaboration attributions scoped to this video without polluting solo defaults.
 		const singleHandle = saved.handle.trim().match(
 			/^(X|IG|YT|TikTok|Suno|Udio):\s*@[A-Za-z0-9_.-]{1,40}$/u
@@ -643,8 +643,8 @@ export function saveBrandingReview(
 					displayName: saved.artist,
 					handle: saved.handle.trim(),
 					platform: singleHandle[1],
-					verificationSource: saved.reviewerName === 'Auto-Pilot' ? 'signal' : 'curator',
-					overwriteCurator: saved.reviewerName !== 'Auto-Pilot'
+					verificationSource: 'curator',
+					overwriteCurator: true
 				});
 			} catch {
 				// Registry sync is best-effort and never blocks a saved label review.
@@ -743,10 +743,14 @@ export async function validateBrandingReviews(
 			// When a creator's handle is already verified in the Creator Attribution
 			// Registry, allow curator review & branding without fabricating a SIGNAL
 			// `verified` dossier claim.
-			const reg = lookupCreatorAttribution({
-				artist: label.artist,
-				creatorDid: item.creatorDid || undefined
-			});
+			const reg = lookupCreatorAttribution(
+				{
+					artist: label.artist,
+					creatorDid: item.creatorDid || undefined
+				},
+				undefined,
+				{ trustedOnly: true }
+			);
 			const handleMatchesRegistry =
 				Boolean(reg?.primaryHandle) &&
 				Boolean(label.handle.trim()) &&

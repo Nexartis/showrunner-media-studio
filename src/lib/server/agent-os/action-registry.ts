@@ -2247,7 +2247,6 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 					showTitle: args.showTitle ?? null,
 					actor: agentId
 				});
-				await syncAttributionsFromSignalDb().catch(() => {});
 				clearResearchValidationCache();
 				hub.dispatchUiCommand({
 					agentId,
