@@ -59,10 +59,6 @@ import {
 	startRebrandJob,
 	validateBrandingReviews
 } from '../branding-service';
-import {
-	ensureSoundRoomCardsForReview,
-	inspectSoundRoomCardsForReview
-} from '../soundroom-cards';
 import { BRANDING_CONTENT_TAGS, BRANDING_CONTEXT_FLAGS, BRANDING_DECISIONS } from '../branding-reviews';
 import {
 	listCreatorAttributions,
@@ -1594,15 +1590,7 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 				title: z.string().trim().min(1).max(200).optional(),
 				artist: z.string().trim().min(1).max(200).optional(),
 				handle: z.string().max(160).optional(),
-				template: z
-					.enum([
-						'collection-standard',
-						'soundroom-standard',
-						'short-episodic',
-						'music-video',
-						'bumper'
-					])
-					.optional(),
+				template: z.enum(['collection-standard', 'short-episodic', 'music-video', 'bumper']).optional(),
 				isPremiere: z.boolean().optional(),
 				contentTags: z.array(z.enum(BRANDING_CONTENT_TAGS)).optional(),
 				dismissedFlags: z.array(z.enum(BRANDING_CONTEXT_FLAGS)).optional(),
@@ -1777,57 +1765,6 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 				return {
 					layer1: `${running} active re-brand job(s) · ${jobs.length} recent job(s) listed.`,
 					data: { jobs }
-				};
-			}
-		}),
-
-		makeAction({
-			name: 'branding_soundroom_cards',
-			family: 'branding',
-			description:
-				'Inspect, generate separate 10-second Noir Bar Intro & Outro clips in Compilations, or optionally attach both onto a long (>6 minute) The SoundRoom set (with duplicate-intro/outro prevention on previously edited sets).',
-			authorityTier: 'codrive_safe',
-			drivesUi: true,
-			spotlightTarget: (args) => ({
-				target: 'branding-editor',
-				itemId: args.sourceSha256,
-				caption:
-					args.action === 'attach'
-						? 'Attaching SoundRoom Intro & Outro'
-						: 'Generating SoundRoom Intro & Outro cards'
-			}),
-			schema: z
-				.object({
-					action: z.enum(['inspect', 'generate', 'attach']).default('generate'),
-					sourceSha256: z.string().regex(/^[a-f0-9]{64}$/u),
-					subtitle: z.string().max(160).optional(),
-					force: z.boolean().default(false)
-				})
-				.strict(),
-			async execute(args, { hub, agentId, agentLabel }) {
-				if (args.action === 'inspect') {
-					const info = inspectSoundRoomCardsForReview(args.sourceSha256);
-					if (!info) throw new Error(`Video ${args.sourceSha256} not found in Brand & Label.`);
-					return {
-						layer1: `SoundRoom cards: intro=${info.introExists ? 'ready' : 'missing'}, outro=${info.outroExists ? 'ready' : 'missing'}, existingIntroOutro=${info.detection?.alreadyEdited ? 'detected' : 'none'}.`,
-						data: { ...info }
-					};
-				}
-				const res = ensureSoundRoomCardsForReview({
-					sourceSha256: args.sourceSha256,
-					subtitle: args.subtitle,
-					attach: args.action === 'attach',
-					force: args.force
-				});
-				hub.dispatchUiCommand({
-					agentId,
-					agentLabel,
-					type: 'refresh_station',
-					payload: { station: 'compiler' }
-				});
-				return {
-					layer1: res.message,
-					data: { ...res }
 				};
 			}
 		}),
@@ -5561,15 +5498,7 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 						title: z.string().trim().min(1).max(200).optional(),
 						artist: z.string().trim().min(1).max(200).optional(),
 						handle: z.string().max(160).optional(),
-						template: z
-					.enum([
-						'collection-standard',
-						'soundroom-standard',
-						'short-episodic',
-						'music-video',
-						'bumper'
-					])
-					.optional(),
+						template: z.enum(['collection-standard', 'short-episodic', 'music-video', 'bumper']).optional(),
 						isPremiere: z.boolean().optional(),
 						decision: z.enum(BRANDING_DECISIONS).optional(),
 						note: z.string().max(2000).optional()

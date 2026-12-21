@@ -3217,7 +3217,7 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 									if (alreadyListed) continue;
 									const rawStem = fileEntry.name
 										.replace(
-											/(__[a-f0-9]{6,12})?(__collection-standard|__soundroom-standard|__short-episodic|__bumper|__music-video|__world-premiere)?\.(mp4|mov|m4v)$/iu,
+											/(__[a-f0-9]{6,12})?(__collection-standard|__short-episodic|__bumper|__music-video|__world-premiere)?\.(mp4|mov|m4v)$/iu,
 											''
 										)
 										.normalize('NFC');
@@ -3233,27 +3233,11 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 									const id = `branded-${fileSha.slice(0, 16)}`;
 									const isStandaloneBumper =
 										/__bumper\.(mp4|mov|m4v)$/iu.test(fileEntry.name) || probed.durationSeconds < 45;
-									let soundRoomMeta: {
-										kind?: 'intro' | 'outro';
-										title?: string;
-										creatorName?: string;
-										handles?: string;
-									} | null = null;
-									const srMetaPath = `${fullPath}.soundroom-card.json`;
-									if (existsSync(srMetaPath)) {
-										try {
-											soundRoomMeta = JSON.parse(readFileSync(srMetaPath, 'utf8'));
-										} catch {
-											soundRoomMeta = null;
-										}
-									}
 									const cleanStandaloneTitle =
-										soundRoomMeta?.title?.trim() ||
 										rawStem
 											.replace(/^did_[a-z0-9._-]+__/iu, '')
 											.replaceAll('_', ' ')
-											.trim() ||
-										fileEntry.name;
+											.trim() || fileEntry.name;
 									if (
 										isPreviewOnly(
 											{
@@ -3266,19 +3250,12 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 									) {
 										continue;
 									}
-									const soundRoomTags = soundRoomMeta?.kind
-										? ['branded', 'soundroom', 'bumper', `soundroom-${soundRoomMeta.kind}-card`]
-										: null;
 									byKey.set(id, {
 										...(byKey.get(id) ?? {}),
 										id,
 										path: fullPath,
 										name: cleanStandaloneTitle,
 										title: cleanStandaloneTitle,
-										...(soundRoomMeta?.creatorName
-											? { artist: soundRoomMeta.creatorName, creatorName: soundRoomMeta.creatorName }
-											: {}),
-										...(soundRoomMeta?.handles ? { brandingLabel: soundRoomMeta.handles } : {}),
 										kind: isStandaloneBumper ? 'bumper' : 'clip',
 										genre: isStandaloneBumper ? 'bumper' : 'AI Music Video',
 										durationSeconds: probed.durationSeconds,
@@ -3288,8 +3265,7 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 										videoCodec: probed.codec,
 										audioCodec: probed.audioCodec,
 										hasAudio: Boolean(probed.audioCodec),
-										tags:
-											soundRoomTags ?? (isStandaloneBumper ? ['branded', 'bumper'] : ['branded'])
+										tags: isStandaloneBumper ? ['branded', 'bumper'] : ['branded']
 									});
 									synced += 1;
 								}

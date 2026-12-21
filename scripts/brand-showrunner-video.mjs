@@ -53,89 +53,6 @@ export function resolveWatermarkLogoPath(explicitLogoPath, env = process.env) {
 	return existsSync(candidate) ? candidate : null;
 }
 
-export const SOUNDROOM_LOWER_THIRD_MAX_DURATION_SECONDS = 360;
-
-/**
- * Resolve The SoundRoom transparent cream watermark PNG across env override,
- * workstation brand-assets directory, bundled desktop runtime, and repo static assets.
- * @param {string | null | undefined} explicitLogoPath
- * @param {Record<string, string | undefined>} [env]
- */
-export function resolveSoundRoomWatermarkPath(explicitLogoPath, env = process.env) {
-	const runtimeRoot = env?.MEDIA_STUDIO_RUNTIME_ROOT?.trim();
-	const candidates = [
-		...(typeof explicitLogoPath === 'string' && explicitLogoPath.trim()
-			? [resolve(cwd, explicitLogoPath.trim())]
-			: []),
-		...(typeof env?.SHOWRUNNER_SOUNDROOM_WATERMARK_PATH === 'string' &&
-		env.SHOWRUNNER_SOUNDROOM_WATERMARK_PATH.trim()
-			? [resolve(cwd, env.SHOWRUNNER_SOUNDROOM_WATERMARK_PATH.trim())]
-			: []),
-		...(typeof env?.SHOWRUNNER_BRAND_ASSETS_DIR === 'string' &&
-		env.SHOWRUNNER_BRAND_ASSETS_DIR.trim()
-			? [resolve(env.SHOWRUNNER_BRAND_ASSETS_DIR.trim(), 'soundroom', 'soundroom-watermark.png')]
-			: []),
-		...(runtimeRoot
-			? [resolve(runtimeRoot, 'static', 'assets', 'soundroom', 'soundroom-watermark.png')]
-			: []),
-		resolve(cwd, 'static', 'assets', 'soundroom', 'soundroom-watermark.png')
-	];
-	return candidates.find((candidate) => existsSync(candidate)) ?? null;
-}
-
-/**
- * Normalize a raw attribution handle string to a single clean `@handle` token
- * (stripping leading platform prefixes like `X:` / `IG:` or profile URLs), or
- * empty string when absent.
- * @param {unknown} rawHandles
- */
-export function extractSoundRoomAtHandle(rawHandles) {
-	const text = String(rawHandles ?? '').trim();
-	if (!text) return '';
-	const firstLine =
-		text
-			.split(/\r?\n/u)
-			.map((part) => part.trim())
-			.find(Boolean) ?? '';
-	if (!firstLine) return '';
-	// Strip leading platform prefix such as "X: ", "IG: ", "YT: ", "YouTube: "
-	const withoutPrefix = firstLine
-		.replace(/^(?:X|IG|YT|TikTok|Suno|Udio|YouTube|Instagram|Spotify|FB|Twitter)\s*:\s*/iu, '')
-		.trim();
-	if (!withoutPrefix) return '';
-	// Handle full URLs like https://x.com/handle or https://youtube.com/@handle
-	if (/^https?:\/\//iu.test(withoutPrefix)) {
-		try {
-			const url = new URL(withoutPrefix);
-			const seg = url.pathname
-				.split('/')
-				.map((s) => s.trim())
-				.filter(Boolean)
-				.pop();
-			if (!seg) return '';
-			return seg.startsWith('@') ? seg : `@${seg}`;
-		} catch {
-			return '';
-		}
-	}
-	const token = withoutPrefix.split(/\s+/u)[0] ?? '';
-	if (!token) return '';
-	return token.startsWith('@') ? token : `@${token}`;
-}
-
-/**
- * Build the SoundRoom subline below the red underline: Creator Name and @handle
- * only, omitting any missing field.
- * @param {unknown} creator
- * @param {unknown} handles
- */
-export function formatSoundRoomSubline(creator, handles) {
-	const cleanCreator = sanitizeBroadcastText(String(creator ?? '').trim());
-	const atHandle = sanitizeBroadcastText(extractSoundRoomAtHandle(handles));
-	if (cleanCreator && atHandle) return `${cleanCreator} · ${atHandle}`;
-	return cleanCreator || atHandle || '';
-}
-
 /**
  * @param {string} fileName
  * @param {string} [explicitPath]
@@ -221,24 +138,12 @@ function classifyBrandFfmpegFailure(run) {
 		return { kind: 'permanent', code: 'corrupt_or_missing_input', detail: stderr.slice(-300) };
 	}
 	if (/(videotoolbox|vtenc|h264_videotoolbox|cannot create compression session)/i.test(stderr)) {
-		return {
-			kind: 'hardware_fallback',
-			code: 'encoder_videotoolbox_failed',
-			detail: stderr.slice(-300)
-		};
+		return { kind: 'hardware_fallback', code: 'encoder_videotoolbox_failed', detail: stderr.slice(-300) };
 	}
-	if (
-		/(resource temporarily unavailable|input\/output error|stale file handle|broken pipe)/i.test(
-			stderr
-		)
-	) {
+	if (/(resource temporarily unavailable|input\/output error|stale file handle|broken pipe)/i.test(stderr)) {
 		return { kind: 'transient', code: 'ffmpeg_transient_io', detail: stderr.slice(-300) };
 	}
-	return {
-		kind: 'unknown',
-		code: `ffmpeg_exit_${run.status ?? 'null'}`,
-		detail: stderr.slice(-300)
-	};
+	return { kind: 'unknown', code: `ffmpeg_exit_${run.status ?? 'null'}`, detail: stderr.slice(-300) };
 }
 
 /**
@@ -248,13 +153,7 @@ function classifyBrandFfmpegFailure(run) {
  * @param {string} tmpOutputFile
  * @param {number} durationSeconds
  */
-function runFfmpegWithRecovery(
-	ffmpegBin,
-	primaryArgs,
-	fallbackArgs,
-	tmpOutputFile,
-	durationSeconds
-) {
+function runFfmpegWithRecovery(ffmpegBin, primaryArgs, fallbackArgs, tmpOutputFile, durationSeconds) {
 	const timeoutMs = Math.min(30 * 60_000, Math.max(180_000, Math.round(durationSeconds * 6_000)));
 	/** @param {string[]} args */
 	const invoke = (args) =>
@@ -276,8 +175,7 @@ function runFfmpegWithRecovery(
 	if (run.status === 0) return run;
 
 	const failure = classifyBrandFfmpegFailure(run);
-	if (failure.detail)
-		process.stderr.write(`[brand-ffmpeg] primary failed (${failure.code}): ${failure.detail}\n`);
+	if (failure.detail) process.stderr.write(`[brand-ffmpeg] primary failed (${failure.code}): ${failure.detail}\n`);
 
 	// Fail fast on permanent disk/corrupt-input errors without wasting CPU on software fallback
 	if (failure.kind === 'permanent') {
@@ -298,9 +196,7 @@ function runFfmpegWithRecovery(
 		if (run.status === 0) return run;
 		const fallbackFail = classifyBrandFfmpegFailure(run);
 		if (fallbackFail.detail) {
-			process.stderr.write(
-				`[brand-ffmpeg] software fallback failed (${fallbackFail.code}): ${fallbackFail.detail}\n`
-			);
+			process.stderr.write(`[brand-ffmpeg] software fallback failed (${fallbackFail.code}): ${fallbackFail.detail}\n`);
 		}
 		throw new Error(`${fallbackFail.code}: ${fallbackFail.detail || `exit ${run.status}`}`);
 	}
@@ -339,10 +235,7 @@ export function brandedOutputPath(options) {
  */
 function sanitizeBroadcastText(text, maxChars = 120) {
 	const cleaned = String(text)
-		.replace(
-			/\p{Extended_Pictographic}|\p{Regional_Indicator}|\p{Emoji_Modifier}|[\uFE0E\uFE0F]|\u200D|\u20E3/gu,
-			''
-		)
+		.replace(/\p{Extended_Pictographic}|\p{Regional_Indicator}|\p{Emoji_Modifier}|[\uFE0E\uFE0F]|\u200D|\u20E3/gu, '')
 		.replace(/\s+/gu, ' ')
 		.trim();
 	if (cleaned.length <= maxChars) return cleaned;
@@ -443,9 +336,7 @@ export function buildCollectionStandardArgs(options) {
 	const title = String(attribution?.title ?? '').trim();
 	const creator = String(attribution?.creator ?? '').trim();
 	const rawHandles = String(attribution?.handles ?? '').trim();
-	const rawPlatform = String(attribution?.platform ?? '')
-		.trim()
-		.replace(/:$/u, '');
+	const rawPlatform = String(attribution?.platform ?? '').trim().replace(/:$/u, '');
 	if (!handleOnly && title) lines.push(title);
 	if (!handleOnly && creator) lines.push(creator);
 	if (rawHandles) {
@@ -566,7 +457,15 @@ export function buildCollectionStandardArgs(options) {
  * }} options
  */
 export function buildShortEpisodicArgs(options) {
-	const { source, outputFile, durationSeconds, logoPath, fontPath, encoder, attribution } = options;
+	const {
+		source,
+		outputFile,
+		durationSeconds,
+		logoPath,
+		fontPath,
+		encoder,
+		attribution
+	} = options;
 	// Short Film / Episodic Short broadcast treatment (1920x1080):
 	// Distinct from music videos (which use 3-line stacked lower-left credits) so viewers
 	// are immediately cued that this is narrative/short-film/episodic programming:
@@ -587,9 +486,7 @@ export function buildShortEpisodicArgs(options) {
 	const creator = String(attribution?.creator ?? '').trim();
 	const title = String(attribution?.title ?? '').trim();
 	const rawHandles = String(attribution?.handles ?? '').trim();
-	const rawPlatform = String(attribution?.platform ?? '')
-		.trim()
-		.replace(/:$/u, '');
+	const rawPlatform = String(attribution?.platform ?? '').trim().replace(/:$/u, '');
 	let socialPart = '';
 	if (rawHandles) {
 		const primaryHandle = rawHandles
@@ -597,9 +494,7 @@ export function buildShortEpisodicArgs(options) {
 			.map((part) => part.trim())
 			.filter(Boolean)[0];
 		if (primaryHandle) {
-			socialPart = /^(?:X|IG|YT|TikTok|Suno|Udio|YouTube|Instagram|Spotify|FB):/u.test(
-				primaryHandle
-			)
+			socialPart = /^(?:X|IG|YT|TikTok|Suno|Udio|YouTube|Instagram|Spotify|FB):/u.test(primaryHandle)
 				? primaryHandle
 				: rawPlatform
 					? `${rawPlatform}: ${primaryHandle}`
@@ -730,162 +625,6 @@ export function buildShortEpisodicArgs(options) {
 }
 
 /**
- * The SoundRoom broadcast standard (1920x1080):
- * - Top-right cream THE SOUND ROOM watermark bug (consistent margin/opacity with AI MVS).
- * - Duration > 6 minutes (> 360s): NO lower-third label (watermark bug only).
- * - Duration <= 6 minutes (<= 360s): DaVinci-inspired Simple Underline Lower Third
- *   in bottom-left (Poppins Medium white text consistent with AI MVS):
- *     - Above crisp Red line (#dc2626): Track Title
- *     - Below Red line: Creator Name and @handle only (omitting any missing field)
- *     - Timing: 0.0–5.0s (0.4s fade-out) and final 5.0s (0.4s fade-in).
- * @param {{
- *   source: string;
- *   outputFile: string;
- *   durationSeconds: number;
- *   logoPath?: string | null;
- *   fontPath: string;
- *   encoder?: import('../src/lib/finishing/contracts.ts').FinishingEncoder | string;
- *   attribution?: { title?: string; creator?: string; platform?: string; handles?: string };
- * }} options
- */
-export function buildSoundRoomStandardArgs(options) {
-	const { source, outputFile, durationSeconds, logoPath, fontPath, encoder, attribution } = options;
-	const W = 1920;
-	const H = 1080;
-	// Trimmed THE SOUND ROOM wordmark (1227x868) scaled to 144px wide (~102px tall)
-	// matches AIMV's top-right corner clear space & visual weight cleanly.
-	const logoWidth = 144;
-	const logoRightMargin = 36;
-	const logoTopMargin = 32;
-	const xPos = 32;
-
-	const showLowerThird = durationSeconds <= SOUNDROOM_LOWER_THIRD_MAX_DURATION_SECONDS;
-	const rawTitle = showLowerThird
-		? sanitizeBroadcastText(String(attribution?.title ?? '').trim())
-		: '';
-	const rawSubline = showLowerThird
-		? formatSoundRoomSubline(attribution?.creator, attribution?.handles)
-		: '';
-	const hasAnyText = Boolean(rawTitle || rawSubline);
-
-	const filterStages = [
-		`[0:V:0]setpts=PTS-STARTPTS,scale=${W}:${H}:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos,pad=${W}:${H}:(ow-iw)/2:(oh-ih)/2:black,setsar=1[base]`
-	];
-	let current = 'base';
-	const hasLogo = Boolean(logoPath && existsSync(logoPath));
-	if (hasLogo && logoPath) {
-		filterStages.push(
-			`[1:v]scale=${logoWidth}:-2:flags=lanczos,format=rgba,colorchannelmixer=aa=0.95[logo]`,
-			`[${current}][logo]overlay=x=W-w-${logoRightMargin}:y=${logoTopMargin}[bugged]`
-		);
-		current = 'bugged';
-	}
-
-	const overlays = [...(hasLogo ? ['soundroom-channel-mark'] : [])];
-
-	if (hasAnyText) {
-		const titleFontSize =
-			rawTitle.length > 40 ? Math.max(30, Math.round(50 * (40 / rawTitle.length))) : 50;
-		const subFontSize =
-			rawSubline.length > 52 ? Math.max(24, Math.round(38 * (52 / rawSubline.length))) : 38;
-
-		// Estimate underline width cleanly from longest line (clamped to broadcast safe width).
-		const estTitlePx = Math.round(rawTitle.length * titleFontSize * 0.61);
-		const estSubPx = Math.round(rawSubline.length * subFontSize * 0.63);
-		const lineWidth = Math.max(240, Math.min(1180, Math.max(estTitlePx, estSubPx) + 28));
-		const lineY = rawSubline ? 972 : 1024;
-		const titleBaseline = lineY - 18;
-		const subBaseline = 1026;
-
-		const introHold = Math.min(4.6, Math.max(0.5, durationSeconds - 0.4));
-		const introEnd = Math.min(5.0, durationSeconds);
-		const hasOutro = durationSeconds > 6.5;
-		const closingStart = Math.max(introEnd + 0.5, durationSeconds - 5.0);
-		const closingFull = Math.min(durationSeconds, closingStart + 0.4);
-		const outroDur = Math.max(0.6, durationSeconds - closingStart + 0.2);
-
-		const alphaExpr = !hasOutro
-			? `if(lt(t,${introHold.toFixed(3)}),1,max(0,(${introEnd.toFixed(3)}-t)/0.4))`
-			: `if(lt(t,${introHold.toFixed(3)}),1,if(lt(t,${introEnd.toFixed(3)}),(${introEnd.toFixed(3)}-t)/0.4,if(lt(t,${closingStart.toFixed(3)}),0,if(lt(t,${closingFull.toFixed(3)}),(t-${closingStart.toFixed(3)})/0.4,1))))`;
-
-		// Synchronized fading crisp red underline (#dc2626, 4px tall)
-		filterStages.push(
-			`color=c=#dc2626:s=${lineWidth}x4:r=30:d=${introEnd.toFixed(3)},format=rgba,fade=t=out:st=${introHold.toFixed(3)}:d=0.4:alpha=1[sr_line_in]`,
-			`[${current}][sr_line_in]overlay=x=${xPos}:y=${lineY}:eof_action=pass:shortest=0[sr_lined_in]`
-		);
-		current = 'sr_lined_in';
-		if (hasOutro) {
-			filterStages.push(
-				`color=c=#dc2626:s=${lineWidth}x4:r=30:d=${outroDur.toFixed(3)},format=rgba,fade=t=in:st=0:d=0.4:alpha=1,setpts=PTS+${closingStart.toFixed(3)}/TB[sr_line_out]`,
-				`[${current}][sr_line_out]overlay=x=${xPos}:y=${lineY}:eof_action=pass:shortest=0[sr_lined_out]`
-			);
-			current = 'sr_lined_out';
-		}
-
-		const escapedFont = escapeFilterFilePath(fontPath);
-		const drawFilters = [];
-		if (rawTitle) {
-			drawFilters.push(
-				`drawtext=fontfile=${escapedFont}:expansion=none:text='${escapeCollectionDrawtext(rawTitle)}':x=${xPos}:y=${titleBaseline}-ascent:fontsize=${titleFontSize}:fontcolor=white:shadowx=2:shadowy=2:shadowcolor=black@0.55:alpha='${alphaExpr}'`
-			);
-		}
-		if (rawSubline) {
-			drawFilters.push(
-				`drawtext=fontfile=${escapedFont}:expansion=none:text='${escapeCollectionDrawtext(rawSubline)}':x=${xPos}:y=${subBaseline}-ascent:fontsize=${subFontSize}:fontcolor=white:shadowx=2:shadowy=2:shadowcolor=black@0.55:alpha='${alphaExpr}'`
-			);
-		}
-		filterStages.push(`[${current}]${drawFilters.join(',')},format=yuv420p[vout]`);
-		overlays.push('soundroom-simple-underline-opening');
-		if (hasOutro) overlays.push('soundroom-simple-underline-closing');
-	} else {
-		filterStages.push(`[${current}]format=yuv420p[vout]`);
-	}
-
-	const args = ['-nostdin', '-hide_banner', '-loglevel', 'error', '-y', '-i', source];
-	if (hasLogo && logoPath) args.push('-i', logoPath);
-	args.push('-filter_complex', filterStages.join(';'), '-map', '[vout]', '-map', '0:a?');
-	if (encoder === 'mac-hardware-h264') {
-		args.push('-c:v', 'h264_videotoolbox', '-b:v', '12M', '-maxrate', '16M', '-bufsize', '24M');
-	} else {
-		args.push('-c:v', 'libx264', '-preset', 'medium', '-crf', '18');
-	}
-	args.push(
-		'-pix_fmt',
-		'yuv420p',
-		'-colorspace',
-		'bt709',
-		'-color_primaries',
-		'bt709',
-		'-color_trc',
-		'bt709',
-		'-color_range',
-		'tv',
-		'-c:a',
-		'aac',
-		'-ac',
-		'2',
-		'-b:a',
-		'192k',
-		'-ar',
-		'48000',
-		'-metadata',
-		'comment=Finished by Showrunner Media Studio (The SoundRoom Standard)',
-		'-movflags',
-		'+faststart',
-		'-f',
-		'mp4',
-		outputFile
-	);
-	return {
-		args,
-		width: W,
-		height: H,
-		overlays,
-		lowerThirdApplied: hasAnyText
-	};
-}
-
-/**
  * Render one source video through the AIMVS finishing template.
  * Returns the delivery path, its digest, and the template's overlay ids.
  * @param {{
@@ -907,10 +646,7 @@ export function brandVideo(options) {
 	/** @type {import('../src/lib/finishing/contracts.ts').FinishingEncoder} */
 	const encoder =
 		options.encoder ?? (process.platform === 'darwin' ? 'mac-hardware-h264' : 'software-h264');
-	const logoPath =
-		presetId === 'soundroom-standard'
-			? resolveSoundRoomWatermarkPath(options.logoPath)
-			: resolveWatermarkLogoPath(options.logoPath);
+	const logoPath = resolveWatermarkLogoPath(options.logoPath);
 	const interFontPath = resolveFontFile('inter-700-normal.ttf', options.fontPath);
 	const poppinsMediumPath = resolveFontFile('poppins-500-normal.ttf');
 	const poppinsRegularPath = resolveFontFile('poppins-400-normal.ttf');
@@ -947,19 +683,13 @@ export function brandVideo(options) {
 	const ffmpegBin = resolveBinary('MEDIA_STUDIO_FFMPEG_PATH', 'ffmpeg');
 	const tmpOutputFile = `${outputFile}.${process.pid}.${randomBytes(4).toString('hex')}.tmp.mp4`;
 
-	if (
-		presetId === 'collection-standard' ||
-		presetId === 'soundroom-standard' ||
-		presetId === 'bumper' ||
-		presetId === 'short-episodic'
-	) {
-		const isSoundRoom = presetId === 'soundroom-standard';
+	if (presetId === 'collection-standard' || presetId === 'bumper' || presetId === 'short-episodic') {
 		const isShortEpisodic = presetId === 'short-episodic';
 		const handleOnly = presetId === 'bumper';
 		/** @param {import('../src/lib/finishing/contracts.ts').FinishingEncoder} enc */
 		const buildArgs = (enc) =>
-			isSoundRoom
-				? buildSoundRoomStandardArgs({
+			isShortEpisodic
+				? buildShortEpisodicArgs({
 						source,
 						outputFile: tmpOutputFile,
 						durationSeconds: probe.durationSeconds,
@@ -968,26 +698,16 @@ export function brandVideo(options) {
 						encoder: enc,
 						attribution: options.attribution
 					})
-				: isShortEpisodic
-					? buildShortEpisodicArgs({
-							source,
-							outputFile: tmpOutputFile,
-							durationSeconds: probe.durationSeconds,
-							logoPath,
-							fontPath: poppinsPrimary,
-							encoder: enc,
-							attribution: options.attribution
-						})
-					: buildCollectionStandardArgs({
-							source,
-							outputFile: tmpOutputFile,
-							durationSeconds: probe.durationSeconds,
-							logoPath,
-							fontPath: poppinsPrimary,
-							encoder: enc,
-							attribution: options.attribution,
-							handleOnly
-						});
+				: buildCollectionStandardArgs({
+						source,
+						outputFile: tmpOutputFile,
+						durationSeconds: probe.durationSeconds,
+						logoPath,
+						fontPath: poppinsPrimary,
+						encoder: enc,
+						attribution: options.attribution,
+						handleOnly
+					});
 		try {
 			const built = buildArgs(encoder);
 			const fallbackBuilt = encoder === 'mac-hardware-h264' ? buildArgs('software-h264') : null;
@@ -1017,16 +737,8 @@ export function brandVideo(options) {
 					videoCodec: 'h264',
 					audioCodec: 'aac',
 					triageState: 'needs_review',
-					tags: [
-						isSoundRoom
-							? 'soundroom-standard-v1'
-							: isShortEpisodic
-								? 'aimvs-short-episodic-v1'
-								: handleOnly
-									? 'aimvs-bumper-v1'
-									: 'aimvs-collection-standard-v3'
-					],
-					crateHints: [isSoundRoom ? 'the-soundroom' : 'showrunner-media-studio']
+					tags: [handleOnly ? 'aimvs-bumper-v1' : 'aimvs-collection-standard-v3'],
+					crateHints: ['showrunner-media-studio']
 				});
 			} catch (err) {
 				console.warn('[omarchy-media-sidecar] brand-showrunner-video sidecar warning:', err);
@@ -1037,13 +749,11 @@ export function brandVideo(options) {
 				width: built.width,
 				height: built.height,
 				durationSeconds: probe.durationSeconds,
-				template: isSoundRoom
-					? 'soundroom-standard-v1'
-					: isShortEpisodic
-						? 'aimvs-short-episodic-v1'
-						: handleOnly
-							? 'aimvs-bumper-v1'
-							: 'aimvs-collection-standard-v3',
+				template: isShortEpisodic
+					? 'aimvs-short-episodic-v1'
+					: handleOnly
+						? 'aimvs-bumper-v1'
+						: 'aimvs-collection-standard-v3',
 				overlays: built.overlays
 			};
 		} finally {
@@ -1175,14 +885,8 @@ function main() {
 	const result = brandVideo({
 		source,
 		outDir: args.out,
-		presetId:
-			/** @type {import('../src/lib/finishing/presets.ts').ShowFinishingPresetId | undefined} */ (
-				args.preset
-			),
-		encoder:
-			/** @type {import('../src/lib/finishing/contracts.ts').FinishingEncoder | undefined} */ (
-				args.encoder
-			),
+		presetId: /** @type {import('../src/lib/finishing/presets.ts').ShowFinishingPresetId | undefined} */ (args.preset),
+		encoder: /** @type {import('../src/lib/finishing/contracts.ts').FinishingEncoder | undefined} */ (args.encoder),
 		logoPath: args.logo,
 		attribution: {
 			title,

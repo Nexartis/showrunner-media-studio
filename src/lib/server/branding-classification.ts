@@ -1,36 +1,28 @@
 // SPDX-License-Identifier: MIT
 
-import { normalizeBrandingContentTags, type BrandingContentTag } from './branding-reviews';
+import {
+	normalizeBrandingContentTags,
+	type BrandingContentTag
+} from './branding-reviews';
 
 export const BUMPER_DURATION_THRESHOLD_SECONDS = 30;
 
 export interface ContentClassificationInput {
 	title?: string | null;
 	fileName?: string | null;
-	sourceHost?: string | null;
-	sourcePath?: string | null;
 	durationSeconds?: number | null;
 	genre?: string | null;
 	description?: string | null;
 	keywords?: readonly string[] | string | null;
 	existingTemplate?: string | null;
 	existingContentTags?: readonly BrandingContentTag[] | null;
-	defaultPreset?: 'collection-standard' | 'music-video' | 'soundroom-standard';
+	defaultPreset?: 'collection-standard' | 'music-video';
 }
 
 export interface ContentClassificationResult {
-	template:
-		'bumper' | 'short-episodic' | 'collection-standard' | 'music-video' | 'soundroom-standard';
+	template: 'bumper' | 'short-episodic' | 'collection-standard' | 'music-video';
 	contentTags: BrandingContentTag[];
-	reason:
-		| 'duration_bumper'
-		| 'existing_tags'
-		| 'existing_template'
-		| 'soundroom_source'
-		| 'genre_match'
-		| 'episodic_signal'
-		| 'short_film_signal'
-		| 'default';
+	reason: 'duration_bumper' | 'existing_tags' | 'existing_template' | 'genre_match' | 'episodic_signal' | 'short_film_signal' | 'default';
 }
 
 const NARRATIVE_SHORT_GENRE_RE =
@@ -84,22 +76,6 @@ export function classifyContentTemplateAndTags(
 	const existingTags = normalizeBrandingContentTags(input.existingContentTags ?? []);
 	const existingTemplate = input.existingTemplate?.trim() || '';
 	const defaultTemplate = input.defaultPreset ?? 'collection-standard';
-
-	// 0. The SoundRoom source routing (`upload.thesoundroom.link` / `thesoundroom.link` / explicit preset):
-	// always uses The SoundRoom profile (top-right cream logo; red underline lower-third <=6m; logo-only >6m).
-	const isSoundRoomHost =
-		Boolean(input.sourceHost && /(?:^|\.)thesoundroom\.link$/iu.test(input.sourceHost.trim())) ||
-		Boolean(
-			input.sourcePath &&
-			/(?:^|[\\/])(?:upload\.)?thesoundroom\.link(?:[\\/]|$)/iu.test(input.sourcePath)
-		);
-	if (existingTemplate === 'soundroom-standard' || isSoundRoomHost) {
-		return {
-			template: 'soundroom-standard',
-			contentTags: existingTags,
-			reason: existingTemplate === 'soundroom-standard' ? 'existing_template' : 'soundroom_source'
-		};
-	}
 
 	// 1. Clips 30s or less (or explicitly tagged/templated as bumper) are always handle-only bumpers.
 	if (
