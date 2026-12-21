@@ -4068,8 +4068,8 @@
 		flex-wrap: wrap;
 		padding: 0.45rem 0.6rem;
 		border-radius: var(--radius-md);
-		border: 1px solid rgba(220, 38, 38, 0.35);
-		background: rgba(220, 38, 38, 0.08);
+		border: 1px solid var(--color-status-danger-border);
+		background: var(--color-status-danger-soft);
 	}
 	.soundroom-bar-copy {
 		display: grid;
