@@ -69,6 +69,8 @@ export interface BrandingReviewItem extends BrandingInventoryItem {
 	renderId?: string | null;
 	/** Showrunner origin inferred from intake path or SoundRoom template. */
 	sourceShowrunner?: 'soundroom' | 'aimv' | 'other';
+	/** Persisted SQLite decision before render-verification projection. */
+	storedDecision?: BrandingDecision | null;
 	saved: boolean;
 	decision: BrandingDecision;
 	researchStatus: BrandingResearchStatus;
@@ -554,6 +556,7 @@ function itemFrom(
 		brandedSha256: render?.sha256 ?? null,
 		renderId: currentRender,
 		sourceShowrunner: sourceShowrunnerFor(inventory.filePath, label.template),
+		storedDecision: saved?.decision ?? null,
 		label,
 		saved: Boolean(saved),
 		decision,
@@ -630,9 +633,11 @@ export function listBrandingReviews(runtime: Record<string, unknown> = {}): Bran
 
 // A restored database may refer to old files, audio-only masters, or to an OCME
 // twin. Only the current, eligible original may receive a label or a render.
+// Pass `brandedPaths: new Map()` to match `listBrandingReviews`'s exact dedupe
+// winner whenever byte-identical uploads exist across two intake date folders.
 function eligibleOriginals(root: string) {
 	if (!directorManaged()) return null;
-	const inventory = scanIncomingVideos(root);
+	const inventory = scanIncomingVideos(root, { brandedPaths: new Map() });
 	return new Map(
 		inventory.items.map((row) => {
 			let canonical = row.filePath;
@@ -1491,8 +1496,23 @@ export function startRebrandJob(
 	const skippedOutsideRoots: BrandingReviewRecord[] = [];
 	const skippedIneligible: BrandingReviewRecord[] = [];
 	for (const row of approved) {
-		const candidate = isAbsolute(row.sourcePath) ? row.sourcePath : resolve(root, row.sourcePath);
-		const containment = checkContainment(candidate, mediaRoots.roots);
+		let candidate = isAbsolute(row.sourcePath) ? row.sourcePath : resolve(root, row.sourcePath);
+		let containment = checkContainment(candidate, mediaRoots.roots);
+		const livePath = originals?.get(row.sourceSha256);
+		// If an approved file was re-downloaded into a newer date folder with the
+		// exact same SHA-256 (either replacing a pruned folder or winning inventory
+		// dedupe over an older copy), resolve to the live eligible original.
+		if (
+			livePath &&
+			existsSync(livePath) &&
+			(!containment.allowed ||
+				!containment.canonical ||
+				!existsSync(containment.canonical) ||
+				containment.canonical.normalize('NFC') !== livePath.normalize('NFC'))
+		) {
+			candidate = livePath;
+			containment = checkContainment(candidate, mediaRoots.roots);
+		}
 		if (!containment.allowed || !containment.canonical || !existsSync(containment.canonical)) {
 			skippedOutsideRoots.push(row);
 			continue;

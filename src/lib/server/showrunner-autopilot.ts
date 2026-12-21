@@ -1538,6 +1538,25 @@ export class ShowrunnerAutopilot {
 						}
 						if (!['verified', 'needs_review'].includes(item.researchStatus)) continue;
 
+						// Never downgrade or overwrite a previously approved or held review in SQLite,
+						// even if its reviewerName was 'Auto-Pilot' or blank, or if listBrandingReviews
+						// temporarily projected it as pending while awaiting a re-render.
+						const persistedDecision = item.storedDecision ?? item.decision;
+						if (persistedDecision === 'held') {
+							continue;
+						}
+						if (persistedDecision === 'approved') {
+							const storedPreset = resolveEffectiveBrandingPreset({
+								template: item.label.template,
+								sourcePath: item.filePath,
+								contentTags: item.contentTags
+							});
+							if (Boolean(item.label.handle?.trim()) || storedPreset === 'soundroom-standard') {
+								readyToBrandShas.push(item.sourceSha256);
+							}
+							continue;
+						}
+
 						// Respect human curator saves: never rewrite a human-saved title, artist, template, or decision.
 						// Note: validateBrandingReviews persists research_status with empty reviewerName + pending decision,
 						// which is NOT a human save.
@@ -1546,10 +1565,15 @@ export class ShowrunnerAutopilot {
 							Boolean(item.reviewerName?.trim()) &&
 							item.reviewerName !== 'Auto-Pilot';
 						if (humanSaved) {
+							const humanPreset = resolveEffectiveBrandingPreset({
+								template: item.label.template,
+								sourcePath: item.filePath,
+								contentTags: item.contentTags
+							});
 							if (
 								item.decision === 'approved' ||
 								((item.decision === 'pending' || item.decision === 'needs_correction') &&
-									Boolean(item.label.handle?.trim()))
+									(Boolean(item.label.handle?.trim()) || humanPreset === 'soundroom-standard'))
 							) {
 								readyToBrandShas.push(item.sourceSha256);
 							}
@@ -1577,16 +1601,10 @@ export class ShowrunnerAutopilot {
 							item.label.platform ||
 							'X';
 
-						// Hard Attribution & Operator Approval Gates:
-						// 1. NEVER brand a video without a DID-verified or curator-entered social handle —
-						//    leave blank & hold in `needs_correction` so the operator can enter it or click "Find Handle".
-						// 2. NEVER auto-approve (`approved`) without human operator sign-off — render branded
-						//    previews with `decision: 'pending'` so the operator inspects & clicks Approve.
-						const hasHandle = Boolean(handle.trim());
-						const decision = hasHandle ? 'pending' : 'needs_correction';
 						const classified = classifyContentTemplateAndTags({
 							title,
 							fileName: item.fileName,
+							sourcePath: item.filePath,
 							durationSeconds: item.durationSeconds,
 							genre: item.genre,
 							description: item.description,
@@ -1597,16 +1615,26 @@ export class ShowrunnerAutopilot {
 						});
 						const template = classified.template;
 						const contentTags = classified.contentTags;
+
+						// Hard Attribution & Operator Approval Gates:
+						// 1. NEVER brand an AI MVS video without a DID-verified or curator-entered social handle —
+						//    leave blank & hold in `needs_correction` so the operator can enter it or click "Find Handle".
+						//    SoundRoom templates (>6m logo-only / creator-only short tracks) do not require a handle.
+						// 2. NEVER auto-approve (`approved`) without human operator sign-off — render branded
+						//    previews with `decision: 'pending'` so the operator inspects & clicks Approve.
+						const hasHandle = Boolean(handle.trim());
+						const canBrand = hasHandle || template === 'soundroom-standard';
+						const decision = canBrand ? 'pending' : 'needs_correction';
 						const note =
 							item.note ||
-							(hasHandle
+							(canBrand
 								? 'Auto-branded preview ready for operator approval.'
 								: 'No social media handle in creator DID — enter handle or click Find Handle before branding.');
 
 						// Avoid bumping updated_at on every poll when an item is already held in `needs_correction`
 						// with identical metadata, which would otherwise trigger 409 stale-edit conflicts for operators.
 						if (
-							!hasHandle &&
+							!canBrand &&
 							item.saved &&
 							item.decision === 'needs_correction' &&
 							item.label.title === title &&
@@ -1634,7 +1662,7 @@ export class ShowrunnerAutopilot {
 								reviewerName: 'Auto-Pilot',
 								expectedUpdatedAt: item.updatedAt
 							});
-							if (hasHandle) {
+							if (canBrand) {
 								readyToBrandShas.push(item.sourceSha256);
 							}
 						} catch (error) {
