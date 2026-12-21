@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MIT
 import { createHash } from 'node:crypto';
-import { createReadStream, openAsBlob } from 'node:fs';
+import { createReadStream } from 'node:fs';
 import { lstat } from 'node:fs/promises';
 import { basename } from 'node:path';
+import { ricDiskSource } from '../ric-disk-source.ts';
 import {
 	assertDeliverableSplitSheet,
 	compileRegistrySharesFile,
@@ -32,6 +33,45 @@ import type { VideoDidRefusalCode } from '../../did/video-did-binding.ts';
 
 export const DJ_SETS_UPLOAD_IDEMPOTENCY_PREFIX = 'dj-sets-upload';
 export const DJ_SETS_ARTIFACT_CONTENT_TYPE = 'video/mp4';
+const SINGLE_PUT_CHUNK_BYTES = 4 * 1024 * 1024;
+
+export interface DeliveryDiskSource {
+	readonly size: number;
+	slice(start: number, end: number): { arrayBuffer(): Promise<ArrayBuffer> };
+}
+
+function diskSourceStream(
+	source: DeliveryDiskSource,
+	chunkBytes = SINGLE_PUT_CHUNK_BYTES
+): ReadableStream<Uint8Array> {
+	let offset = 0;
+	return new ReadableStream<Uint8Array>({
+		async pull(controller) {
+			if (offset >= source.size) {
+				controller.close();
+				return;
+			}
+			const end = Math.min(offset + chunkBytes, source.size);
+			try {
+				const chunk = new Uint8Array(await source.slice(offset, end).arrayBuffer());
+				offset = end;
+				controller.enqueue(chunk);
+				if (offset >= source.size) controller.close();
+			} catch (error) {
+				controller.error(
+					error instanceof DjSetsDeliveryError
+						? error
+						: new DjSetsDeliveryError(
+								'dj_sets_delivery_artifact_digest_mismatch',
+								error instanceof Error
+									? error.message
+									: 'The artifact changed while streaming the upload'
+							)
+				);
+			}
+		}
+	});
+}
 
 export type DjSetsDeliveryErrorCode =
 	| 'dj_sets_delivery_artifact_missing'
@@ -208,28 +248,13 @@ function assertArtifactReceipt(
 	}
 }
 
-async function uploadBytes(
+export async function transferDeliverySource(
 	fetchImpl: typeof fetch,
 	ticket: UploadTicket,
 	artifact: DjSetsDeliveryArtifact,
+	source: DeliveryDiskSource,
 	env: Record<string, string | undefined>
 ): Promise<number> {
-	const measured = measuredFiles.get(artifact);
-	const current = await lstat(artifact.path);
-	if (
-		!measured ||
-		current.size !== measured.size ||
-		current.ino !== measured.ino ||
-		current.dev !== measured.dev ||
-		current.mtimeMs !== measured.mtimeMs ||
-		current.ctimeMs !== measured.ctimeMs
-	) {
-		throw new DjSetsDeliveryError(
-			'dj_sets_delivery_artifact_digest_mismatch',
-			'The artifact changed after hashing and before its upload'
-		);
-	}
-	const blob = await openAsBlob(artifact.path, { type: DJ_SETS_ARTIFACT_CONTENT_TYPE });
 	const capHeaders: Record<string, string> = ticket.uploadToken
 		? { 'x-upload-token': ticket.uploadToken }
 		: {};
@@ -239,7 +264,7 @@ async function uploadBytes(
 		capHeaders.authorization = `Bearer ${serviceToken}`;
 	}
 	const uploadPlan = ticket.uploadPlan;
-	if (blob.size !== artifact.bytes) {
+	if (source.size !== artifact.bytes) {
 		throw new DjSetsDeliveryError(
 			'dj_sets_delivery_artifact_digest_mismatch',
 			'The artifact changed size between digest and upload'
@@ -250,7 +275,7 @@ async function uploadBytes(
 			!Number.isSafeInteger(uploadPlan.partSize) ||
 			uploadPlan.partSize <= 0 ||
 			uploadPlan.partSize > 64 * 1024 * 1024 ||
-			uploadPlan.partCount !== Math.ceil(blob.size / uploadPlan.partSize)
+			uploadPlan.partCount !== Math.ceil(source.size / uploadPlan.partSize)
 		) {
 			throw new DjSetsDeliveryError(
 				'dj_sets_delivery_upload_failed',
@@ -261,20 +286,31 @@ async function uploadBytes(
 		let lastStatus = 0;
 		for (let index = 0; index < uploadPlan.partCount; index += 1) {
 			const start = index * uploadPlan.partSize;
-			const end = Math.min(start + uploadPlan.partSize, blob.size);
-			const chunk = blob.slice(start, end);
-			const bytes = Buffer.from(await chunk.arrayBuffer());
-			const partSha256 = createHash('sha256').update(bytes).digest('hex');
+			const end = Math.min(start + uploadPlan.partSize, source.size);
+			let partBuffer: ArrayBuffer;
+			try {
+				partBuffer = await source.slice(start, end).arrayBuffer();
+			} catch (error) {
+				if (error instanceof DjSetsDeliveryError) throw error;
+				throw new DjSetsDeliveryError(
+					'dj_sets_delivery_artifact_digest_mismatch',
+					error instanceof Error
+						? error.message
+						: 'The artifact changed while reading an upload part'
+				);
+			}
+			const partSha256 = createHash('sha256').update(new Uint8Array(partBuffer)).digest('hex');
 			const partUrl = new URL(ticket.targetUrl);
 			partUrl.searchParams.set('part', String(index + 1));
 			const response = await fetchImpl(partUrl.toString(), {
-				method: 'PUT', redirect: 'error',
+				method: 'PUT',
+				redirect: 'error',
 				headers: {
 					...capHeaders,
 					'content-type': 'application/octet-stream',
 					'x-part-sha256': partSha256
 				},
-				body: new Blob([bytes])
+				body: new Blob([partBuffer])
 			});
 			if (!response.ok) {
 				const remoteCode = await remoteRefusalCode(response);
@@ -288,11 +324,23 @@ async function uploadBytes(
 				);
 			}
 			lastStatus = response.status;
-			const receipt = transferReceiptSchema.safeParse(await response.clone().json().catch(() => null));
-			if (receipt.success && receipt.data.kind === 'upload' && receipt.data.stage &&
-				receipt.data.stage !== 'ticketed') {
+			const receipt = transferReceiptSchema.safeParse(
+				await response
+					.clone()
+					.json()
+					.catch(() => null)
+			);
+			if (
+				receipt.success &&
+				receipt.data.kind === 'upload' &&
+				receipt.data.stage &&
+				receipt.data.stage !== 'ticketed'
+			) {
 				if (receipt.data.idempotencyKey !== ticket.idempotencyKey) {
-					throw new DeliveryPortError('showrunner_transfer_invalid_response', 'Showrunner returned custody for another delivery request');
+					throw new DeliveryPortError(
+						'showrunner_transfer_invalid_response',
+						'Showrunner returned custody for another delivery request'
+					);
 				}
 				assertArtifactReceipt(receipt.data, artifact, true);
 				return lastStatus;
@@ -302,10 +350,16 @@ async function uploadBytes(
 	}
 
 	const response = await fetchImpl(ticket.targetUrl, {
-		method: 'PUT', redirect: 'error',
-		headers: { ...capHeaders, 'content-type': DJ_SETS_ARTIFACT_CONTENT_TYPE },
-		body: blob
-	});
+		method: 'PUT',
+		redirect: 'error',
+		headers: {
+			...capHeaders,
+			'content-type': DJ_SETS_ARTIFACT_CONTENT_TYPE,
+			'content-length': String(source.size)
+		},
+		body: diskSourceStream(source),
+		duplex: 'half'
+	} as RequestInit);
 	if (!response.ok) {
 		const remoteCode = await remoteRefusalCode(response);
 		throw new DjSetsDeliveryError(
@@ -318,6 +372,38 @@ async function uploadBytes(
 		);
 	}
 	return response.status;
+}
+
+async function uploadBytes(
+	fetchImpl: typeof fetch,
+	ticket: UploadTicket,
+	artifact: DjSetsDeliveryArtifact,
+	env: Record<string, string | undefined>
+): Promise<number> {
+	const measured = measuredFiles.get(artifact);
+	const current = await lstat(artifact.path);
+	if (
+		!measured ||
+		!current.isFile() ||
+		current.isSymbolicLink() ||
+		current.size !== measured.size ||
+		current.ino !== measured.ino ||
+		current.dev !== measured.dev ||
+		current.mtimeMs !== measured.mtimeMs ||
+		current.ctimeMs !== measured.ctimeMs
+	) {
+		throw new DjSetsDeliveryError(
+			'dj_sets_delivery_artifact_digest_mismatch',
+			'The artifact changed after hashing and before its upload'
+		);
+	}
+	const source = ricDiskSource(
+		artifact.path,
+		basename(artifact.path),
+		DJ_SETS_ARTIFACT_CONTENT_TYPE,
+		artifact.sha256
+	);
+	return transferDeliverySource(fetchImpl, ticket, artifact, source, env);
 }
 
 /**
