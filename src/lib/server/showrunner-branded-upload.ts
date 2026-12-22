@@ -442,6 +442,47 @@ function preferCanonicalDid(
 	return a || b;
 }
 
+const MAX_ASSIGNMENT_PAGES = 50;
+
+function assignmentRowPrecedence(row: RemoteAssignmentRow): number {
+	if (
+		row.flagged ||
+		row.sourceWithdrawnAt ||
+		row.status === 'source_withdrawn' ||
+		row.status === 'branded_rejected'
+	) {
+		return 5;
+	}
+	if (row.status === 'branded_pending_approval') return 4;
+	if (row.status === 'branded_approved' && row.brandedMediaDid && row.brandedFileHash) return 3;
+	if (
+		row.brandedMediaDid ||
+		row.brandedFileHash ||
+		row.status === 'branded_approved' ||
+		row.status === 'archived' ||
+		row.status === 'completed'
+	) {
+		return 2;
+	}
+	if (row.status === 'in-progress') return 1;
+	return 0;
+}
+
+function mergeEquivalentAssignmentRow(
+	existing: RemoteAssignmentRow,
+	incoming: RemoteAssignmentRow
+): RemoteAssignmentRow {
+	const flagged = Boolean(existing.flagged || incoming.flagged);
+	const sourceWithdrawnAt = existing.sourceWithdrawnAt || incoming.sourceWithdrawnAt || null;
+	const winner =
+		assignmentRowPrecedence(incoming) > assignmentRowPrecedence(existing) ? incoming : existing;
+	return {
+		...winner,
+		...(flagged ? { flagged: true } : {}),
+		...(sourceWithdrawnAt ? { sourceWithdrawnAt } : {})
+	};
+}
+
 export async function fetchAllRemoteAssignments(
 	baseUrl: string,
 	session: StoredDesktopShowrunnerSession,
@@ -454,13 +495,14 @@ export async function fetchAllRemoteAssignments(
 }> {
 	let current = session;
 	const byContentDid = new Map<string, RemoteAssignmentRow>();
+	const seenExactDids = new Set<string>();
 	// Prefer the canonical session DID (verified via /api/session-binding) over
 	// potentially stale legacy `prod.ocmeregistry.com` values on historical assignments.
 	let siteDid: string | null = session.siteDid?.trim() || null;
 	let showrunnerDid: string | null = session.showrunnerDid?.trim() || null;
 	const pageSize = 200;
 
-	for (let page = 0; page < 15; page += 1) {
+	for (let page = 0; page < MAX_ASSIGNMENT_PAGES; page += 1) {
 		const offset = page * pageSize;
 		const url = `${baseUrl}/api/showrunner/assignments?limit=${pageSize}${offset > 0 ? `&offset=${offset}` : ''}`;
 		const res = await showrunnerApiFetch({
@@ -498,12 +540,15 @@ export async function fetchAllRemoteAssignments(
 			}
 			if (row.siteDid) siteDid = preferCanonicalDid(siteDid, row.siteDid);
 			if (row.showrunnerDid) showrunnerDid = preferCanonicalDid(showrunnerDid, row.showrunnerDid);
-			const key = didEquivalenceKey(row.contentDid);
-			if (!key || byContentDid.has(key)) throw new Error('Incomplete assignment pagination.');
-			byContentDid.set(key, row);
+			const exactDid = row.contentDid.trim();
+			const key = didEquivalenceKey(exactDid);
+			if (!key || seenExactDids.has(exactDid)) throw new Error('Incomplete assignment pagination.');
+			seenExactDids.add(exactDid);
+			const existing = byContentDid.get(key);
+			byContentDid.set(key, existing ? mergeEquivalentAssignmentRow(existing, row) : row);
 		}
 		if (rows.length < pageSize) break;
-		if (page === 14) throw new Error('Incomplete assignment pagination.');
+		if (page === MAX_ASSIGNMENT_PAGES - 1) throw new Error('Incomplete assignment pagination.');
 	}
 
 	if (!siteDid && session.siteDid?.trim()) {
