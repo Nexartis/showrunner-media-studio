@@ -348,6 +348,7 @@ export function polishTitle(rawTitle: string, artist: string): string {
 		.replace(/[\u2018\u2019]/gu, "'")
 		.replace(/[\u201C\u201D]/gu, '"')
 		.replace(/\u2026/gu, '...')
+		.replace(/^title\s*:\s*/iu, '')
 		.trim();
 	t = t
 		.replace(/\s*\|\s*[^|]*official\s+music\s+video[^|]*(\|.*)?$/iu, '')
@@ -1165,6 +1166,13 @@ export class ShowrunnerAutopilot {
 
 				const seenUnseenKeys = new Set<string>();
 				const unseen = pending.filter((item) => {
+					if (
+						/\b(?:ocme|musicvideoshow)\s+qa\b|\bmvsqa\d*\b|ocmeco\s+production\s+reattest/iu.test(
+							`${item.title} ${item.creatorName}`
+						)
+					) {
+						return false;
+					}
 					const equivDid = didEquivalenceKey(item.contentDid);
 					if (equivDid && knownDids.has(equivDid)) return false;
 					const k = normalizeTitleCreatorKey(item.title, item.creatorName);
@@ -1511,8 +1519,17 @@ export class ShowrunnerAutopilot {
 						item.decision !== 'held'
 				);
 				if (unbranded.length > 0) {
+					// Only auto-validate fresh (`pending`), previously unreachable (`unavailable`),
+					// or `unverified` items where a curator has now entered a handle. Never churn
+					// `updated_at` every 5 minutes on unchanged `unverified` items awaiting a handle.
 					const needValidate = unbranded.filter(
-						(item) => !['verified', 'needs_review'].includes(item.researchStatus)
+						(item) =>
+							item.researchStatus === 'pending' ||
+							item.researchStatus === 'unavailable' ||
+							(item.researchStatus === 'unverified' &&
+								Boolean(item.label.handle?.trim()) &&
+								Boolean(item.reviewerName?.trim()) &&
+								item.reviewerName !== 'Auto-Pilot')
 					);
 					if (needValidate.length > 0) {
 						await validateBrandingReviews(

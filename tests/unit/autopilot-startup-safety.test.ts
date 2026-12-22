@@ -5,11 +5,12 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ShowrunnerAutopilot } from '../../src/lib/server/showrunner-autopilot';
+import { polishTitle, ShowrunnerAutopilot } from '../../src/lib/server/showrunner-autopilot';
 
 const fixture = vi.hoisted(() => ({
 	catalog: vi.fn(),
 	reviews: vi.fn(() => ({ items: [] as unknown[] })),
+	validate: vi.fn(async () => ({ items: [] as unknown[] })),
 	completion: vi.fn(),
 	save: vi.fn(),
 	render: vi.fn(() => ({ id: 'preview' })),
@@ -32,6 +33,7 @@ vi.mock('../../src/lib/server/branding-service', () => ({
 	listRebrandJobs: () => [],
 	onRebrandJobCompleted: fixture.completion,
 	startRebrandJob: fixture.render,
+	validateBrandingReviews: fixture.validate,
 	resolveEffectiveBrandingPreset: () => 'collection-standard'
 }));
 vi.mock('../../src/lib/server/showrunner-downloads', () => ({
@@ -167,6 +169,36 @@ describe('desktop startup and automatic disk maintenance', () => {
 		expect(fixture.save).not.toHaveBeenCalled();
 		expect(fixture.render).toHaveBeenCalledWith(expect.anything(), [approvedRow.sourceSha256],
 			expect.objectContaining({ includePending: true }));
+	});
+
+	it('does not re-validate unchanged unverified items without a curator handle and strips Title: prefixes', async () => {
+		expect(polishTitle("Title: Bet You're Gonna Tell Me | Official Music Video", 'Pamela Noir')).toBe(
+			"Bet You're Gonna Tell Me"
+		);
+		pilot.updateConfig({
+			autoBrand: true, autoAnalyzeQc: false, autoDeepCatalog: false,
+			autoResearch: false, autoKnowledgeGraphSync: false
+		});
+		const internal = pilot as unknown as { processPendingIntake(): Promise<void> };
+		vi.mocked(internal.processPendingIntake).mockRestore();
+		const unverifiedNoHandle = {
+			sourceSha256: 'd'.repeat(64), saved: true, reviewerName: '',
+			decision: 'pending', storedDecision: 'pending', researchStatus: 'unverified',
+			codec: 'h264', byteLength: 100, brandedPath: null, filePath: 'musicvideoshow.ai/new.mp4',
+			label: { title: 'Obstinate', artist: '@GODSempress007', handle: '', template: 'collection-standard' }
+		};
+		fixture.reviews.mockReturnValue({ items: [unverifiedNoHandle] });
+		await internal.processPendingIntake();
+		expect(fixture.validate).not.toHaveBeenCalled();
+
+		const curatorAddedHandle = {
+			...unverifiedNoHandle,
+			reviewerName: 'Curator',
+			label: { ...unverifiedNoHandle.label, handle: 'X: @GODSempress007' }
+		};
+		fixture.reviews.mockReturnValue({ items: [curatorAddedHandle] });
+		await internal.processPendingIntake();
+		expect(fixture.validate).toHaveBeenCalledWith(expect.anything(), [curatorAddedHandle.sourceSha256]);
 	});
 
 	it('cannot resume or poll in a disabled desktop process', async () => {

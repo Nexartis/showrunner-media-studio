@@ -564,6 +564,20 @@ function requireEligible(originals: Map<string, string> | null, sha: string, can
 	}
 }
 
+/**
+ * Normalize missing spaces after social platform prefixes (`X:@handle` -> `X: @handle`,
+ * including inside multi-handle strings like `X:@a | YT:@b`) so lower-thirds render
+ * cleanly without typos.
+ */
+export function normalizeBrandingHandle(raw: string | undefined): string {
+	const trimmed = String(raw ?? '').trim();
+	if (!trimmed) return '';
+	return trimmed.replace(
+		/\b(X|IG|YT|TikTok|Suno|Udio|YouTube|Instagram|Spotify|FB):(?=@)/gu,
+		'$1: '
+	);
+}
+
 export function saveBrandingReview(
 	runtime: Record<string, unknown>,
 	input: {
@@ -612,7 +626,9 @@ export function saveBrandingReview(
 			422
 		);
 	}
-	if (input.decision === 'approved' && !String(input.handle ?? '').trim()) {
+	const normalizedHandle = normalizeBrandingHandle(input.handle);
+	const normalizedInput = { ...input, handle: normalizedHandle };
+	if (normalizedInput.decision === 'approved' && !normalizedHandle) {
 		throw new BrandingReviewError(
 			'branding_handle_required',
 			'Cannot approve a video for broadcast without a verified creator social handle. Add the creator handle first.',
@@ -623,26 +639,30 @@ export function saveBrandingReview(
 	// connection; the CAS itself owns the revision check and the write.
 	const store = brandingStore();
 	let approvedRender: string | null = null;
-	if (input.decision === 'approved' && input.reviewedRender !== undefined) {
-		const current = store.get(input.sourceSha256);
+	if (normalizedInput.decision === 'approved' && normalizedInput.reviewedRender !== undefined) {
+		const current = store.get(normalizedInput.sourceSha256);
 		const candidate = {
-			sourceSha256: input.sourceSha256,
-			title: input.title.trim(),
-			artist: input.artist.trim(),
-			handle: input.handle?.trim() ?? '',
-			platform: reviewPlatform(input),
-			template: input.template?.trim() || 'collection-standard',
-			contentTags: input.contentTags ? normalizeBrandingContentTags(input.contentTags) : current?.contentTags ?? []
+			sourceSha256: normalizedInput.sourceSha256,
+			title: normalizedInput.title.trim(),
+			artist: normalizedInput.artist.trim(),
+			handle: normalizedHandle,
+			platform: reviewPlatform(normalizedInput),
+			template: normalizedInput.template?.trim() || 'collection-standard',
+			contentTags: normalizedInput.contentTags
+				? normalizeBrandingContentTags(normalizedInput.contentTags)
+				: (current?.contentTags ?? [])
 		};
 		const keys = renderKeys([candidate]);
-		const output = reviewedOutputs(incomingRoot(mediaRoots), keys).get(input.sourceSha256);
-		if (!output || renderId(output) !== input.reviewedRender) {
+		const output = reviewedOutputs(incomingRoot(mediaRoots), keys).get(
+			normalizedInput.sourceSha256
+		);
+		if (!output || renderId(output) !== normalizedInput.reviewedRender) {
 			throw new BrandingReviewError('branding_preview_changed',
 				'The branded preview changed. Reload the label and review the current render before approving.', 409);
 		}
-		approvedRender = input.reviewedRender;
+		approvedRender = normalizedInput.reviewedRender;
 	}
-	const saved = compareAndSetBrandingReview(input, approvedRender);
+	const saved = compareAndSetBrandingReview(normalizedInput, approvedRender);
 	if (saved.handle.trim() && saved.reviewerName !== 'Auto-Pilot') {
 		// Sync single-handle curator edits to the per-creator registry; leave multi-handle
 		// collaboration attributions scoped to this video without polluting solo defaults.
@@ -767,12 +787,22 @@ export async function validateBrandingReviews(
 				Boolean(reg?.primaryHandle) &&
 				Boolean(label.handle.trim()) &&
 				reg!.primaryHandle.trim().toLowerCase() === label.handle.trim().toLowerCase();
-			if (handleMatchesRegistry) {
+			// Also allow a brand-new Showrunner-authenticated submission (no SIGNAL dossier
+			// or DID handle yet) to advance to `needs_review` once a human curator explicitly
+			// enters a social handle, so new creators are never deadlocked in `unverified`.
+			const curatorEnteredHandle =
+				Boolean(item.contentDid) &&
+				Boolean(label.handle.trim()) &&
+				Boolean(saved?.reviewerName?.trim()) &&
+				saved?.reviewerName !== 'Auto-Pilot';
+			if (handleMatchesRegistry || curatorEnteredHandle) {
 				const intakeSourceUrl = item.showrunnerBaseUrl?.trim() || fallbackShowrunnerUrl;
 				valid = {
 					...valid,
 					status: 'needs_review',
-					researchStatus: 'registry_attribution_curator_review',
+					researchStatus: handleMatchesRegistry
+						? 'registry_attribution_curator_review'
+						: 'showrunner_curator_handle_review',
 					sources: [
 						...valid.sources,
 						...(item.contentDid && intakeSourceUrl
@@ -786,11 +816,15 @@ export async function validateBrandingReviews(
 					],
 					conflictNotes: [
 						...valid.conflictNotes,
-						`Matched Creator Attribution Registry (${reg!.primaryHandle}, source: ${reg!.verificationSource}). Compile a SIGNAL dossier for full editorial verification.`
+						handleMatchesRegistry
+							? `Matched Creator Attribution Registry (${reg!.primaryHandle}, source: ${reg!.verificationSource}). Compile a SIGNAL dossier for full editorial verification.`
+							: `Curator-entered handle (${label.handle.trim()}) on Showrunner submission (${item.contentDid}). Compile a SIGNAL dossier for full editorial verification.`
 					],
 					excerpt:
 						valid.excerpt ||
-						`Creator Attribution Registry match for ${reg!.displayName} (${reg!.primaryHandle}).`
+						(handleMatchesRegistry
+							? `Creator Attribution Registry match for ${reg!.displayName} (${reg!.primaryHandle}).`
+							: `Showrunner intake for ${label.artist} with curator-entered handle (${label.handle.trim()}).`)
 				};
 			}
 		}

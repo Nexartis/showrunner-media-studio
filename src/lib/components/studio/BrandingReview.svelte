@@ -459,6 +459,23 @@
 	const selectedDirty = $derived(
 		selectedItem ? baseline[selectedItem.sourceSha256] !== editableSignature(selectedItem) : false
 	);
+	const selectedLabelEdited = $derived.by(() => {
+		if (!selectedItem) return false;
+		const baseRaw = baseline[selectedItem.sourceSha256];
+		if (!baseRaw) return false;
+		try {
+			const baseArr = JSON.parse(baseRaw) as unknown[];
+			return (
+				baseArr[0] !== selectedItem.label.title ||
+				baseArr[1] !== selectedItem.label.artist ||
+				baseArr[2] !== selectedItem.label.handle ||
+				baseArr[3] !== selectedItem.label.platform ||
+				baseArr[4] !== selectedItem.label.template
+			);
+		} catch {
+			return false;
+		}
+	});
 	const busy = $derived(
 		Boolean(
 			savingSha ||
@@ -720,8 +737,12 @@
 		advance = true
 	): Promise<void> {
 		if (savingSha === item.sourceSha256) return;
-		if (decision === 'approved' && !item.brandedPath) {
+		if (decision === 'approved' && (!item.brandedPath || !item.renderId)) {
 			error = 'Render a branded preview before approving for broadcast (click Save & Re-render).';
+			return;
+		}
+		if (decision === 'approved' && selectedItem?.sourceSha256 === item.sourceSha256 && selectedLabelEdited) {
+			error = 'Label text changed — click Save & Re-render so the branded preview matches before approving.';
 			return;
 		}
 		if (decision === 'approved' && !item.label.handle.trim()) {
@@ -1600,6 +1621,14 @@
 							...row,
 							saved: true,
 							decision: data.saved.decision,
+							label: {
+								...row.label,
+								title: data.saved.title ?? row.label.title,
+								artist: data.saved.artist ?? row.label.artist,
+								handle: data.saved.handle ?? row.label.handle,
+								platform: data.saved.platform ?? row.label.platform,
+								template: data.saved.template ?? row.label.template
+							},
 							reviewerName: data.saved.reviewerName ?? row.reviewerName,
 							isPremiere: Boolean(data.saved.isPremiere),
 							contentTags: Array.isArray(data.saved.contentTags) ? data.saved.contentTags : [],
@@ -1655,8 +1684,10 @@
 				}
 				current = refreshed;
 			}
-			// Every replacement must be reviewed before it can be delivered.
-			const targetDecision = current.decision === 'needs_correction' ? 'needs_correction' : 'pending';
+			// Every replacement must be reviewed before it can be delivered; fixing a
+			// `needs_correction` label and re-rendering moves it to `pending` so it is
+			// immediately ready for 1-click approval once the fresh render completes.
+			const targetDecision: BrandingReviewItem['decision'] = 'pending';
 			const savedOk = await saveItem(current, targetDecision);
 			if (!savedOk) return;
 			const response = await fetch('/api/branding/rebrand', {
@@ -1664,8 +1695,7 @@
 				headers: { 'content-type': 'application/json' },
 				body: JSON.stringify({
 					sourceShas: [current.sourceSha256],
-					includePending: targetDecision === 'pending',
-					includeNeedsCorrection: targetDecision === 'needs_correction'
+					includePending: true
 				})
 			});
 			const data = await response.json();
@@ -1673,9 +1703,7 @@
 			job = data.job;
 			pollJob();
 			showToast(
-				targetDecision === 'pending'
-					? `Re-rendering preview for "${current.label.title}" — inspect and click Approve when ready.`
-					: `Re-rendering "${current.label.title}"…`
+				`Re-rendering preview for "${current.label.title}" — inspect and click Approve when ready.`
 			);
 		} catch (cause) {
 			error = cause instanceof Error ? cause.message : String(cause);
@@ -2942,14 +2970,18 @@
 									disabled={savingSha === selectedItem.sourceSha256 ||
 										!selectedResearchReady ||
 										!selectedItem.brandedPath ||
+										!selectedItem.renderId ||
+										selectedLabelEdited ||
 										!selectedItem.label.handle.trim()}
-									title={!selectedItem.brandedPath
-										? 'Render a branded preview before approving for broadcast'
-										: !selectedItem.label.handle.trim()
-											? 'Add a creator social handle before approving for broadcast'
-											: !selectedResearchReady
-												? 'Run SIGNAL validation before approving for broadcast'
-												: 'Approve for broadcast & advance (A)'}
+									title={selectedLabelEdited
+										? 'Click Save & Re-render so the branded preview matches your edits before approving'
+										: !selectedItem.brandedPath || !selectedItem.renderId
+											? 'Render a branded preview before approving for broadcast'
+											: !selectedItem.label.handle.trim()
+												? 'Add a creator social handle before approving for broadcast'
+												: !selectedResearchReady
+													? 'Run SIGNAL validation before approving for broadcast'
+													: 'Approve for broadcast & advance (A)'}
 								>
 									Approve &amp; Next
 								</button>

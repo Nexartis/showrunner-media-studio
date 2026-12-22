@@ -36,6 +36,7 @@ import {
 	closeBrandingStore,
 	getActiveRebrandProtectedPaths,
 	listBrandingReviews,
+	normalizeBrandingHandle,
 	saveBrandingReview,
 	listRebrandJobs,
 	pruneSupersededBrandedOutputs,
@@ -350,6 +351,13 @@ describe('detached worker after Studio exits', () => {
 		writeFileSync(logo, 'different-watermark');
 		vi.stubEnv('SHOWRUNNER_WATERMARK_LOGO_PATH', logo);
 		expect(latest()).toMatchObject({ decision: 'pending', renderId: null });
+	});
+
+	it('normalizes missing space after platform prefix in social handles', () => {
+		expect(normalizeBrandingHandle('X:@denihillation')).toBe('X: @denihillation');
+		expect(normalizeBrandingHandle('X:@first | YT:@second')).toBe('X: @first | YT: @second');
+		expect(normalizeBrandingHandle('YT: @DocRedEyeKC')).toBe('YT: @DocRedEyeKC');
+		expect(normalizeBrandingHandle('')).toBe('');
 	});
 
 	it('scopes the historical logo to paired Soundroom production sessions and honors overrides', () => {
