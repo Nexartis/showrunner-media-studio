@@ -479,7 +479,7 @@ cd Showrunner-MediaStudio-*-linux-*
 									<button type="button" class="copy-btn" data-copy="cmd-macos">Copy</button>
 								</div>
 								<pre><code id="cmd-macos">brew install ffmpeg-full
-git clone https://github.com/Nexartis/showrunner-media-studio.git
+git clone --branch prod https://github.com/Nexartis/showrunner-media-studio.git
 cd showrunner-media-studio
 ./install-studio.sh --site-url https://your-showrunner-domain.example</code></pre>
 							</div>
@@ -558,10 +558,10 @@ cd .\ShowrunnerStudio
 									<span class="code-label">bash · clone &amp; launch studio</span>
 									<button type="button" class="copy-btn" data-copy="cmd-src">Copy</button>
 								</div>
-								<pre><code id="cmd-src">git clone https://github.com/Nexartis/showrunner-media-studio.git
+								<pre><code id="cmd-src">git clone --branch prod https://github.com/Nexartis/showrunner-media-studio.git
 cd showrunner-media-studio
-pnpm install
-pnpm run dev
+corepack pnpm install --frozen-lockfile
+corepack pnpm run dev --host 127.0.0.1 --port 5176 --strictPort
 # Opens local studio at http://127.0.0.1:5176</code></pre>
 							</div>
 						</div>
