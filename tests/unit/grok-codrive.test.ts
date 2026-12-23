@@ -73,6 +73,31 @@ describe('Co-Drive Grok connection', () => {
 		if (hint.source === 'permissions') expect(result.error).not.toMatch(/credits/i);
 	});
 
+	it.each([422, 429, 500, 'network'] as const)(
+		'keeps upstream details private on %s errors',
+		async (status) => {
+			const mock = vi.fn<typeof fetch>(async () => {
+				if (status === 'network') throw new Error(denied.error);
+				return Response.json({ error: { message: denied.error } }, { status });
+			});
+			vi.stubGlobal('fetch', mock);
+			const hub = new AgentOsSessionHub(join(dir, 'agent-os.db'));
+			try {
+				const test = await testAgentBackendConnection({}, dir, mock);
+				const chat = await dispatchConfiguredAgentBackend('Suggest an intro', {}, hub);
+				expect(test.ok).toBe(false);
+				expect(test.error).toContain('Grok request failed');
+				if (status !== 'network') expect(test.error).toContain(String(status));
+				expect(chat.entry?.text).toBe(test.error);
+				expect(JSON.stringify([chat, test, hub.getSnapshot().recentChat])).not.toMatch(
+					/fixture-private|12345|example\.test/
+				);
+			} finally {
+				hub.close();
+			}
+		}
+	);
+
 	it.each([{}, { choices: [{ message: { content: '  ' } }] }])(
 		'rejects an empty successful response',
 		async (body) => {

@@ -340,11 +340,11 @@ describe('detached worker after Studio exits', () => {
 		expect(() => saveBrandingReview(runtime(), input)).toThrow(/preview changed/u);
 	});
 
-	it('preserves legacy pre-approvedRender approvals with verified renders while demoting if watermark changes', () => {
+	it('requires a new review for an unpinned legacy approval without rewriting the stored decision', () => {
 		approve({ sourcePath });
 		detachedRun('completed');
 		const latest = () => listBrandingReviews(runtime()).items[0];
-		expect(latest()).toMatchObject({ decision: 'approved' });
+		expect(latest()).toMatchObject({ decision: 'pending', storedDecision: 'approved' });
 		expect(latest().renderId).toBeTruthy();
 
 		const logo = join(root, 'switched.png');

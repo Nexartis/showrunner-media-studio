@@ -4,9 +4,9 @@
 name: license-context
 on:
   pull_request:
-    branches: [main, dev, prod]
+    branches: [dev, prod]
   push:
-    branches: [main, dev]
+    branches: [dev, prod]
 concurrency:
   group: license-context-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true

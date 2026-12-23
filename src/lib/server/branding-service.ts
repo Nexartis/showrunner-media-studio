@@ -449,14 +449,10 @@ function itemFrom(
 	render: RenderOutput | undefined
 ): BrandingReviewItem {
 	const currentRender = render ? renderId(render) : null;
-	// Preserve legacy pre-approved_render approvals whose current verified render
-	// matches on disk, while still invalidating any item whose verified render is
-	// missing or differs from a recorded approvedRender hash.
-	const renderMismatch =
-		Boolean(saved?.approvedRender) && saved?.approvedRender !== currentRender;
+	// A legacy approval without a render pin still needs an explicit review.
 	const decision =
 		saved?.decision === 'approved' &&
-		(!currentRender || renderMismatch || !APPROVAL_RESEARCH_STATUSES.has(saved.researchStatus))
+		(!currentRender || saved.approvedRender !== currentRender || !APPROVAL_RESEARCH_STATUSES.has(saved.researchStatus))
 			? 'pending'
 			: (saved?.decision ?? 'pending');
 	const dismissedFlags = saved?.dismissedFlags ?? [];

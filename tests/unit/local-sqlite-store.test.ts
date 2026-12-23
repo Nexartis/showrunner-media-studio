@@ -35,6 +35,33 @@ function fileStore(): { store: LocalSqliteControlPlaneStore; path: string } {
 	return { store: createLocalSqliteControlPlaneStore({ path }), path };
 }
 
+// Mirror the store's per-version transactions. Autocommitting every historical
+// DDL statement individually makes the fixture setup depend on disk latency.
+function createHistoricalDatabase(path: string, version: number) {
+	const database = new Database(path);
+	try {
+		database.exec(
+			'CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL) STRICT'
+		);
+		for (const migration of SQLITE_MIGRATIONS.filter((candidate) => candidate.version <= version)) {
+			if (migration.requiresForeignKeysOff) database.pragma('foreign_keys = OFF');
+			database
+				.transaction(() => {
+					database.exec(migration.sql);
+					database
+						.prepare('INSERT INTO schema_migrations VALUES (?, ?, ?)')
+						.run(migration.version, migration.name, 'before');
+				})
+				.immediate();
+			if (migration.requiresForeignKeysOff) database.pragma('foreign_keys = ON');
+		}
+		return database;
+	} catch (error) {
+		database.close();
+		throw error;
+	}
+}
+
 function seeded(store: LocalSqliteControlPlaneStore) {
 	const project = store.createProject({
 		id: 'project-1',
@@ -110,26 +137,7 @@ describe('local SQLite control plane', () => {
 		const root = mkdtempSync(join(tmpdir(), 'media-studio-sqlite-v7-'));
 		roots.push(root);
 		const path = join(root, 'control-plane.db');
-		const database = new Database(path);
-		database.exec(`
-CREATE TABLE schema_migrations (
-  version INTEGER PRIMARY KEY,
-  name TEXT NOT NULL,
-  applied_at TEXT NOT NULL
-) STRICT;
-`);
-		for (const migration of SQLITE_MIGRATIONS.filter((candidate) => candidate.version <= 7)) {
-			if (migration.requiresForeignKeysOff) database.pragma('foreign_keys = OFF');
-			database
-				.transaction(() => {
-					database.exec(migration.sql);
-					database
-						.prepare('INSERT INTO schema_migrations(version, name, applied_at) VALUES (?, ?, ?)')
-						.run(migration.version, migration.name, '2026-09-08T00:00:00.000Z');
-				})
-				.immediate();
-			if (migration.requiresForeignKeysOff) database.pragma('foreign_keys = ON');
-		}
+		const database = createHistoricalDatabase(path, 7);
 		database
 			.prepare(
 				'INSERT INTO fixture_generation_specs(job_id, project_id, brief_revision, prompt, resolution, aspect_ratio, duration_seconds, spec_digest, submission_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
@@ -205,16 +213,7 @@ CREATE TABLE schema_migrations (
 		const root = mkdtempSync(join(tmpdir(), 'media-studio-sqlite-v8-'));
 		roots.push(root);
 		const path = join(root, 'control-plane.db');
-		const database = new Database(path);
-		database.exec(
-			'CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL) STRICT'
-		);
-		for (const migration of SQLITE_MIGRATIONS.filter((candidate) => candidate.version <= 8)) {
-			database.exec(migration.sql);
-			database
-				.prepare('INSERT INTO schema_migrations VALUES (?, ?, ?)')
-				.run(migration.version, migration.name, 'before');
-		}
+		const database = createHistoricalDatabase(path, 8);
 		database
 			.prepare('INSERT INTO projects VALUES (?, ?, ?, ?, ?)')
 			.run('project-v8', 'local', 'Before', 'before', 'before');
@@ -249,18 +248,7 @@ CREATE TABLE schema_migrations (
 		const root = mkdtempSync(join(tmpdir(), 'media-studio-sqlite-v9-'));
 		roots.push(root);
 		const path = join(root, 'control-plane.db');
-		const database = new Database(path);
-		database.exec(
-			'CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL) STRICT'
-		);
-		for (const migration of SQLITE_MIGRATIONS.filter((candidate) => candidate.version <= 9)) {
-			if (migration.requiresForeignKeysOff) database.pragma('foreign_keys = OFF');
-			database.exec(migration.sql);
-			database
-				.prepare('INSERT INTO schema_migrations VALUES (?, ?, ?)')
-				.run(migration.version, migration.name, 'before');
-			if (migration.requiresForeignKeysOff) database.pragma('foreign_keys = ON');
-		}
+		const database = createHistoricalDatabase(path, 9);
 		database
 			.prepare(
 				"INSERT INTO outbox(id, kind, aggregate_type, aggregate_id, idempotency_key, payload_json, status, available_at, created_at) VALUES (?, ?, 'studio-project', ?, ?, '{}', 'pending', ?, ?)"
