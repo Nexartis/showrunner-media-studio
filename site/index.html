@@ -479,7 +479,7 @@ cd Showrunner-MediaStudio-*-linux-*
 									<button type="button" class="copy-btn" data-copy="cmd-macos">Copy</button>
 								</div>
 								<pre><code id="cmd-macos">brew install ffmpeg-full
-git clone https://github.com/Nexartis/showrunner-media-studio.git
+git clone --branch prod https://github.com/Nexartis/showrunner-media-studio.git
 cd showrunner-media-studio
 ./install-studio.sh --site-url https://your-showrunner-domain.example</code></pre>
 							</div>
@@ -543,7 +543,7 @@ cd .\ShowrunnerStudio
 										MIT Source Snapshot (.zip)
 									</a>
 									<a
-										href="https://github.com/Nexartis/showrunner-media-studio/blob/main/CHANGELOG.md"
+										href="https://github.com/Nexartis/showrunner-media-studio/blob/prod/CHANGELOG.md"
 										target="_blank"
 										rel="noopener noreferrer"
 										class="btn btn-sm"
@@ -558,10 +558,10 @@ cd .\ShowrunnerStudio
 									<span class="code-label">bash · clone &amp; launch studio</span>
 									<button type="button" class="copy-btn" data-copy="cmd-src">Copy</button>
 								</div>
-								<pre><code id="cmd-src">git clone https://github.com/Nexartis/showrunner-media-studio.git
+								<pre><code id="cmd-src">git clone --branch prod https://github.com/Nexartis/showrunner-media-studio.git
 cd showrunner-media-studio
-pnpm install
-pnpm run dev
+corepack pnpm install --frozen-lockfile
+corepack pnpm run dev --host 127.0.0.1 --port 5176 --strictPort
 # Opens local studio at http://127.0.0.1:5176</code></pre>
 							</div>
 						</div>
@@ -705,7 +705,7 @@ pnpm run dev
 								</p>
 								<div class="download-actions">
 									<a
-										href="https://github.com/Nexartis/showrunner-media-studio/blob/main/docs/architecture/api-surface.md"
+										href="https://github.com/Nexartis/showrunner-media-studio/blob/prod/docs/architecture/api-surface.md"
 										target="_blank"
 										rel="noopener noreferrer"
 										class="btn btn-sm"
@@ -740,7 +740,7 @@ pnpm run test:mcp:flow</code></pre>
 								</p>
 								<div class="download-actions">
 									<a
-										href="https://github.com/Nexartis/showrunner-media-studio/blob/main/docs/architecture/media-studio-2.0.md"
+										href="https://github.com/Nexartis/showrunner-media-studio/blob/prod/docs/architecture/media-studio-2.0.md"
 										target="_blank"
 										rel="noopener noreferrer"
 										class="btn btn-sm"
@@ -774,7 +774,7 @@ pnpm run deploy:dry-run:quality</code></pre>
 								</p>
 								<div class="download-actions">
 									<a
-										href="https://github.com/Nexartis/showrunner-media-studio/blob/main/CONTRIBUTING.md"
+										href="https://github.com/Nexartis/showrunner-media-studio/blob/prod/CONTRIBUTING.md"
 										target="_blank"
 										rel="noopener noreferrer"
 										class="btn btn-sm"
@@ -879,7 +879,7 @@ pnpm run validate:foundation</code></pre>
 						<ul>
 							<li>
 								<a
-									href="https://github.com/Nexartis/showrunner-media-studio/blob/main/docs/architecture/api-surface.md"
+									href="https://github.com/Nexartis/showrunner-media-studio/blob/prod/docs/architecture/api-surface.md"
 									target="_blank"
 									rel="noopener noreferrer"
 								>
@@ -888,7 +888,7 @@ pnpm run validate:foundation</code></pre>
 							</li>
 							<li>
 								<a
-									href="https://github.com/Nexartis/showrunner-media-studio/blob/main/docs/architecture/media-studio-2.0.md"
+									href="https://github.com/Nexartis/showrunner-media-studio/blob/prod/docs/architecture/media-studio-2.0.md"
 									target="_blank"
 									rel="noopener noreferrer"
 								>
@@ -897,7 +897,7 @@ pnpm run validate:foundation</code></pre>
 							</li>
 							<li>
 								<a
-									href="https://github.com/Nexartis/showrunner-media-studio/blob/main/docs/operations/weekly-broadcast-runbook.md"
+									href="https://github.com/Nexartis/showrunner-media-studio/blob/prod/docs/operations/weekly-broadcast-runbook.md"
 									target="_blank"
 									rel="noopener noreferrer"
 								>
@@ -906,7 +906,7 @@ pnpm run validate:foundation</code></pre>
 							</li>
 							<li>
 								<a
-									href="https://github.com/Nexartis/showrunner-media-studio/blob/main/docs/local-maintenance.md"
+									href="https://github.com/Nexartis/showrunner-media-studio/blob/prod/docs/local-maintenance.md"
 									target="_blank"
 									rel="noopener noreferrer"
 								>
@@ -930,7 +930,7 @@ pnpm run validate:foundation</code></pre>
 							</li>
 							<li>
 								<a
-									href="https://github.com/Nexartis/showrunner-media-studio/blob/main/CONTRIBUTING.md"
+									href="https://github.com/Nexartis/showrunner-media-studio/blob/prod/CONTRIBUTING.md"
 									target="_blank"
 									rel="noopener noreferrer"
 								>
@@ -939,7 +939,7 @@ pnpm run validate:foundation</code></pre>
 							</li>
 							<li>
 								<a
-									href="https://github.com/Nexartis/showrunner-media-studio/blob/main/CODE_OF_CONDUCT.md"
+									href="https://github.com/Nexartis/showrunner-media-studio/blob/prod/CODE_OF_CONDUCT.md"
 									target="_blank"
 									rel="noopener noreferrer"
 								>
@@ -948,7 +948,7 @@ pnpm run validate:foundation</code></pre>
 							</li>
 							<li>
 								<a
-									href="https://github.com/Nexartis/showrunner-media-studio/blob/main/SECURITY.md"
+									href="https://github.com/Nexartis/showrunner-media-studio/blob/prod/SECURITY.md"
 									target="_blank"
 									rel="noopener noreferrer"
 								>

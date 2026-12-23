@@ -1237,6 +1237,12 @@ function scrubSecretFromText(text: string, secret?: string): string {
 	return cleaned.slice(0, 500);
 }
 
+function grokRequestFailure(status?: number): string {
+	return status
+		? `Grok request failed (HTTP ${status}).`
+		: 'Grok request failed. Check your network connection and try again.';
+}
+
 // Grok can return a string error containing a private team URL. Classify access
 // failures without copying upstream text into chat, turn history or Test Live.
 function compatError(
@@ -1260,6 +1266,7 @@ function compatError(
 		}
 		return 'Grok denied access (HTTP 403). Check the API key permissions and team access to the selected model in console.x.ai.';
 	}
+	if (provider === 'xai') return grokRequestFailure(status);
 	const fallback = `${label}${chat ? ' API' : ''} HTTP ${status}`;
 	const text = scrubSecretFromText(typeof detail === 'string' && detail ? detail : fallback, key);
 	return chat ? `${label} error: ${text}` : text;
@@ -1630,7 +1637,7 @@ function buildSystemInstruction(hub: AgentOsSessionHub, activeStationOverride?: 
 		'- master (Master Render & Final Review): inspect mastered builds, verify loudness/transitions/readiness, and prepare final broadcast delivery.',
 		'- signal (Research & SIGNAL Magazine): inspect/search dossiers, run topic/deepening research, review ontology graph, sync verified handles to Brand Review, draft/approve articles, navigate Flipper, and publish issues (`signal_overview`, `signal_search`, `signal_run_topic_research`, `signal_entity_graph`, `signal_sync_handles_to_branding`, `signal_flipper_navigate`, `signal_publish_issue`).',
 		'- settings (Studio Settings & Diagnostics): inspect host/adapter health, backend configuration, and Agent OS MCP status.',
-		'- self_dev (Co-Drive Self-Evolution & App Delivery): inspect/search the studio codebase (`studio_dev_status`, `studio_dev_search_code`, `studio_dev_read_file`), check out an isolated worktree (`studio_dev_checkout_workspace`), apply SPDX-compliant patches (`studio_dev_apply_patch`), run the 5-gate verification battery (`studio_dev_verify`), commit (`studio_dev_commit`), and with operator confirmation open a GitHub PR (`studio_dev_open_pr`) or build, sign, install & relaunch the desktop app (`studio_dev_install_update` / `studio_dev_rollback_update`). NEVER mutate main/dev directly and NEVER open a PR or install without passing `studio_dev_verify`.',
+		'- self_dev (Co-Drive Self-Evolution & App Delivery): inspect/search the studio codebase (`studio_dev_status`, `studio_dev_search_code`, `studio_dev_read_file`), check out an isolated worktree (`studio_dev_checkout_workspace`), apply SPDX-compliant patches (`studio_dev_apply_patch`), run the 5-gate verification battery (`studio_dev_verify`), commit (`studio_dev_commit`), and with operator confirmation open a GitHub PR (`studio_dev_open_pr`) or build, sign, install & relaunch the desktop app (`studio_dev_install_update` / `studio_dev_rollback_update`). NEVER mutate protected branches (dev or prod) directly and NEVER open a PR or install without passing `studio_dev_verify`.',
 		'',
 		'Co-Driving Rules:',
 		'- Call real Studio tools directly instead of guessing inventory, handles, downloads, broadcast history, or QC results.',
@@ -2360,10 +2367,13 @@ async function runOpenAiCompatCoDriveTurn(options: {
 					agentLabel,
 					toolCallsCount,
 					lastReceipt,
-					errorMessage: `${options.providerLabel} request failed: ${scrubSecretFromText(
-						err instanceof Error ? err.message : String(err),
-						options.apiKey
-					)}`
+					errorMessage:
+						options.provider === 'xai'
+							? grokRequestFailure(isClassifiedError(err) ? err.httpStatus : undefined)
+							: `${options.providerLabel} request failed: ${scrubSecretFromText(
+								err instanceof Error ? err.message : String(err),
+								options.apiKey
+							)}`
 				};
 			}
 
@@ -3317,7 +3327,10 @@ export async function testAgentBackendConnection(
 			provider: compatProvider,
 			model: compatModel,
 			latencyMs: Date.now() - startedAt,
-			error: scrubSecretFromText(err instanceof Error ? err.message : String(err), key)
+			error:
+				compatProvider === 'xai'
+					? grokRequestFailure()
+					: scrubSecretFromText(err instanceof Error ? err.message : String(err), key)
 		};
 	}
 }
