@@ -333,7 +333,7 @@ showrunner-studio --status
 ## Working with Co-Drive Self-Evolution
 
 Because \`./setup-source-kit.sh\` initializes a local git repository at the
-release baseline (\`main\` branch), you can point your installed Studio at this
+release baseline (\`prod\` branch), you can point your installed Studio at this
 directory (\`MEDIA_STUDIO_REPO_ROOT=$(pwd)\`) and use Co-Drive's \`studio_dev_*\`
 isolated worktrees, verification gates, and detached self-updates locally.
 
@@ -349,7 +349,7 @@ We love collaborating with Showrunners! Keep this source private (see
    Nexartis partner team so you can push branches and open PRs directly.
 2. **Option B — Export a Verified Patch Bundle:**
    \`\`\`bash
-   git format-patch main..HEAD --stdout > my-improvement.patch
+   git format-patch prod..HEAD --stdout > my-improvement.patch
    \`\`\`
    Upload or summarize your patch in **\`/showrunner/studio\`** so our team can
    review it and onboard you.
@@ -373,8 +373,8 @@ echo "License: Proprietary — Authorized Showrunner Team Local Development Only
 echo ""
 
 if [ ! -d ".git" ]; then
-	echo "-> Initializing local git baseline on branch 'main'..."
-	git init -b main >/dev/null
+	echo "-> Initializing local git baseline on branch 'prod'..."
+	git init -b prod >/dev/null
 	git config user.name "\${GIT_AUTHOR_NAME:-Showrunner Developer}"
 	git config user.email "\${GIT_AUTHOR_EMAIL:-developer@showrunner.local}"
 	git add -A
@@ -446,7 +446,7 @@ What \`./install-studio.sh\` does automatically:
 1. Detects **macOS** or **Omarchy / Arch / Ubuntu Linux** and installs any missing tools:
    - **macOS:** Homebrew (if absent), \`node@22\`, \`pnpm\`, \`deno\`, and \`ffmpeg-full\` (for \`drawtext\`).
    - **Omarchy / Arch Linux:** \`nodejs\`, \`pnpm\`, \`deno\`, \`ffmpeg\`, \`webkit2gtk-4.1\`, \`gtk3\` (respecting existing \`mise\` shims).
-2. Initializes a clean local git baseline on branch \`main\` so \`git diff\`, \`git format-patch\`,
+2. Initializes a clean local git baseline on branch \`prod\` so \`git diff\`, \`git format-patch\`,
    and Co-Drive Self-Evolution (\`studio_dev_*\`) work immediately.
 3. Runs \`pnpm install --frozen-lockfile\` using the offline-vendored \`vendor/nexartis/*.tgz\` SDKs.
 4. Builds and verifies the self-contained \`StudioRuntime\` (\`node scripts/desktop-runtime.mjs --verify\`).
@@ -666,12 +666,12 @@ echo "  ✓ node $(node -v) · pnpm $(pnpm -v) · $(deno --version | head -n 1) 
 echo ""
 echo "== Step 2/4: Initializing local git baseline & installing offline-vendored dependencies =="
 if [ ! -d ".git" ]; then
-	git init -b main >/dev/null
+	git init -b prod >/dev/null
 	git config user.name "\${GIT_AUTHOR_NAME:-Showrunner Developer}"
 	git config user.email "\${GIT_AUTHOR_EMAIL:-developer@showrunner.local}"
 	git add -A
 	git commit -m "chore: baseline Showrunner Media Studio Source Kit ${version} (${headShort})" >/dev/null
-	echo "  ✓ Local git baseline initialized (branch 'main')"
+	echo "  ✓ Local git baseline initialized (branch 'prod')"
 fi
 
 # Keep installs self-contained using vendored ./vendor/nexartis/*.tgz packages

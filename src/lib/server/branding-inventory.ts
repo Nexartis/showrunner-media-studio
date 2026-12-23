@@ -18,7 +18,6 @@ import {
 import { stat } from 'node:fs/promises';
 import { basename, dirname, extname, join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { extractSocialHandles } from '../../../packages/signal-core/src/index';
 import { lookupCreatorAttribution } from './creator-attributions';
 import { classifyContentTemplateAndTags } from './branding-classification';
 import type { BrandingContentTag } from './branding-reviews';
@@ -317,7 +316,10 @@ function readSidecarMeta(filePath: string): SidecarMeta | null {
 	}
 }
 
-function readCachedAnalysis(artifactRoot: string | undefined, sha256: string): BrandingAnalysisSummary | null {
+function readCachedAnalysis(
+	artifactRoot: string | undefined,
+	sha256: string
+): BrandingAnalysisSummary | null {
 	if (!artifactRoot) return null;
 	const recordPath = join(artifactRoot, 'analysis', `${sha256}.json`);
 	if (!existsSync(recordPath)) return null;
@@ -331,7 +333,8 @@ function readCachedAnalysis(artifactRoot: string | undefined, sha256: string): B
 		if (status !== 'clear' && status !== 'needs_review' && status !== 'blocked') return null;
 		return {
 			safetyStatus: status,
-			safetyConfidence: typeof parsed.safety?.confidence === 'number' ? parsed.safety.confidence : null,
+			safetyConfidence:
+				typeof parsed.safety?.confidence === 'number' ? parsed.safety.confidence : null,
 			safetyReasons: Array.isArray(parsed.safety?.reasons)
 				? parsed.safety.reasons.filter((r): r is string => typeof r === 'string')
 				: [],
@@ -436,38 +439,40 @@ function labelFor(
 					if (/^(X|IG|YT|TikTok|Suno|Udio):\s*@/.test(raw)) return raw;
 					return `X: ${raw.startsWith('@') ? raw : `@${raw}`}`;
 				}
-				const attr = lookupCreatorAttribution({
-					artist: String(entry.creator ?? entry.artist ?? ''),
-					creatorDid: sidecar?.creatorDid,
-					creatorEmail: sidecar?.creatorEmail
-				});
+				const attr = lookupCreatorAttribution(
+					{
+						artist: String(entry.creator ?? entry.artist ?? ''),
+						creatorDid: sidecar?.creatorDid,
+						creatorEmail: sidecar?.creatorEmail
+					},
+					undefined,
+					{ trustedOnly: true }
+				);
 				return attr?.primaryHandle ?? '';
 			})(),
 			platform: String(entry.platform ?? 'X').trim() || 'X',
-			template:
-				String(entry.template ?? 'collection-standard').trim() || 'collection-standard'
+			template: String(entry.template ?? 'collection-standard').trim() || 'collection-standard'
 		};
 	}
 	if (sidecar && (sidecar.title || sidecar.creatorName)) {
 		const fallback = inferLabel(fileName);
-		const fromDesc = sidecar.description ? extractSocialHandles(sidecar.description) : [];
-		const fromRegistry = lookupCreatorAttribution({
-			artist: sidecar.creatorName ?? fallback.artist,
-			creatorDid: sidecar.creatorDid,
-			creatorEmail: sidecar.creatorEmail
-		});
+		const fromRegistry = lookupCreatorAttribution(
+			{
+				artist: sidecar.creatorName ?? fallback.artist,
+				creatorDid: sidecar.creatorDid,
+				creatorEmail: sidecar.creatorEmail
+			},
+			undefined,
+			{ trustedOnly: true }
+		);
 		const rawHandle =
-			[
-				sidecar.handles,
-				sidecar.handle,
-				fromDesc[0]?.handle,
-				fromRegistry?.primaryHandle
-			].find((value): value is string => typeof value === 'string' && value.trim().length > 0)?.trim() ??
-			'';
+			[fromRegistry?.primaryHandle, sidecar.handles, sidecar.handle]
+				.find((value): value is string => typeof value === 'string' && value.trim().length > 0)
+				?.trim() ?? '';
 		const handlePrefixPlatform = rawHandle.match(/^(X|IG|YT|TikTok|Suno|Udio):/u)?.[1];
 		const platform =
 			handlePrefixPlatform ||
-			[fromDesc[0]?.platform, fromRegistry?.primaryPlatform, sidecar.platform]
+			[fromRegistry?.primaryPlatform, sidecar.platform]
 				.find((value): value is string => typeof value === 'string' && value.trim().length > 0)
 				?.trim() ||
 			'X';
@@ -485,7 +490,11 @@ function labelFor(
 		};
 	}
 	const inferred = inferLabel(fileName);
-	const fromRegistry = lookupCreatorAttribution({ artist: inferred.artist });
+	const fromRegistry = lookupCreatorAttribution(
+		{ artist: inferred.artist },
+		undefined,
+		{ trustedOnly: true }
+	);
 	if (fromRegistry?.primaryHandle) {
 		return {
 			...inferred,
@@ -523,16 +532,16 @@ export function clearBrandingProbeCache(): void {
 function reusableVideo(value?: ProbeResult): value is ProbeResult {
 	return Boolean(
 		value &&
-			value.error === null &&
-			typeof value.codec === 'string' &&
-			value.codec.length &&
-			(value.audioCodec === null || typeof value.audioCodec === 'string') &&
-			Number.isInteger(value.width) &&
-			Number.isInteger(value.height) &&
-			(value.width ?? 0) > 0 &&
-			(value.height ?? 0) > 0 &&
-			Number.isFinite(value.durationSeconds) &&
-			(value.durationSeconds ?? 0) > 0
+		value.error === null &&
+		typeof value.codec === 'string' &&
+		value.codec.length &&
+		(value.audioCodec === null || typeof value.audioCodec === 'string') &&
+		Number.isInteger(value.width) &&
+		Number.isInteger(value.height) &&
+		(value.width ?? 0) > 0 &&
+		(value.height ?? 0) > 0 &&
+		Number.isFinite(value.durationSeconds) &&
+		(value.durationSeconds ?? 0) > 0
 	);
 }
 
@@ -598,9 +607,7 @@ function probe(filePath: string, size: number, mtimeMs: number): ProbeResult {
 			height: null,
 			codec: null,
 			audioCodec: null,
-			error: timedOut
-				? 'probe_timeout'
-				: result.stderr?.trim().slice(0, 400) || 'probe_failed'
+			error: timedOut ? 'probe_timeout' : result.stderr?.trim().slice(0, 400) || 'probe_failed'
 		};
 	} else {
 		try {
@@ -880,7 +887,11 @@ export function scanIncomingVideos(
 			contextFlags,
 			analysis,
 			modifiedAt: stat.mtime.toISOString(),
-			isTest: /(^invite[_-]|^temp[_-]|^test[_-]|dev[_-]test)/i.test(entry.name),
+			isTest:
+				/(^invite[_-]|^temp[_-]|^test[_-]|dev[_-]test)/i.test(entry.name) ||
+				/\b(?:musicvideoshow|ocme)\s+qa\b|\bmvsqa\d*\b/iu.test(
+					`${entry.name} ${label.title} ${label.artist}`
+				),
 			probeError: probeResult.error,
 			brandedPath: findBrandedPath(root, entry.name, brandedPaths),
 			label

@@ -323,7 +323,9 @@
 				: isAiConnected
 					? backend?.provider === 'nexartis' && isLlmBrainActive
 						? 'Nexartis AI Gateway configured'
-						: 'AI assistant connected'
+						: backend?.provider === 'xai' && isLlmBrainActive
+							? 'Grok API key configured'
+							: 'AI assistant connected'
 					: 'Not connected — choose an AI assistant'
 	);
 
@@ -614,7 +616,7 @@
 						{#if backend?.provider === 'nexartis' && isLlmBrainActive}
 							Nexartis AI Gateway · Text{#if externalAgents.length > 0} + {externalAgents[0].label}{/if}
 						{:else if isLlmBrainActive}
-							Connected · {backendBadgeLabel}{#if externalAgents.length > 0} + {externalAgents[0].label}{/if}
+							{backend?.provider === 'xai' ? 'Configured' : 'Connected'} · {backendBadgeLabel}{#if externalAgents.length > 0} + {externalAgents[0].label}{/if}
 						{:else if externalAgents.length > 0}
 							Connected · {externalAgents.map((a) => a.label).join(', ')}
 						{:else}

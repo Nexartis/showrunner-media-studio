@@ -36,6 +36,7 @@ import {
 	closeBrandingStore,
 	getActiveRebrandProtectedPaths,
 	listBrandingReviews,
+	normalizeBrandingHandle,
 	saveBrandingReview,
 	listRebrandJobs,
 	pruneSupersededBrandedOutputs,
@@ -337,6 +338,26 @@ describe('detached worker after Studio exits', () => {
 		vi.stubEnv('SHOWRUNNER_WATERMARK_LOGO_PATH', logo);
 		expect(latest()).toMatchObject({ decision: 'pending', renderId: null });
 		expect(() => saveBrandingReview(runtime(), input)).toThrow(/preview changed/u);
+	});
+
+	it('requires a new review for an unpinned legacy approval without rewriting the stored decision', () => {
+		approve({ sourcePath });
+		detachedRun('completed');
+		const latest = () => listBrandingReviews(runtime()).items[0];
+		expect(latest()).toMatchObject({ decision: 'pending', storedDecision: 'approved' });
+		expect(latest().renderId).toBeTruthy();
+
+		const logo = join(root, 'switched.png');
+		writeFileSync(logo, 'different-watermark');
+		vi.stubEnv('SHOWRUNNER_WATERMARK_LOGO_PATH', logo);
+		expect(latest()).toMatchObject({ decision: 'pending', renderId: null });
+	});
+
+	it('normalizes missing space after platform prefix in social handles', () => {
+		expect(normalizeBrandingHandle('X:@denihillation')).toBe('X: @denihillation');
+		expect(normalizeBrandingHandle('X:@first | YT:@second')).toBe('X: @first | YT: @second');
+		expect(normalizeBrandingHandle('YT: @DocRedEyeKC')).toBe('YT: @DocRedEyeKC');
+		expect(normalizeBrandingHandle('')).toBe('');
 	});
 
 	it('scopes the historical logo to paired Soundroom production sessions and honors overrides', () => {

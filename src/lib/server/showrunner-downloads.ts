@@ -30,7 +30,6 @@ import {
 	didEquivalenceKey,
 	encodeContentDidForFileName
 } from '../did/ocme-did';
-import { extractSocialHandles } from '../../../packages/signal-core/src/index';
 import {
 	absorbDesktopSetCookieRotation,
 	ensureFreshDesktopSession,
@@ -1611,7 +1610,6 @@ export class ShowrunnerDownloadManager {
 		try {
 			const metaPath = `${finalPath}.meta.json`;
 			const tmpPath = `${metaPath}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`;
-			const extracted = job.description ? extractSocialHandles(job.description) : [];
 			writeFileSync(
 				tmpPath,
 				`${JSON.stringify(
@@ -1624,8 +1622,8 @@ export class ShowrunnerDownloadManager {
 						creatorEmail: job.creatorEmail,
 						creatorDid: job.creatorDid || '',
 						description: job.description || '',
-						handle: extracted[0]?.handle || '',
-						platform: extracted[0]?.platform || 'X',
+						handle: '',
+						platform: 'X',
 						genre: job.genre,
 						...(job.keywords?.length ? { keywords: job.keywords } : {}),
 						showrunnerBaseUrl: job.showrunnerBaseUrl,

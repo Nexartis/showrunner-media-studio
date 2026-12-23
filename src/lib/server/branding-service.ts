@@ -62,6 +62,8 @@ export interface BrandingReviewItem extends BrandingInventoryItem {
 	/** Digest from the completed worker receipt. Recheck just before delivery. */
 	brandedSha256?: string | null;
 	renderId?: string | null;
+	/** Persisted SQLite decision before render-verification projection. */
+	storedDecision?: BrandingDecision | null;
 	saved: boolean;
 	decision: BrandingDecision;
 	researchStatus: BrandingResearchStatus;
@@ -447,9 +449,12 @@ function itemFrom(
 	render: RenderOutput | undefined
 ): BrandingReviewItem {
 	const currentRender = render ? renderId(render) : null;
-	const decision = saved?.decision === 'approved' &&
+	// A legacy approval without a render pin still needs an explicit review.
+	const decision =
+		saved?.decision === 'approved' &&
 		(!currentRender || saved.approvedRender !== currentRender || !APPROVAL_RESEARCH_STATUSES.has(saved.researchStatus))
-		? 'pending' : saved?.decision ?? 'pending';
+			? 'pending'
+			: (saved?.decision ?? 'pending');
 	const dismissedFlags = saved?.dismissedFlags ?? [];
 	const dismissedSet = new Set<string>(dismissedFlags);
 	const contextFlags = (inventory.contextFlags ?? []).filter((flag) => !dismissedSet.has(flag));
@@ -459,13 +464,14 @@ function itemFrom(
 		brandedPath: render?.outputFile ?? null,
 		brandedSha256: render?.sha256 ?? null,
 		renderId: currentRender,
+		storedDecision: saved?.decision ?? null,
 		label: saved
 			? {
 					title: saved.title,
 					artist: saved.artist,
 					handle: saved.handle,
 					platform: saved.platform,
-					template: saved.template
+					template: saved.template === 'soundroom-standard' ? 'collection-standard' : saved.template
 				}
 			: inventory.label,
 		saved: Boolean(saved),
@@ -526,9 +532,11 @@ export function listBrandingReviews(runtime: Record<string, unknown> = {}): Bran
 
 // A restored database may refer to old files, audio-only masters, or to an OCME
 // twin. Only the current, eligible original may receive a label or a render.
+// Pass `brandedPaths: new Map()` to match `listBrandingReviews`'s exact dedupe
+// winner whenever byte-identical uploads exist across two intake date folders.
 function eligibleOriginals(root: string) {
 	if (!directorManaged()) return null;
-	const inventory = scanIncomingVideos(root);
+	const inventory = scanIncomingVideos(root, { brandedPaths: new Map() });
 	return new Map(
 		inventory.items.map((row) => {
 			let canonical = row.filePath;
@@ -550,6 +558,20 @@ function requireEligible(originals: Map<string, string> | null, sha: string, can
 			422
 		);
 	}
+}
+
+/**
+ * Normalize missing spaces after social platform prefixes (`X:@handle` -> `X: @handle`,
+ * including inside multi-handle strings like `X:@a | YT:@b`) so lower-thirds render
+ * cleanly without typos.
+ */
+export function normalizeBrandingHandle(raw: string | undefined): string {
+	const trimmed = String(raw ?? '').trim();
+	if (!trimmed) return '';
+	return trimmed.replace(
+		/\b(X|IG|YT|TikTok|Suno|Udio|YouTube|Instagram|Spotify|FB):(?=@)/gu,
+		'$1: '
+	);
 }
 
 export function saveBrandingReview(
@@ -600,7 +622,9 @@ export function saveBrandingReview(
 			422
 		);
 	}
-	if (input.decision === 'approved' && !String(input.handle ?? '').trim()) {
+	const normalizedHandle = normalizeBrandingHandle(input.handle);
+	const normalizedInput = { ...input, handle: normalizedHandle };
+	if (normalizedInput.decision === 'approved' && !normalizedHandle) {
 		throw new BrandingReviewError(
 			'branding_handle_required',
 			'Cannot approve a video for broadcast without a verified creator social handle. Add the creator handle first.',
@@ -611,28 +635,32 @@ export function saveBrandingReview(
 	// connection; the CAS itself owns the revision check and the write.
 	const store = brandingStore();
 	let approvedRender: string | null = null;
-	if (input.decision === 'approved' && input.reviewedRender !== undefined) {
-		const current = store.get(input.sourceSha256);
+	if (normalizedInput.decision === 'approved' && normalizedInput.reviewedRender !== undefined) {
+		const current = store.get(normalizedInput.sourceSha256);
 		const candidate = {
-			sourceSha256: input.sourceSha256,
-			title: input.title.trim(),
-			artist: input.artist.trim(),
-			handle: input.handle?.trim() ?? '',
-			platform: reviewPlatform(input),
-			template: input.template?.trim() || 'collection-standard',
-			contentTags: input.contentTags ? normalizeBrandingContentTags(input.contentTags) : current?.contentTags ?? []
+			sourceSha256: normalizedInput.sourceSha256,
+			title: normalizedInput.title.trim(),
+			artist: normalizedInput.artist.trim(),
+			handle: normalizedHandle,
+			platform: reviewPlatform(normalizedInput),
+			template: normalizedInput.template?.trim() || 'collection-standard',
+			contentTags: normalizedInput.contentTags
+				? normalizeBrandingContentTags(normalizedInput.contentTags)
+				: (current?.contentTags ?? [])
 		};
 		const keys = renderKeys([candidate]);
-		const output = reviewedOutputs(incomingRoot(mediaRoots), keys).get(input.sourceSha256);
-		if (!output || renderId(output) !== input.reviewedRender) {
+		const output = reviewedOutputs(incomingRoot(mediaRoots), keys).get(
+			normalizedInput.sourceSha256
+		);
+		if (!output || renderId(output) !== normalizedInput.reviewedRender) {
 			throw new BrandingReviewError('branding_preview_changed',
 				'The branded preview changed. Reload the label and review the current render before approving.', 409);
 		}
-		approvedRender = input.reviewedRender;
+		approvedRender = normalizedInput.reviewedRender;
 	}
-	const saved = compareAndSetBrandingReview(input, approvedRender);
-	if (saved.handle.trim()) {
-		// Sync single-handle edits to the per-creator registry; leave multi-handle
+	const saved = compareAndSetBrandingReview(normalizedInput, approvedRender);
+	if (saved.handle.trim() && saved.reviewerName !== 'Auto-Pilot') {
+		// Sync single-handle curator edits to the per-creator registry; leave multi-handle
 		// collaboration attributions scoped to this video without polluting solo defaults.
 		const singleHandle = saved.handle.trim().match(
 			/^(X|IG|YT|TikTok|Suno|Udio):\s*@[A-Za-z0-9_.-]{1,40}$/u
@@ -643,8 +671,8 @@ export function saveBrandingReview(
 					displayName: saved.artist,
 					handle: saved.handle.trim(),
 					platform: singleHandle[1],
-					verificationSource: saved.reviewerName === 'Auto-Pilot' ? 'signal' : 'curator',
-					overwriteCurator: saved.reviewerName !== 'Auto-Pilot'
+					verificationSource: 'curator',
+					overwriteCurator: true
 				});
 			} catch {
 				// Registry sync is best-effort and never blocks a saved label review.
@@ -743,20 +771,34 @@ export async function validateBrandingReviews(
 			// When a creator's handle is already verified in the Creator Attribution
 			// Registry, allow curator review & branding without fabricating a SIGNAL
 			// `verified` dossier claim.
-			const reg = lookupCreatorAttribution({
-				artist: label.artist,
-				creatorDid: item.creatorDid || undefined
-			});
+			const reg = lookupCreatorAttribution(
+				{
+					artist: label.artist,
+					creatorDid: item.creatorDid || undefined
+				},
+				undefined,
+				{ trustedOnly: true }
+			);
 			const handleMatchesRegistry =
 				Boolean(reg?.primaryHandle) &&
 				Boolean(label.handle.trim()) &&
 				reg!.primaryHandle.trim().toLowerCase() === label.handle.trim().toLowerCase();
-			if (handleMatchesRegistry) {
+			// Also allow a brand-new Showrunner-authenticated submission (no SIGNAL dossier
+			// or DID handle yet) to advance to `needs_review` once a human curator explicitly
+			// enters a social handle, so new creators are never deadlocked in `unverified`.
+			const curatorEnteredHandle =
+				Boolean(item.contentDid) &&
+				Boolean(label.handle.trim()) &&
+				Boolean(saved?.reviewerName?.trim()) &&
+				saved?.reviewerName !== 'Auto-Pilot';
+			if (handleMatchesRegistry || curatorEnteredHandle) {
 				const intakeSourceUrl = item.showrunnerBaseUrl?.trim() || fallbackShowrunnerUrl;
 				valid = {
 					...valid,
 					status: 'needs_review',
-					researchStatus: 'registry_attribution_curator_review',
+					researchStatus: handleMatchesRegistry
+						? 'registry_attribution_curator_review'
+						: 'showrunner_curator_handle_review',
 					sources: [
 						...valid.sources,
 						...(item.contentDid && intakeSourceUrl
@@ -770,11 +812,15 @@ export async function validateBrandingReviews(
 					],
 					conflictNotes: [
 						...valid.conflictNotes,
-						`Matched Creator Attribution Registry (${reg!.primaryHandle}, source: ${reg!.verificationSource}). Compile a SIGNAL dossier for full editorial verification.`
+						handleMatchesRegistry
+							? `Matched Creator Attribution Registry (${reg!.primaryHandle}, source: ${reg!.verificationSource}). Compile a SIGNAL dossier for full editorial verification.`
+							: `Curator-entered handle (${label.handle.trim()}) on Showrunner submission (${item.contentDid}). Compile a SIGNAL dossier for full editorial verification.`
 					],
 					excerpt:
 						valid.excerpt ||
-						`Creator Attribution Registry match for ${reg!.displayName} (${reg!.primaryHandle}).`
+						(handleMatchesRegistry
+							? `Creator Attribution Registry match for ${reg!.displayName} (${reg!.primaryHandle}).`
+							: `Showrunner intake for ${label.artist} with curator-entered handle (${label.handle.trim()}).`)
 				};
 			}
 		}
@@ -1346,8 +1392,20 @@ export function startRebrandJob(
 	const skippedOutsideRoots: BrandingReviewRecord[] = [];
 	const skippedIneligible: BrandingReviewRecord[] = [];
 	for (const row of approved) {
-		const candidate = isAbsolute(row.sourcePath) ? row.sourcePath : resolve(root, row.sourcePath);
-		const containment = checkContainment(candidate, mediaRoots.roots);
+		let candidate = isAbsolute(row.sourcePath) ? row.sourcePath : resolve(root, row.sourcePath);
+		let containment = checkContainment(candidate, mediaRoots.roots);
+		const livePath = originals?.get(row.sourceSha256);
+		if (
+			livePath &&
+			existsSync(livePath) &&
+			(!containment.allowed ||
+				!containment.canonical ||
+				!existsSync(containment.canonical) ||
+				containment.canonical.normalize('NFC') !== livePath.normalize('NFC'))
+		) {
+			candidate = livePath;
+			containment = checkContainment(candidate, mediaRoots.roots);
+		}
 		if (!containment.allowed || !containment.canonical || !existsSync(containment.canonical)) {
 			skippedOutsideRoots.push(row);
 			continue;

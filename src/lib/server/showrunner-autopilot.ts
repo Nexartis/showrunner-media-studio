@@ -7,14 +7,13 @@
 // SIGNAL/metadata validation, and renders default collection-standard branded
 // copies so every new submission is immediately ready for curator review.
 
-import { directorManaged } from './director-guard';
+import { directorManaged, shouldAutopilotBrandAimv } from './director-guard';
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { workingStorageAvailable, STORAGE_OFFLINE } from './working-storage.ts';
 import { didEquivalenceKey } from '../did/ocme-did';
 import {
 	createOrFindTopic,
-	extractSocialHandles,
 	normalizeSubjectKey,
 	runTopicResearch
 } from '@nexartis/signal-core';
@@ -32,12 +31,8 @@ import {
 	startRebrandJob,
 	validateBrandingReviews
 } from './branding-service';
-import {
-	lookupCreatorAttribution,
-	rankSocialHandles,
-	syncAttributionsFromSignalDb,
-	upsertCreatorAttribution
-} from './creator-attributions';
+import { lookupCreatorAttribution, upsertCreatorAttribution } from './creator-attributions';
+import { resolveCreatorSocialsFromDid } from './did-social-resolver';
 import {
 	readStoredDesktopSession,
 	resolveConfiguredSources,
@@ -45,7 +40,6 @@ import {
 } from './local-showrunner-session';
 import {
 	clearResearchValidationCache,
-	extractSocialHandleFromBody,
 	isEmbeddedSignalMode,
 	resolveExaApiKey
 } from './research-validation';
@@ -298,7 +292,7 @@ function sanitizeConfig(raw: Partial<AutopilotConfig> | null | undefined): Autop
 		autoResearch:
 			typeof raw?.autoResearch === 'boolean' ? raw.autoResearch : DEFAULT_CONFIG.autoResearch,
 		autoBrand: managed
-			? false
+			? shouldAutopilotBrandAimv()
 			: typeof raw?.autoBrand === 'boolean'
 				? raw.autoBrand
 				: DEFAULT_CONFIG.autoBrand,
@@ -354,6 +348,7 @@ export function polishTitle(rawTitle: string, artist: string): string {
 		.replace(/[\u2018\u2019]/gu, "'")
 		.replace(/[\u201C\u201D]/gu, '"')
 		.replace(/\u2026/gu, '...')
+		.replace(/^title\s*:\s*/iu, '')
 		.trim();
 	t = t
 		.replace(/\s*\|\s*[^|]*official\s+music\s+video[^|]*(\|.*)?$/iu, '')
@@ -592,26 +587,6 @@ export class ShowrunnerAutopilot {
 				if (job.localPath && job.sha256) {
 					rememberDownloadHash(job.localPath, job.bytesDownloaded, job.sha256);
 				}
-				// Harvest creator social handles even for manual downloads when remote polling is paused
-				if (job.description?.trim()) {
-					const extracted = rankSocialHandles(extractSocialHandles(job.description));
-					if (extracted.length > 0) {
-						try {
-							upsertCreatorAttribution({
-								displayName: job.creatorName,
-								creatorDid: job.creatorDid,
-								creatorEmail: job.creatorEmail,
-								handle: extracted[0].handle,
-								platform: extracted[0].platform,
-								allHandles: extracted,
-								verificationSource: 'submission',
-								overwriteCurator: false
-							});
-						} catch {
-							// Best-effort attribution harvest
-						}
-					}
-				}
 				// Always chain local QC/Research/Auto-Brand/Deep Intelligence after a completed download
 				// when any local automation stage is enabled, even if remote polling is paused.
 				if (
@@ -619,7 +594,7 @@ export class ShowrunnerAutopilot {
 					!this.config.autoDeepCatalog &&
 					!this.config.autoKnowledgeGraphSync &&
 					!this.config.autoResearch &&
-					!this.config.autoBrand
+					!this.effectiveAutoBrand()
 				) {
 					return;
 				}
@@ -742,7 +717,8 @@ export class ShowrunnerAutopilot {
 			autoDeletePublishedWheels: this.config.autoDeletePublishedWheels,
 			localBrandedCacheLimitGb: this.config.localBrandedCacheLimitGb,
 			protectedPaths: this.collectActiveProtectedPaths(),
-			stillSafe: () => canSweepCompilerOutput(outDir) && this.collectActiveProtectedPaths().length === 0,
+			stillSafe: () =>
+				canSweepCompilerOutput(outDir) && this.collectActiveProtectedPaths().length === 0,
 			dryRun: preview
 		});
 		if (!result.dryRun && result.freedBytes > 0) {
@@ -1038,10 +1014,19 @@ export class ShowrunnerAutopilot {
 		return summary;
 	}
 
+	private effectiveAutoBrand(): boolean {
+		return directorManaged() ? shouldAutopilotBrandAimv() : this.config.autoBrand;
+	}
+
 	getSnapshot(): AutopilotSnapshot {
+		const managed = directorManaged();
 		return {
-			config: { ...this.config },
-			directorManaged: directorManaged(),
+			config: {
+				...this.config,
+				autoBrand: managed ? shouldAutopilotBrandAimv() : this.config.autoBrand,
+				autoUploadBranded: managed ? false : this.config.autoUploadBranded
+			},
+			directorManaged: managed,
 			state: this.state,
 			currentStage: this.currentStage,
 			running: this.running,
@@ -1061,7 +1046,8 @@ export class ShowrunnerAutopilot {
 		if (
 			process.env.MEDIA_STUDIO_DISABLE_AUTOPILOT === '1' ||
 			(trigger !== 'manual' && !this.config.enabled)
-		) return this.getSnapshot();
+		)
+			return this.getSnapshot();
 		if (await this.storageBlocked()) return this.getSnapshot();
 		if (this.running) {
 			// Never silently drop a scheduled/manual poll while heavy maintenance is running
@@ -1180,6 +1166,13 @@ export class ShowrunnerAutopilot {
 
 				const seenUnseenKeys = new Set<string>();
 				const unseen = pending.filter((item) => {
+					if (
+						/\b(?:ocme|musicvideoshow)\s+qa\b|\bmvsqa\d*\b|ocmeco\s+production\s+reattest/iu.test(
+							`${item.title} ${item.creatorName}`
+						)
+					) {
+						return false;
+					}
 					const equivDid = didEquivalenceKey(item.contentDid);
 					if (equivDid && knownDids.has(equivDid)) return false;
 					const k = normalizeTitleCreatorKey(item.title, item.creatorName);
@@ -1202,23 +1195,6 @@ export class ShowrunnerAutopilot {
 							'download',
 							`Auto-resumed ${resumed} paused/interrupted download(s) now that Showrunner auth is active.`
 						);
-					}
-				}
-				// Harvest any creator social links present in live Showrunner/OCMECO submission descriptions
-				for (const item of live.items) {
-					if (!item.description?.trim()) continue;
-					const extracted = rankSocialHandles(extractSocialHandles(item.description));
-					if (extracted.length > 0) {
-						upsertCreatorAttribution({
-							displayName: item.creatorName,
-							creatorDid: item.creatorDid,
-							creatorEmail: item.creatorEmail,
-							handle: extracted[0].handle,
-							platform: extracted[0].platform,
-							allHandles: extracted,
-							verificationSource: 'submission',
-							overwriteCurator: false
-						});
 					}
 				}
 
@@ -1338,15 +1314,10 @@ export class ShowrunnerAutopilot {
 				}
 			}
 
-			// Step B: Sync existing SIGNAL dossier handles into Creator Attribution Registry
-			// and run bounded Research Monster (max 2 creators/tick) ONLY for genuinely unresearched creators
+			// Step B: Run bounded Research Monster (max 2 creators/tick) for editorial creator dossiers
+			// ONLY — never inject unverified SIGNAL web guesses into social branding handles.
 			if (this.config.autoResearch && isEmbeddedSignalMode()) {
 				this.currentStage = 'research';
-				try {
-					await syncAttributionsFromSignalDb();
-				} catch {
-					// Best-effort sync before running new topic research
-				}
 				const generic = new Set(['aimvs creator', 'aimvs', 'unknown', 'unknown artist', 'creator']);
 				const runtime = await getEmbeddedSignalRuntime();
 				const providerEnv = await resolveSignalProviderEnv();
@@ -1449,56 +1420,6 @@ export class ShowrunnerAutopilot {
 						researchedTotalThisTick += 1;
 						this.kgSyncDirty = true;
 						this.stats.creatorsResearched += 1;
-
-						// Feed newly discovered handle into the Creator Attribution Registry & review item
-						const discoveredHandle = detail.extractedHandles[0];
-						if (discoveredHandle) {
-							upsertCreatorAttribution({
-								displayName: artist,
-								handle: discoveredHandle.handle,
-								platform: discoveredHandle.platform,
-								allHandles: detail.extractedHandles,
-								verificationSource: 'signal',
-								overwriteCurator: false
-							});
-							// Never overwrite a human curator's saved label/title/template/decision
-							const humanSaved =
-								item.saved &&
-								Boolean(item.reviewerName?.trim()) &&
-								item.reviewerName !== 'Auto-Pilot';
-							if (!item.label.handle && !humanSaved) {
-								const title = polishTitle(item.label.title, artist);
-								const classified = classifyContentTemplateAndTags({
-									title,
-									fileName: item.fileName,
-									durationSeconds: item.durationSeconds,
-									genre: item.genre,
-									description: item.description,
-									keywords: item.keywords,
-									existingTemplate: item.label.template,
-									existingContentTags: item.contentTags,
-									defaultPreset: this.config.defaultPreset
-								});
-								try {
-									saveBrandingReview(runtimeEnv, {
-										sourceSha256: item.sourceSha256,
-										sourcePath: item.filePath,
-										title,
-										artist,
-										handle: discoveredHandle.handle,
-										platform: discoveredHandle.platform,
-										template: classified.template,
-										contentTags: classified.contentTags,
-										decision: item.decision,
-										note: item.note,
-										reviewerName: 'Auto-Pilot',
-										expectedUpdatedAt: item.updatedAt
-									});
-								} catch {
-									// Skip if concurrently modified
-								}
-							}
-						}
 					} catch (err) {
 						const info = classifyNetworkError(err);
 						this.researchCooldown.recordFailure(key, info.disposition, info.message);
@@ -1520,11 +1441,73 @@ export class ShowrunnerAutopilot {
 				}
 			}
 
+			// Step B1.5: Resolve authoritative creator social media handles directly from
+			// each creator's OCME DID document (`creatorData.socialMedia`). When a creator
+			// DID has no social media entries, clear any stale untrusted guesses so the
+			// handle stays blank for manual operator entry or "Find Handle".
+			const downloadJobsForDid = getShowrunnerDownloadManager().getSnapshot().jobs ?? [];
+			const resolveItemCreatorDid = (item: {
+				creatorDid?: string | null;
+				contentDid?: string | null;
+				label: { artist: string };
+			}): string => {
+				if (item.creatorDid?.trim()) return item.creatorDid.trim();
+				const itemContentEquiv = item.contentDid ? didEquivalenceKey(item.contentDid) : '';
+				const normArtist = normalizeSubjectKey(item.label.artist || '');
+				const match = downloadJobsForDid.find(
+					(j) =>
+						Boolean(j.creatorDid?.trim()) &&
+						((itemContentEquiv &&
+							j.contentDid &&
+							didEquivalenceKey(j.contentDid) === itemContentEquiv) ||
+							(normArtist && normalizeSubjectKey(j.creatorName || '') === normArtist))
+				);
+				return match?.creatorDid?.trim() ?? '';
+			};
+
+			const didToResolve = new Map<string, { creatorDid: string; displayName: string }>();
+			for (const item of real) {
+				if (item.decision === 'held') continue;
+				if (!isBrandedTemplateMismatched(item)) continue;
+				const creatorDid = resolveItemCreatorDid(item);
+				if (!creatorDid || didToResolve.has(creatorDid)) continue;
+				didToResolve.set(creatorDid, {
+					creatorDid,
+					displayName: polishArtist(item.label.artist) || item.label.artist.trim()
+				});
+			}
+			for (const entry of didToResolve.values()) {
+				const didRes = await resolveCreatorSocialsFromDid(entry.creatorDid);
+				if (didRes.status === 'resolved_with_handles') {
+					upsertCreatorAttribution({
+						displayName: entry.displayName || didRes.creatorName,
+						creatorDid: entry.creatorDid,
+						handle: didRes.primaryHandle,
+						platform: didRes.primaryPlatform,
+						allHandles: didRes.allHandles,
+						sourceUrl: didRes.resolvedUrl ?? undefined,
+						verificationSource: 'did',
+						overwriteCurator: false
+					});
+				} else if (didRes.status === 'resolved_empty') {
+					upsertCreatorAttribution({
+						displayName: entry.displayName || didRes.creatorName,
+						creatorDid: entry.creatorDid,
+						handle: '',
+						allHandles: [],
+						sourceUrl: didRes.resolvedUrl ?? undefined,
+						verificationSource: 'did',
+						overwriteCurator: false,
+						clearUntrustedWhenEmpty: true
+					});
+				}
+			}
+
 			// Step B2 & Step C: Auto-validate and render unbranded previews when enabled and no rebrand job is running
 			let itemsForIntelligence = current.items;
 			const jobs = listRebrandJobs();
 			const hasRunningRebrand = jobs.some((job) => job.status === 'running');
-			if (!safeCodriveOnly && this.config.autoBrand && !hasRunningRebrand) {
+			if (!safeCodriveOnly && this.effectiveAutoBrand() && !hasRunningRebrand) {
 				const refreshed = listBrandingReviews(runtimeEnv);
 				itemsForIntelligence = refreshed.items;
 				const unbranded = refreshed.items.filter(
@@ -1536,8 +1519,17 @@ export class ShowrunnerAutopilot {
 						item.decision !== 'held'
 				);
 				if (unbranded.length > 0) {
+					// Only auto-validate fresh (`pending`), previously unreachable (`unavailable`),
+					// or `unverified` items where a curator has now entered a handle. Never churn
+					// `updated_at` every 5 minutes on unchanged `unverified` items awaiting a handle.
 					const needValidate = unbranded.filter(
-						(item) => !['verified', 'needs_review'].includes(item.researchStatus)
+						(item) =>
+							item.researchStatus === 'pending' ||
+							item.researchStatus === 'unavailable' ||
+							(item.researchStatus === 'unverified' &&
+								Boolean(item.label.handle?.trim()) &&
+								Boolean(item.reviewerName?.trim()) &&
+								item.reviewerName !== 'Auto-Pilot')
 					);
 					if (needValidate.length > 0) {
 						await validateBrandingReviews(
@@ -1563,6 +1555,20 @@ export class ShowrunnerAutopilot {
 						}
 						if (!['verified', 'needs_review'].includes(item.researchStatus)) continue;
 
+						// Never downgrade or overwrite a previously approved or held review in SQLite,
+						// even if its reviewerName was 'Auto-Pilot' or blank, or if listBrandingReviews
+						// temporarily projected it as pending while awaiting a re-render.
+						const persistedDecision = item.storedDecision ?? item.decision;
+						if (persistedDecision === 'held') {
+							continue;
+						}
+						if (persistedDecision === 'approved') {
+							if (item.label.handle?.trim()) {
+								readyToBrandShas.push(item.sourceSha256);
+							}
+							continue;
+						}
+
 						// Respect human curator saves: never rewrite a human-saved title, artist, template, or decision.
 						// Note: validateBrandingReviews persists research_status with empty reviewerName + pending decision,
 						// which is NOT a human save.
@@ -1583,26 +1589,28 @@ export class ShowrunnerAutopilot {
 
 						const artist = polishArtist(item.label.artist) || 'AIMVS Creator';
 						const title = polishTitle(item.label.title, artist);
-						const fromRegistry = lookupCreatorAttribution({
-							artist,
-							creatorDid: item.creatorDid || undefined
-						});
-						const fromResearch =
-							!item.label.handle && item.research?.excerpt
-								? extractSocialHandleFromBody(item.research.excerpt)
-								: null;
-						const handle =
-							item.label.handle || fromRegistry?.primaryHandle || fromResearch?.handle || '';
+						const effectiveCreatorDid = resolveItemCreatorDid(item);
+						// Pull handles ONLY from authoritative sources (creator DID or explicit curator entry).
+						// Never fall back to unverified SIGNAL web-search guesses; leave blank when DID has none.
+						const fromRegistry = lookupCreatorAttribution(
+							{
+								artist,
+								creatorDid: effectiveCreatorDid || undefined
+							},
+							undefined,
+							{ trustedOnly: true }
+						);
+						const handle = fromRegistry?.primaryHandle ?? '';
 						const handlePlatformMatch = handle.match(/^(X|IG|YT|TikTok|Suno|Udio):/u);
 						const platform =
 							handlePlatformMatch?.[1] ||
 							fromRegistry?.primaryPlatform ||
-							fromResearch?.platform ||
 							item.label.platform ||
 							'X';
 
 						// Hard Attribution & Operator Approval Gates:
-						// 1. NEVER brand a video without a creator social handle — hold in `needs_correction`.
+						// 1. NEVER brand a video without a DID-verified or curator-entered social handle —
+						//    leave blank & hold in `needs_correction` so the operator can enter it or click "Find Handle".
 						// 2. NEVER auto-approve (`approved`) without human operator sign-off — render branded
 						//    previews with `decision: 'pending'` so the operator inspects & clicks Approve.
 						const hasHandle = Boolean(handle.trim());
@@ -1624,7 +1632,7 @@ export class ShowrunnerAutopilot {
 							item.note ||
 							(hasHandle
 								? 'Auto-branded preview ready for operator approval.'
-								: 'Blocked from branding — missing creator social handle. Add verified handle before rendering.');
+								: 'No social media handle in creator DID — enter handle or click Find Handle before branding.');
 
 						// Avoid bumping updated_at on every poll when an item is already held in `needs_correction`
 						// with identical metadata, which would otherwise trigger 409 stale-edit conflicts for operators.
@@ -1891,7 +1899,7 @@ export class ShowrunnerAutopilot {
 									.filter(Boolean)
 									.join('\n')
 							});
-							const detail = await runTopicResearch(runtime.db, topic.id, {
+							await runTopicResearch(runtime.db, topic.id, {
 								workspaceRoot: runtime.workspaceRoot,
 								exaApiKey: providerEnv?.exaApiKey ?? resolveExaApiKey(),
 								providerEnv: providerEnv ?? undefined,
@@ -1901,16 +1909,6 @@ export class ShowrunnerAutopilot {
 								actor: 'showrunner-autopilot',
 								deadlineMs: 45_000
 							});
-							if (detail.extractedHandles[0]) {
-								upsertCreatorAttribution({
-									displayName: gap.creatorName,
-									handle: detail.extractedHandles[0].handle,
-									platform: detail.extractedHandles[0].platform,
-									allHandles: detail.extractedHandles,
-									verificationSource: 'signal',
-									overwriteCurator: false
-								});
-							}
 							this.researchCooldown.recordSuccess(gap.normalizedKey);
 							initiated += 1;
 							this.stats.creatorsResearched += 1;
@@ -1978,16 +1976,6 @@ export class ShowrunnerAutopilot {
 										actor: 'showrunner-autopilot',
 										deadlineMs: 45_000
 									});
-									if (detail.extractedHandles[0]) {
-										upsertCreatorAttribution({
-											displayName: row.subject,
-											handle: detail.extractedHandles[0].handle,
-											platform: detail.extractedHandles[0].platform,
-											allHandles: detail.extractedHandles,
-											verificationSource: 'signal',
-											overwriteCurator: false
-										});
-									}
 									if (detail.sourceDocSlug) {
 										this.researchCooldown.recordSuccess(key);
 										initiated += 1;

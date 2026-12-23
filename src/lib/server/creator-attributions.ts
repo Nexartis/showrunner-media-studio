@@ -38,6 +38,12 @@ export interface CreatorHandleCandidate {
 	sourceUrl?: string;
 }
 
+export type AttributionVerificationSource = 'curator' | 'did' | 'submission' | 'signal' | 'seed';
+
+export function isTrustedAttributionSource(source: string | null | undefined): boolean {
+	return source === 'curator' || source === 'did';
+}
+
 export interface CreatorAttributionRecord {
 	creatorKey: string;
 	displayName: string;
@@ -47,7 +53,7 @@ export interface CreatorAttributionRecord {
 	primaryPlatform: string;
 	allHandles: CreatorHandleCandidate[];
 	sourceUrl: string;
-	verificationSource: 'curator' | 'signal' | 'submission' | 'seed';
+	verificationSource: AttributionVerificationSource;
 	updatedAt: string;
 }
 
@@ -173,8 +179,9 @@ function mapRow(row: RawRow): CreatorAttributionRecord {
 	} catch {
 		allHandles = [];
 	}
-	const verificationSource =
+	const verificationSource: AttributionVerificationSource =
 		row.verification_source === 'curator' ||
+		row.verification_source === 'did' ||
 		row.verification_source === 'signal' ||
 		row.verification_source === 'submission' ||
 		row.verification_source === 'seed'
@@ -232,16 +239,24 @@ export function listCreatorAttributions(dbPath?: string): CreatorAttributionReco
 
 export function lookupCreatorAttribution(
 	query: { artist?: string; creatorDid?: string; creatorEmail?: string },
-	dbPath?: string
+	dbPath?: string,
+	options: { trustedOnly?: boolean } = {}
 ): CreatorAttributionRecord | null {
+	const trustedOnly = options.trustedOnly === true;
+	const accepts = (row: RawRow | undefined): CreatorAttributionRecord | null => {
+		if (!row || !row.primary_handle) return null;
+		const mapped = mapRow(row);
+		if (trustedOnly && !isTrustedAttributionSource(mapped.verificationSource)) return null;
+		return mapped;
+	};
 	const db = openAttributionDb(dbPath, true);
 	try {
 		const did = query.creatorDid?.trim();
 		if (did) {
 			const stmt = db.prepare('SELECT * FROM creator_attributions WHERE creator_did = ? LIMIT 1');
 			for (const candidate of didLookupCandidates(did)) {
-				const byDid = stmt.get(candidate) as RawRow | undefined;
-				if (byDid && byDid.primary_handle) return mapRow(byDid);
+				const byDid = accepts(stmt.get(candidate) as RawRow | undefined);
+				if (byDid) return byDid;
 			}
 			const parsed = parseOcmeWebvhDid(did);
 			if (parsed && !parsed.isSiteDid) {
@@ -249,25 +264,30 @@ export function lookupCreatorAttribution(
 					.prepare('SELECT * FROM creator_attributions WHERE creator_did LIKE ?')
 					.all(`%:${parsed.entityType}:${parsed.entityId}`) as RawRow[];
 				for (const row of suffixRows) {
-					if (row.primary_handle && areWebvhDidsEquivalent(row.creator_did, did)) {
-						return mapRow(row);
+					if (areWebvhDidsEquivalent(row.creator_did, did)) {
+						const mapped = accepts(row);
+						if (mapped) return mapped;
 					}
 				}
 			}
 		}
 		const email = query.creatorEmail?.trim().toLowerCase();
 		if (email) {
-			const byEmail = db
-				.prepare('SELECT * FROM creator_attributions WHERE lower(creator_email) = ? LIMIT 1')
-				.get(email) as RawRow | undefined;
-			if (byEmail && byEmail.primary_handle) return mapRow(byEmail);
+			const byEmail = accepts(
+				db
+					.prepare('SELECT * FROM creator_attributions WHERE lower(creator_email) = ? LIMIT 1')
+					.get(email) as RawRow | undefined
+			);
+			if (byEmail) return byEmail;
 		}
 		const key = normalizeCreatorKey(query.artist ?? '');
 		if (key) {
-			const byKey = db
-				.prepare('SELECT * FROM creator_attributions WHERE creator_key = ? LIMIT 1')
-				.get(key) as RawRow | undefined;
-			if (byKey && byKey.primary_handle) return mapRow(byKey);
+			const byKey = accepts(
+				db
+					.prepare('SELECT * FROM creator_attributions WHERE creator_key = ? LIMIT 1')
+					.get(key) as RawRow | undefined
+			);
+			if (byKey) return byKey;
 		}
 		return null;
 	} finally {
@@ -283,9 +303,15 @@ export interface UpsertCreatorAttributionInput {
 	platform?: string;
 	allHandles?: CreatorHandleCandidate[];
 	sourceUrl?: string;
-	verificationSource?: 'curator' | 'signal' | 'submission' | 'seed';
+	verificationSource?: AttributionVerificationSource;
 	/** When false, never overwrite an existing curator-verified handle. */
 	overwriteCurator?: boolean;
+	/**
+	 * When true and `verificationSource === 'did'` with no handles in the DID,
+	 * clears any previously stored untrusted (`signal`/`submission`/`seed`) handle
+	 * while preserving curator-entered handles.
+	 */
+	clearUntrustedWhenEmpty?: boolean;
 }
 
 const GENERIC_CREATOR_KEYS = new Set([
@@ -325,33 +351,65 @@ export function upsertCreatorAttribution(
 			verificationSource !== 'curator' &&
 			!input.overwriteCurator;
 
-		const mergedHandles = rankSocialHandles([
-			...(normalized ? [{ handle: normalized.handle, platform: normalized.platform, sourceUrl: input.sourceUrl }] : []),
-			...(input.allHandles ?? []),
-			...(existing?.allHandles ?? [])
-		]);
+		// Authoritative DID handles cannot be overwritten by lower-tier SIGNAL / submission / seed writes.
+		const preserveDidHandle =
+			existing &&
+			existing.verificationSource === 'did' &&
+			Boolean(existing.primaryHandle) &&
+			verificationSource !== 'curator' &&
+			verificationSource !== 'did';
+
+		const preserveHigherTier = Boolean(preserveCuratorHandle || preserveDidHandle);
+
+		// When a DID resolves cleanly with handles (or authoritatively empty), do not blend
+		// stale lower-tier SIGNAL guesses into the authoritative handle set.
+		const didReplacesUntrusted =
+			verificationSource === 'did' &&
+			!preserveCuratorHandle &&
+			(!existing || existing.verificationSource !== 'curator');
+
+		const clearEmptyDid =
+			didReplacesUntrusted &&
+			input.clearUntrustedWhenEmpty === true &&
+			!normalized &&
+			(input.allHandles?.length ?? 0) === 0;
+
+		const mergedHandles = clearEmptyDid
+			? []
+			: rankSocialHandles([
+					...(normalized
+						? [{ handle: normalized.handle, platform: normalized.platform, sourceUrl: input.sourceUrl }]
+						: []),
+					...(input.allHandles ?? []),
+					...(didReplacesUntrusted ? [] : (existing?.allHandles ?? []))
+				]);
 
 		// X is always the first-choice broadcast attribution platform:
 		// - Explicit curator saves set the exact chosen handle.
-		// - Automated (SIGNAL / submission / Auto-Pilot) merges always pick the highest-priority
-		//   platform (`X` > `YT` > `IG` > `TikTok` > `Suno` > `Udio`) and never downgrade an
-		//   existing `X` handle to a lower-priority platform.
+		// - Authoritative DID writes replace untrusted SIGNAL/submission guesses cleanly.
+		// - Lower-tier writes never clobber curator or DID handles.
 		const topRanked = mergedHandles[0];
-		const nextHandle = preserveCuratorHandle
-			? existing.primaryHandle
-			: verificationSource === 'curator'
-				? (normalized?.handle ?? topRanked?.handle ?? existing?.primaryHandle ?? '')
-				: (topRanked?.handle ?? normalized?.handle ?? existing?.primaryHandle ?? '');
-		const nextPlatform = preserveCuratorHandle
-			? existing.primaryPlatform
-			: verificationSource === 'curator'
-				? (normalized?.platform ?? topRanked?.platform ?? existing?.primaryPlatform ?? 'X')
-				: (topRanked?.platform ?? normalized?.platform ?? existing?.primaryPlatform ?? 'X');
-		const nextSource = preserveCuratorHandle
-			? existing.verificationSource
-			: nextHandle
-				? verificationSource
-				: (existing?.verificationSource ?? verificationSource);
+		const nextHandle = clearEmptyDid
+			? ''
+			: preserveHigherTier
+				? existing!.primaryHandle
+				: verificationSource === 'curator'
+					? (normalized?.handle ?? topRanked?.handle ?? existing?.primaryHandle ?? '')
+					: (topRanked?.handle ?? normalized?.handle ?? (didReplacesUntrusted ? '' : existing?.primaryHandle ?? ''));
+		const nextPlatform = clearEmptyDid
+			? 'X'
+			: preserveHigherTier
+				? existing!.primaryPlatform
+				: verificationSource === 'curator'
+					? (normalized?.platform ?? topRanked?.platform ?? existing?.primaryPlatform ?? 'X')
+					: (topRanked?.platform ?? normalized?.platform ?? (didReplacesUntrusted ? 'X' : existing?.primaryPlatform ?? 'X'));
+		const nextSource = clearEmptyDid
+			? 'did'
+			: preserveHigherTier
+				? existing!.verificationSource
+				: nextHandle
+					? verificationSource
+					: (existing?.verificationSource ?? verificationSource);
 
 		db.prepare(
 			`INSERT INTO creator_attributions (

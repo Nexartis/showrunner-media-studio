@@ -158,6 +158,37 @@ describe('showrunner-autopilot & SIGNAL desk config', () => {
 			pilot.stop();
 		}
 	});
+
+	it('a linked director desk hands AIMV auto-branding to Auto-Pilot when enabled and external check is overdue while keeping autoUploadBranded off', () => {
+		process.env.MEDIA_STUDIO_DB_PATH = join(tempDir, 'control-plane.db');
+		process.env.MEDIA_STUDIO_DESKTOP_RUNTIME = '1';
+		writeFileSync(
+			join(tempDir, 'director-intake.json'),
+			JSON.stringify({ enabled: true, brandAimv: true })
+		);
+		writeFileSync(
+			join(tempDir, 'director-intake-status.json'),
+			JSON.stringify({ checkedAt: new Date(Date.now() - 3 * 60 * 60 * 1000).toISOString() })
+		);
+		const pilot = new ShowrunnerAutopilot();
+		try {
+			expect(pilot.getSnapshot()).toMatchObject({
+				directorManaged: true,
+				config: { autoBrand: true, autoUploadBranded: false }
+			});
+			// Fresh external check-in hands control back immediately
+			writeFileSync(
+				join(tempDir, 'director-intake-status.json'),
+				JSON.stringify({ checkedAt: new Date().toISOString() })
+			);
+			expect(pilot.getSnapshot()).toMatchObject({
+				directorManaged: true,
+				config: { autoBrand: false, autoUploadBranded: false }
+			});
+		} finally {
+			pilot.stop();
+		}
+	});
 	it('does not increment totalPolls when disconnected', async () => {
 		const pilot = new ShowrunnerAutopilot();
 		try {
