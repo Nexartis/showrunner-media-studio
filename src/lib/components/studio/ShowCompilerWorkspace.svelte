@@ -1635,9 +1635,19 @@
 			return;
 		}
 		const sameIndex = playerIndex === index;
-		const nextItem = catalogById.get(activeItems[index]?.id ?? '');
-		videoError = '';
+		const cueId = activeItems[index]?.id ?? '';
+		const nextItem = catalogById.get(cueId);
 		playerIndex = index;
+		if (!nextItem) {
+			playerCurrentTime = 0;
+			playerDuration = 0;
+			pendingAutoplay = false;
+			videoError =
+				'This clip is missing from the synced local library — approve & sync it in Brand & Label, or remove it from the running order.';
+			scrollActiveRowIntoView('[data-oaei-target="compiler-cue-row"].active');
+			return;
+		}
+		videoError = '';
 		if (sameIndex && !wasAuditioning) {
 			if (videoEl) {
 				if (videoEl.paused) {
@@ -5130,7 +5140,11 @@
 													</span>
 												</span>
 												<span class="cue-sub">
-													{item?.creatorName || item?.artist || 'Unknown creator'}
+													{#if !item}
+														Missing from library · approve in Brand &amp; Label or remove
+													{:else}
+														{item.creatorName || item.artist || 'Unknown creator'}
+													{/if}
 													{#if item?.genre}
 														· {item.genre}{/if}
 													{#if corr?.review?.state === 'sent_back'}
