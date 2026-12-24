@@ -36,6 +36,11 @@ export type {
 };
 
 import type {
+	AssetCustodyInfo,
+	AssetCustodyStatus,
+	BuilderPoolConfig,
+	BuilderPoolEvaluation,
+	BuilderPoolExcludedSample,
 	ColorSaturation,
 	CompilationConceptMetadata,
 	ConceptArcStyle,
@@ -45,6 +50,7 @@ import type {
 	ContextualCatalogItem,
 	ContextualCatalogStore,
 	DominantPalette,
+	ExplicitLevel,
 	NarrativeFormat,
 	RefinementRoundSummary,
 	RefinementSwapRecord,
@@ -52,10 +58,16 @@ import type {
 	RemotePendingItem,
 	ScoredContextualItem,
 	SpeechVsMusicHint,
+	UnplayableReason,
 	VisualPacing,
 	VisualTone
 } from './concept-drafter';
 export type {
+	AssetCustodyInfo,
+	AssetCustodyStatus,
+	BuilderPoolConfig,
+	BuilderPoolEvaluation,
+	BuilderPoolExcludedSample,
 	ColorSaturation,
 	CompilationConceptMetadata,
 	ConceptArcStyle,
@@ -65,6 +77,7 @@ export type {
 	ContextualCatalogItem,
 	ContextualCatalogStore,
 	DominantPalette,
+	ExplicitLevel,
 	NarrativeFormat,
 	RefinementRoundSummary,
 	RefinementSwapRecord,
@@ -72,6 +85,7 @@ export type {
 	RemotePendingItem,
 	ScoredContextualItem,
 	SpeechVsMusicHint,
+	UnplayableReason,
 	VisualPacing,
 	VisualTone
 };
@@ -797,6 +811,68 @@ export const showCompilerApi = {
 			sources: ContextualCatalogStore['sources'];
 			error?: string;
 		}>('contextual-catalog/sync', { method: 'POST' }),
+	getBuilderConfig: () =>
+		apiJson<{ ok: boolean; config: BuilderPoolConfig; error?: string }>('builder-config'),
+	saveBuilderConfig: (config: Partial<BuilderPoolConfig>) =>
+		apiJson<{ ok: boolean; config: BuilderPoolConfig; error?: string }>('builder-config', {
+			method: 'PUT',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({ config })
+		}),
+	evaluateBuilderPool: (
+		payload: Partial<BuilderPoolConfig> & {
+			concept?: string;
+			excludeCompIds?: string[] | 'all_existing';
+			excludeCatalogIds?: string[];
+			includeRemoteCandidates?: boolean;
+			minDurationSeconds?: number;
+			maxDurationSeconds?: number;
+			persistConfig?: boolean;
+			refreshCatalog?: boolean;
+			revealSourceLocations?: boolean;
+		} = {}
+	) =>
+		apiJson<
+			{
+				ok: boolean;
+				config: BuilderPoolConfig;
+				catalogSyncedAt: string;
+				catalogTotals: ContextualCatalogStore['totals'];
+				sources: ContextualCatalogStore['sources'];
+				eligibleCount: number;
+				remoteEligibleCount: number;
+				error?: string;
+			} & BuilderPoolEvaluation
+		>('builder-pool', {
+			method: 'POST',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify(payload)
+		}),
+	deepAnalyzeCatalog: (payload: {
+		scope?: 'showrunner_cloud' | 'on_disk' | 'all';
+		sortOrder?: 'chronological_asc' | 'newest_first' | 'shortest_first';
+		sourceFilter?: string;
+		limit?: number;
+		concurrency?: number;
+		includeWhisper?: boolean;
+		includeContactSheet?: boolean;
+		syncSources?: boolean;
+		force?: boolean;
+		itemKeys?: string[];
+	}) =>
+		apiJson<{
+			ok: boolean;
+			processedCount?: number;
+			succeededCount?: number;
+			failedCount?: number;
+			remainingCount?: number;
+			whisperModel?: string | null;
+			error?: string;
+		}>('deep-analyze-catalog', {
+			method: 'POST',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify(payload)
+		}),
 	draftFromConcept: (
 		payload: ConceptDraftRequest & {
 			mode?: 'preview' | 'create' | 'apply';

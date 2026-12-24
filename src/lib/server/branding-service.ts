@@ -15,10 +15,11 @@ import {
 	statfsSync,
 	writeFileSync
 } from 'node:fs';
-import { basename, isAbsolute, join, relative, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { spawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import Database from 'better-sqlite3';
+import { writeJsonAtomicSync } from './atomic-file';
 import { checkContainment, resolveMediaRoots, type MediaRoots } from './media-boundary';
 import { logger } from './logger';
 import {
@@ -416,6 +417,10 @@ export function brandingStore(): BrandingReviewStore {
 export function closeBrandingStore(): void {
 	storeSingleton?.close();
 	storeSingleton = null;
+	verifiedMasters.clear();
+	verifiedMastersLoadedPath = null;
+	verifiedMastersDirty = false;
+	completedJobOutputsCache.clear();
 }
 
 /**
@@ -496,7 +501,8 @@ export function listBrandingReviews(runtime: Record<string, unknown> = {}): Bran
 		brandedPaths: new Map()
 	});
 	const store = brandingStore();
-	const rows = inventory.items.map((item) => store.get(item.sourceSha256));
+	const rowBySha = new Map(store.list().map((row) => [row.sourceSha256, row]));
+	const rows = inventory.items.map((item) => rowBySha.get(item.sourceSha256) ?? null);
 	const keys = renderKeys(rows.filter((row): row is BrandingReviewRecord => row !== null));
 	const outputs = reviewedOutputs(root, keys);
 	const items = inventory.items.map((item, index) =>
@@ -649,7 +655,7 @@ export function saveBrandingReview(
 				: (current?.contentTags ?? [])
 		};
 		const keys = renderKeys([candidate]);
-		const output = reviewedOutputs(incomingRoot(mediaRoots), keys).get(
+		const output = reviewedOutputs(incomingRoot(mediaRoots), keys, { forceLiveHash: true }).get(
 			normalizedInput.sourceSha256
 		);
 		if (!output || renderId(output) !== normalizedInput.reviewedRender) {
@@ -1022,19 +1028,87 @@ interface RenderOutput {
 	sha256: string;
 }
 
-// Polling the review desk must not hash every gigabyte-sized master on each refresh.
-// Delivery independently rehashes the selected file before using it.
+// Polling the review desk must not hash every gigabyte-sized master on each refresh
+// or after an app restart. Persist exact (dev:ino:size:mtimeMs:ctimeMs:sha256) stamps
+// locally beside branding-reviews.db. Delivery independently rehashes before publishing.
 const verifiedMasters = new Map<string, string>();
-function matchesMaster(output: RenderOutput, outDir: string): boolean {
+let verifiedMastersLoadedPath: string | null = null;
+let verifiedMastersDirty = false;
+// Per-job completed output index keyed by local job metadata stat stamps (avoids re-hashing
+// 327+ manifest.json/results.json files and SMB outDir lstatSync calls on every review poll).
+const completedJobOutputsCache = new Map<
+	string,
+	{ sig: string; outDir: string; outputs: RenderOutput[] }
+>();
+
+function verifiedMastersCachePath(): string {
+	const hashCache = process.env.MEDIA_STUDIO_BRANDING_HASH_CACHE?.trim();
+	if (hashCache) return `${hashCache}.verified-masters.json`;
+	return join(dirname(resolveBrandingDatabasePath()), 'verified-masters-v1.json');
+}
+
+function ensureVerifiedMastersLoaded(): void {
+	const cachePath = verifiedMastersCachePath();
+	if (verifiedMastersLoadedPath === cachePath) return;
+	verifiedMasters.clear();
+	verifiedMastersLoadedPath = cachePath;
+	verifiedMastersDirty = false;
+	try {
+		const st = lstatSync(cachePath);
+		if (!st.isFile() || st.isSymbolicLink() || st.size > 8 * 1024 * 1024) return;
+		const parsed = JSON.parse(readFileSync(cachePath, 'utf8')) as Record<string, unknown>;
+		if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+			let loaded = 0;
+			for (const [k, v] of Object.entries(parsed)) {
+				if (loaded >= 4096) break;
+				if (typeof v === 'string' && /^[\d.:]+:[a-f0-9]{64}$/u.test(v)) {
+					verifiedMasters.set(k, v);
+					loaded += 1;
+				}
+			}
+		}
+	} catch {
+		// Derived cache; ignore missing, symlinked, or corrupt cache
+	}
+}
+
+function flushVerifiedMastersCache(): void {
+	if (!verifiedMastersDirty || !verifiedMastersLoadedPath) return;
+	try {
+		mkdirSync(dirname(verifiedMastersLoadedPath), { recursive: true });
+		try {
+			if (lstatSync(verifiedMastersLoadedPath).isSymbolicLink()) return;
+		} catch {
+			// ENOENT is fine
+		}
+		const obj: Record<string, string> = {};
+		for (const [k, v] of verifiedMasters.entries()) obj[k] = v;
+		writeJsonAtomicSync(verifiedMastersLoadedPath, obj, 0o600);
+		verifiedMastersDirty = false;
+	} catch {
+		// Never fail inventory on cache persistence errors
+	}
+}
+
+function matchesMaster(
+	output: RenderOutput,
+	outDir: string,
+	options: { forceLiveHash?: boolean } = {}
+): boolean {
 	const file = output.outputFile;
 	if (!file || !output.sha256 || join(outDir, basename(file)) !== file) return false;
 	const stat = lstatSync(file);
 	if (!stat.isFile() || stat.size === 0) return false;
+	ensureVerifiedMastersLoaded();
 	const stamp = [stat.dev, stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs, output.sha256].join(':');
-	if (verifiedMasters.get(file) === stamp) return true;
+	if (!options.forceLiveHash && verifiedMasters.get(file) === stamp) return true;
 	if (sha256FileSync(file) !== output.sha256) return false;
-	if (verifiedMasters.size >= 2048) verifiedMasters.clear();
+	if (verifiedMasters.size >= 4096) {
+		const oldest = verifiedMasters.keys().next().value;
+		if (oldest !== undefined) verifiedMasters.delete(oldest);
+	}
 	verifiedMasters.set(file, stamp);
+	verifiedMastersDirty = true;
 	return true;
 }
 
@@ -1047,24 +1121,73 @@ function completedOutputs(job: RebrandJob, dir: string, root: string) {
 	return outputs.filter(o => o.status === 'branded' || o.status === 'already_branded');
 }
 
-function reviewedOutputs(root: string, keys: Map<string, string>) {
+function localStatSig(filePath: string): string {
+	try {
+		const st = lstatSync(filePath);
+		return st.isFile() ? `${st.size}:${st.mtimeMs}` : 'nonfile';
+	} catch {
+		return 'missing';
+	}
+}
+
+function cachedCompletedJobOutputs(
+	dir: string,
+	root: string
+): { outDir: string; outputs: RenderOutput[] } | null {
+	const jobFile = join(dir, 'job.json');
+	const sig = [
+		root,
+		localStatSig(jobFile),
+		localStatSig(join(dir, 'manifest.json')),
+		localStatSig(join(dir, 'results.json')),
+		localStatSig(join(dir, 'worker-exit.json'))
+	].join('|');
+	const hit = completedJobOutputsCache.get(dir);
+	if (hit && hit.sig === sig) {
+		return { outDir: hit.outDir, outputs: hit.outputs };
+	}
+	const job: RebrandJob = JSON.parse(readFileSync(jobFile, 'utf8'));
+	const outputs = completedOutputs(job, dir, root);
+	if (completedJobOutputsCache.size >= 2048) {
+		const oldest = completedJobOutputsCache.keys().next().value;
+		if (oldest !== undefined) completedJobOutputsCache.delete(oldest);
+	}
+	// Only cache terminal completed/failed/empty jobs so active running jobs always re-probe live
+	if (job.status !== 'running') {
+		completedJobOutputsCache.set(dir, { sig, outDir: job.outDir, outputs });
+	}
+	return { outDir: job.outDir, outputs };
+}
+
+function reviewedOutputs(
+	root: string,
+	keys: Map<string, string>,
+	options: { forceLiveHash?: boolean } = {}
+) {
 	const matches = new Map<string, RenderOutput>();
 	const jobs = jobsRoot();
 	if (!keys.size || !existsSync(jobs)) return matches;
-	for (const name of readdirSync(jobs).sort().reverse()) {
-		if (matches.size === keys.size) break;
-		if (!name.startsWith('brand-')) continue;
-		try {
-			const dir = join(jobs, name);
-			const job: RebrandJob = JSON.parse(readFileSync(join(dir, 'job.json'), 'utf8'));
-			for (const output of completedOutputs(job, dir, root)) {
-				if (!output.renderKey || keys.get(output.sourceSha256) !== output.renderKey ||
-					matches.has(output.sourceSha256)) continue;
-				if (matchesMaster(output, job.outDir)) matches.set(output.sourceSha256, output);
+	try {
+		for (const name of readdirSync(jobs).sort().reverse()) {
+			if (matches.size === keys.size) break;
+			if (!name.startsWith('brand-')) continue;
+			try {
+				const dir = join(jobs, name);
+				const resolved = cachedCompletedJobOutputs(dir, root);
+				if (!resolved || resolved.outputs.length === 0) continue;
+				for (const output of resolved.outputs) {
+					if (!output.renderKey || keys.get(output.sourceSha256) !== output.renderKey ||
+						matches.has(output.sourceSha256)) continue;
+					if (matchesMaster(output, resolved.outDir, options)) {
+						matches.set(output.sourceSha256, output);
+					}
+				}
+			} catch {
+				// Never substitute an unverified file when a job is malformed or a volume disappears.
 			}
-		} catch {
-			// Never substitute an unverified file when a job is malformed or a volume disappears.
 		}
+	} finally {
+		flushVerifiedMastersCache();
 	}
 	return matches;
 }

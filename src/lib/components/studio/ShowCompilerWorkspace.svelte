@@ -10,6 +10,7 @@
 	import StudioWorkspace from './StudioWorkspace.svelte';
 	import MetadataCorrectionsDrawer from './show-compiler/MetadataCorrectionsDrawer.svelte';
 	import CompilationInsightsPanel from './show-compiler/CompilationInsightsPanel.svelte';
+	import CompilationBuilderStudio from './show-compiler/CompilationBuilderStudio.svelte';
 	import ConceptArchitectDrawer from './show-compiler/ConceptArchitectDrawer.svelte';
 	import ShowCompilerModals, {
 		type ActiveCompilerModal
@@ -78,7 +79,7 @@
 		resolveBoundaryTransition
 	} from '$lib/show-compiler/transition-templates';
 
-	type SubView = 'order' | 'bumper' | 'review';
+	type SubView = 'order' | 'builder' | 'bumper' | 'review';
 	type LibrarySource =
 		'local' | 'recent_30d' | 'bumpers' | 'external_drive' | 'published' | 'private' | 'cached';
 	type PlayerSource = 'playlist' | 'review' | 'rendered';
@@ -3547,6 +3548,7 @@
 		label="Show Compiler modes"
 		tabs={[
 			{ id: 'order', label: 'Running Order' },
+			{ id: 'builder', label: 'Source Builder' },
 			{ id: 'bumper', label: 'AI Bumper' },
 			{ id: 'review', label: 'Clip Review' }
 		]}
@@ -3887,7 +3889,21 @@
 		</div>
 	{/if}
 
-	{#if subView === 'bumper'}
+	{#if subView === 'builder'}
+		<div class="subview-body">
+			<CompilationBuilderStudio
+				{comps}
+				onStatus={(msg, tone) => setStatus(msg, tone === 'err' ? 'error' : (tone ?? 'info'))}
+				onMaterialized={(compId) => {
+					void loadAll().then(() => {
+						activeCompId = compId;
+						subView = 'order';
+						onNavigateStation?.('compiler', { tab: 'order' });
+					});
+				}}
+			/>
+		</div>
+	{:else if subView === 'bumper'}
 		<div class="subview-body">
 			<StudioWorkspace
 				embedded={true}

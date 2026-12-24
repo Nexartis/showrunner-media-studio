@@ -137,6 +137,13 @@ describe('GET /api/local/readiness', () => {
 		expect(res.status).toBe(200);
 		const body = (await res.json()) as {
 			checks: Array<{ id: string; status: string; summary: string; action?: { kind: string } }>;
+			storageSnapshot?: {
+				label: string;
+				online: boolean;
+				status: string;
+				setupChecklist: Array<{ id: string; ok: boolean }>;
+			};
+			configSnapshot?: { mediaEngineLabel: string; showrunnerConnected: boolean };
 		};
 		const ws = body.checks.find((c) => c.id === 'working_storage');
 		expect(ws?.status).toBe('action_required');
@@ -144,5 +151,9 @@ describe('GET /api/local/readiness', () => {
 		expect(ws?.summary).not.toContain('is offline');
 		expect(ws?.summary).not.toContain('macOS has not granted');
 		expect(ws?.action?.kind).toBe('open_storage');
+		expect(body.storageSnapshot?.label).toBe('Studio Share');
+		expect(body.storageSnapshot?.online).toBe(false);
+		expect(body.storageSnapshot?.setupChecklist.length).toBeGreaterThanOrEqual(3);
+		expect(body.configSnapshot?.mediaEngineLabel).toBeTruthy();
 	});
 });

@@ -8,6 +8,7 @@
 // Wildcard Polish -> Version 4 Operator First Draft).
 
 import {
+	evaluateBuilderPool,
 	extractRichNarrativeFacets,
 	type ConceptArcStyle,
 	type ConceptDraftRequest,
@@ -510,33 +511,23 @@ export function selectFreshChallengers(
 		}
 	}
 
-	const pool = store.items.filter((item) => {
-		if (item.kind !== 'clip') return false;
-		if (item.availability !== 'local_ready' || !item.localCatalogId) return false;
-		if (item.safetyStatus === 'blocked' || item.reviewDecision === 'held') return false;
-		if (currentIds.has(item.localCatalogId)) return false;
-		if (alreadyEvaluatedIds.has(item.localCatalogId)) return false;
-		if (excludeIds.has(item.localCatalogId)) return false;
-		if (item.contentDid && excludeDids.has(item.contentDid)) return false;
-		const normTitle = item.title.trim().toLowerCase();
-		if (excludeTitles.has(normTitle) || currentTitles.has(normTitle)) return false;
-		if (excludeArtists.has(item.creatorName.trim().toLowerCase())) return false;
-		if (
-			typeof req.minDurationSeconds === 'number' &&
-			item.durationSeconds !== null &&
-			item.durationSeconds < req.minDurationSeconds
-		) {
-			return false;
-		}
-		if (
-			typeof req.maxDurationSeconds === 'number' &&
-			item.durationSeconds !== null &&
-			item.durationSeconds > req.maxDurationSeconds
-		) {
-			return false;
-		}
-		return true;
+	const evaluated = evaluateBuilderPool(store, {
+		...req,
+		excludeCatalogIds: [
+			...(req.excludeCatalogIds ?? []),
+			...currentIds,
+			...alreadyEvaluatedIds
+		],
+		excludeTitles: [...(req.excludeTitles ?? []), ...currentTitles]
 	});
+	const pool = evaluated.eligible.filter(
+		(item) =>
+			Boolean(item.localCatalogId) &&
+			!excludeIds.has(item.localCatalogId!) &&
+			!excludeArtists.has(item.creatorName.trim().toLowerCase()) &&
+			!(item.contentDid && excludeDids.has(item.contentDid)) &&
+			!excludeTitles.has(item.title.trim().toLowerCase())
+	);
 
 	const scored = pool.map((item) => {
 		const base = scoreItemForConcept(item, req, round);

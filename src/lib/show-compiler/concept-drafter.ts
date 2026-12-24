@@ -52,6 +52,96 @@ export type DominantPalette =
 	| 'balanced';
 export type SpeechVsMusicHint = 'spoken_narrative' | 'balanced_vocal' | 'dense_electronic';
 
+export type UnplayableReason =
+	| 'offline_drive'
+	| 'evicted_cache'
+	| 'held'
+	| 'needs_correction'
+	| 'unbranded'
+	| 'missing_file';
+
+export type AssetCustodyStatus =
+	| 'complete'
+	| 'cloud_only'
+	| 'local_only_needs_ocme'
+	| 'missing_cloud_backup'
+	| 'missing_local_backup'
+	| 'offline';
+
+export interface AssetCustodyInfo {
+	status: AssetCustodyStatus;
+	inCloud: boolean;
+	cloudBranded: boolean;
+	hasContentDid: boolean;
+	onDiskPlayable: boolean;
+	needsCloudSync: boolean;
+	needsOcmeRegistration: boolean;
+}
+
+export type ExplicitLevel = 'clean' | 'mild' | 'viewer_discretion';
+
+export interface BuilderPoolConfig {
+	/** Only include verified on-disk playable files (default true). */
+	onlyPlayableOnDisk?: boolean;
+	/** Only include Brand & Label approved items for local drafting (default true). */
+	requireApproved?: boolean;
+	/** Require full deep analysis (Visual v2 + Whisper/Dossier) before drafting. */
+	requireDeepAnalyzed?: boolean;
+	/** Restrict to specific source IDs (e.g. `showrunner:aimv`, `local:show-compiler`). */
+	sourceIds?: string[];
+	/** Include only videos uploaded on or after this ISO date/timestamp (e.g. `2026-12-21`). */
+	uploadedAfter?: string | null;
+	/** Include only videos uploaded on or before this ISO date/timestamp. */
+	uploadedBefore?: string | null;
+	/** Maximum allowed explicitness (`clean`, `mild`, or `all`). */
+	explicitMax?: 'clean' | 'mild' | 'all';
+	/** Exclude trailers/teasers from music video slots (default false in legacy calls, true in Builder UI). */
+	excludeTrailers?: boolean;
+	/** Moods to strictly exclude (e.g. `['dark']`). */
+	excludeMoods?: string[];
+	/** Tags/themes to strictly exclude (e.g. `['horror_mythos', 'apocalyptic']`). */
+	excludeTags?: string[];
+	/** Creators to strictly exclude (e.g. `['Paradox']`). */
+	excludeCreators?: string[];
+	/** Required minimum counts per narrative format (e.g. `{ short_film: 1 }`). */
+	requiredFormats?: Partial<Record<NarrativeFormat, number>>;
+	/** Local catalog IDs or contentDids pinned as Must-Include anchors. */
+	mustIncludeIds?: string[];
+	/** UI preference: hide raw filesystem/NAS source locations from operator views (default true). */
+	hideSourceLocations?: boolean;
+}
+
+export interface BuilderPoolExcludedSample {
+	key: string;
+	localCatalogId: string | null;
+	title: string;
+	creatorName: string;
+	reason: string;
+	detail: string;
+}
+
+export interface BuilderPoolEvaluation {
+	eligible: ContextualCatalogItem[];
+	remoteEligible: ContextualCatalogItem[];
+	excludedCounts: Record<string, number>;
+	excludedSample: BuilderPoolExcludedSample[];
+	deepCoverage: {
+		totalEligible: number;
+		deepAnalyzed: number;
+		withTranscript: number;
+		withVisualV2: number;
+		withContactSheet: number;
+		missingDeepKeys: string[];
+	};
+	sourcesBreakdown: Array<{
+		sourceId: string;
+		sourceName: string;
+		total: number;
+		playableOnDisk: number;
+		deepAnalyzed: number;
+	}>;
+}
+
 export interface ContextualCatalogItem {
 	/** Canonical unified key (`did:...` or `sha:...` or `local:...`). */
 	key: string;
@@ -121,6 +211,22 @@ export interface ContextualCatalogItem {
 	editorialTags?: string[];
 	suitability?: string[];
 	enrichmentCount?: number;
+	/** Live disk playability & custody truth (verified via live stat/existsSync). */
+	playableOnDisk?: boolean;
+	unplayableReason?: UnplayableReason | null;
+	custody?: AssetCustodyInfo;
+	/** Deep Catalog Intelligence (`catalog-intelligence.db`: Whisper + CLIP + Dossier). */
+	deepAnalyzed?: boolean;
+	hasTranscript?: boolean;
+	hasContactSheet?: boolean;
+	transcriptWordCount?: number;
+	transcriptSnippet?: string | null;
+	explicitFlag?: ExplicitLevel | null;
+	idealShowSlots?: string[];
+	artStyle?: string | null;
+	oneLinePitch?: string | null;
+	lyricalThemes?: string[];
+	visualMotifs?: string[];
 	/** Enriched thematic, narrative, mood, seasonal & SIGNAL metadata. */
 	tags: string[];
 	moods: string[];
@@ -161,6 +267,11 @@ export interface ContextualCatalogStore {
 		neverAired: number;
 		narrativeOrFilm: number;
 		withSignalDossier: number;
+		playableOnDisk?: number;
+		offlineLocal?: number;
+		deepAnalyzed?: number;
+		withTranscript?: number;
+		needsCloudSync?: number;
 	};
 	items: ContextualCatalogItem[];
 }
@@ -257,7 +368,7 @@ export interface ScoredContextualItem {
 	reasons: string[];
 }
 
-export interface ConceptDraftRequest {
+export interface ConceptDraftRequest extends BuilderPoolConfig {
 	title?: string;
 	concept: string;
 	role?: string;
@@ -886,6 +997,281 @@ function buildTrackRationale(
 	return parts.join(' · ');
 }
 
+const EXPLICIT_RANK: Record<ExplicitLevel, number> = {
+	clean: 0,
+	mild: 1,
+	viewer_discretion: 2
+};
+
+/**
+ * Pure Source-Pool & Guardrail Evaluator shared by the Compilation Builder UI,
+ * Co-Drive MCP tools, and the Concept Drafting Engine.
+ * Evaluates every clip against live playability, approval, source filters, date
+ * windows, deep-analysis readiness, safety/explicit gates, and editorial exclusions.
+ */
+export function evaluateBuilderPool(
+	store: ContextualCatalogStore,
+	req: Partial<ConceptDraftRequest> = {}
+): BuilderPoolEvaluation {
+	const onlyPlayableOnDisk = req.onlyPlayableOnDisk !== false;
+	const requireApproved = req.requireApproved !== false;
+	const requireDeepAnalyzed = req.requireDeepAnalyzed === true;
+	const sourceIds =
+		Array.isArray(req.sourceIds) && req.sourceIds.length > 0
+			? new Set(req.sourceIds.map((s) => s.trim()).filter(Boolean))
+			: null;
+	const uploadedAfterMs =
+		typeof req.uploadedAfter === 'string' && req.uploadedAfter.trim()
+			? Date.parse(
+					/^\d{4}-\d{2}-\d{2}$/u.test(req.uploadedAfter.trim())
+						? `${req.uploadedAfter.trim()}T00:00:00.000Z`
+						: req.uploadedAfter.trim()
+				)
+			: Number.NaN;
+	const uploadedBeforeMs =
+		typeof req.uploadedBefore === 'string' && req.uploadedBefore.trim()
+			? Date.parse(
+					/^\d{4}-\d{2}-\d{2}$/u.test(req.uploadedBefore.trim())
+						? `${req.uploadedBefore.trim()}T23:59:59.999Z`
+						: req.uploadedBefore.trim()
+				)
+			: Number.NaN;
+	const explicitMax = req.explicitMax ?? 'all';
+	const excludeTrailers = req.excludeTrailers === true;
+	const excludeMoods = new Set((req.excludeMoods ?? []).map((m) => m.trim().toLowerCase()).filter(Boolean));
+	const excludeTags = new Set((req.excludeTags ?? []).map((t) => t.trim().toLowerCase()).filter(Boolean));
+	const excludeCreators = new Set(
+		[...(req.excludeCreators ?? []), ...(req.excludeArtists ?? [])]
+			.map((a) => a.trim().toLowerCase())
+			.filter(Boolean)
+	);
+	const excludeIds = new Set(req.excludeCatalogIds ?? []);
+	const excludeDids = new Set(req.excludeContentDids ?? []);
+	const excludeTitles = new Set((req.excludeTitles ?? []).map((t) => t.trim().toLowerCase()).filter(Boolean));
+
+	const excludedCounts: Record<string, number> = {};
+	const excludedSample: BuilderPoolExcludedSample[] = [];
+	const recordExcluded = (item: ContextualCatalogItem, reason: string, detail: string) => {
+		excludedCounts[reason] = (excludedCounts[reason] ?? 0) + 1;
+		if (excludedSample.length < 60) {
+			excludedSample.push({
+				key: item.key,
+				localCatalogId: item.localCatalogId,
+				title: item.title,
+				creatorName: item.creatorName,
+				reason,
+				detail
+			});
+		}
+	};
+
+	const sourceMap = new Map<
+		string,
+		{ sourceId: string; sourceName: string; total: number; playableOnDisk: number; deepAnalyzed: number }
+	>();
+	for (const s of store.sources ?? []) {
+		sourceMap.set(s.sourceId, {
+			sourceId: s.sourceId,
+			sourceName: s.sourceName,
+			total: 0,
+			playableOnDisk: 0,
+			deepAnalyzed: 0
+		});
+	}
+
+	const eligible: ContextualCatalogItem[] = [];
+	const remoteEligible: ContextualCatalogItem[] = [];
+
+	for (const item of store.items) {
+		if (item.kind !== 'clip') continue;
+
+		// Track per-source clip stats before filtering
+		for (let i = 0; i < item.sourceIds.length; i += 1) {
+			const sid = item.sourceIds[i]!;
+			const sname = item.sourceNames[i] ?? item.primarySourceName ?? sid;
+			let bucket = sourceMap.get(sid);
+			if (!bucket) {
+				bucket = { sourceId: sid, sourceName: sname, total: 0, playableOnDisk: 0, deepAnalyzed: 0 };
+				sourceMap.set(sid, bucket);
+			}
+			bucket.total += 1;
+			if (item.playableOnDisk === true || (item.playableOnDisk === undefined && item.availability === 'local_ready')) {
+				bucket.playableOnDisk += 1;
+			}
+			if (item.deepAnalyzed) bucket.deepAnalyzed += 1;
+		}
+
+		// 1. Universal hard safety & exclusion rules (apply to both local and remote)
+		if (item.safetyStatus === 'blocked') {
+			recordExcluded(item, 'blocked_safety', 'Blocked by QC safety scan');
+			continue;
+		}
+		if (item.reviewDecision === 'held') {
+			recordExcluded(item, 'not_approved', 'Marked held in Brand & Label');
+			continue;
+		}
+		if (item.reviewDecision === 'needs_correction') {
+			recordExcluded(item, 'not_approved', 'Needs correction in Brand & Label');
+			continue;
+		}
+		if (item.localCatalogId && excludeIds.has(item.localCatalogId)) {
+			recordExcluded(item, 'excluded_existing_show', 'Already used in excluded compilation');
+			continue;
+		}
+		if (item.contentDid && excludeDids.has(item.contentDid)) {
+			recordExcluded(item, 'excluded_existing_show', 'Content DID already used in excluded compilation');
+			continue;
+		}
+		if (excludeTitles.has(item.title.trim().toLowerCase())) {
+			recordExcluded(item, 'excluded_existing_show', 'Title excluded');
+			continue;
+		}
+		const creatorLower = item.creatorName.trim().toLowerCase();
+		if (
+			excludeCreators.size > 0 &&
+			[...excludeCreators].some((ex) => {
+				if (creatorLower === ex) return true;
+				const escaped = ex.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
+				return new RegExp(`(?:^|[^a-z0-9])${escaped}(?:$|[^a-z0-9])`, 'u').test(creatorLower);
+			})
+		) {
+			recordExcluded(item, 'excluded_creator', `Matches excluded creator (${item.creatorName})`);
+			continue;
+		}
+		if (excludeTrailers && item.format === 'trailer') {
+			recordExcluded(item, 'trailer_excluded', 'Trailers excluded by builder rule');
+			continue;
+		}
+		if (explicitMax !== 'all' && item.explicitFlag) {
+			const maxRank = EXPLICIT_RANK[explicitMax];
+			const itemRank = EXPLICIT_RANK[item.explicitFlag] ?? 0;
+			if (itemRank > maxRank) {
+				recordExcluded(
+					item,
+					'explicit_filtered',
+					`Deep analysis flagged ${item.explicitFlag} (max allowed: ${explicitMax})`
+				);
+				continue;
+			}
+		}
+		if (excludeMoods.size > 0 && item.moods.some((m) => excludeMoods.has(m.toLowerCase()))) {
+			const hit = item.moods.find((m) => excludeMoods.has(m.toLowerCase()));
+			recordExcluded(item, 'excluded_mood_or_tag', `Excluded mood: ${hit}`);
+			continue;
+		}
+		if (excludeTags.size > 0) {
+			const allTags = [...item.tags, ...item.themes, ...(item.editorialTags ?? [])];
+			const hit = allTags.find((t) => excludeTags.has(t.toLowerCase()));
+			if (hit) {
+				recordExcluded(item, 'excluded_mood_or_tag', `Excluded tag/theme: ${hit}`);
+				continue;
+			}
+		}
+		if (sourceIds) {
+			const matchesSource =
+				item.sourceIds.some((sid) => sourceIds.has(sid)) ||
+				item.sourceNames.some((sn) => sourceIds.has(sn));
+			if (!matchesSource) {
+				recordExcluded(item, 'source_filtered', `Source not selected (${item.primarySourceName})`);
+				continue;
+			}
+		}
+		if (Number.isFinite(uploadedAfterMs) || Number.isFinite(uploadedBeforeMs)) {
+			const upMs = item.uploadedAt ? Date.parse(item.uploadedAt) : Number.NaN;
+			if (!Number.isFinite(upMs)) {
+				recordExcluded(item, 'date_window_filtered', 'No upload timestamp');
+				continue;
+			}
+			if (Number.isFinite(uploadedAfterMs) && upMs < uploadedAfterMs) {
+				recordExcluded(item, 'date_window_filtered', `Uploaded ${item.uploadedAt?.slice(0, 10)} (before window)`);
+				continue;
+			}
+			if (Number.isFinite(uploadedBeforeMs) && upMs > uploadedBeforeMs) {
+				recordExcluded(item, 'date_window_filtered', `Uploaded ${item.uploadedAt?.slice(0, 10)} (after window)`);
+				continue;
+			}
+		}
+		if (
+			typeof req.minDurationSeconds === 'number' &&
+			item.durationSeconds !== null &&
+			item.durationSeconds < req.minDurationSeconds
+		) {
+			recordExcluded(item, 'duration_out_of_range', `Shorter than ${req.minDurationSeconds}s`);
+			continue;
+		}
+		if (
+			typeof req.maxDurationSeconds === 'number' &&
+			item.durationSeconds !== null &&
+			item.durationSeconds > req.maxDurationSeconds
+		) {
+			recordExcluded(item, 'duration_out_of_range', `Longer than ${req.maxDurationSeconds}s`);
+			continue;
+		}
+
+		// 2. Split local playable candidates vs remote downloadable candidates
+		const isPlayableLocal =
+			Boolean(item.localCatalogId) &&
+			(!onlyPlayableOnDisk || item.playableOnDisk !== false) &&
+			(item.availability === 'local_ready' || !requireApproved);
+
+		if (isPlayableLocal) {
+			if (requireApproved && item.reviewDecision && item.reviewDecision !== 'approved') {
+				recordExcluded(item, 'not_approved', `Review decision is ${item.reviewDecision}`);
+				continue;
+			}
+			if (requireDeepAnalyzed && !item.deepAnalyzed) {
+				recordExcluded(item, 'not_deep_analyzed', 'Awaiting Whisper + Visual v2 deep analysis');
+				continue;
+			}
+			eligible.push(item);
+		} else {
+			if (onlyPlayableOnDisk && item.playableOnDisk === false && item.localCatalogId) {
+				recordExcluded(
+					item,
+					'offline_or_unplayable',
+					item.unplayableReason ? `Offline/unplayable (${item.unplayableReason})` : 'File missing on disk'
+				);
+			} else if (onlyPlayableOnDisk) {
+				recordExcluded(
+					item,
+					item.availability === 'local_pending_approval' ? 'not_approved' : 'offline_or_unplayable',
+					item.availability === 'local_pending_approval'
+						? 'Pending Brand & Label approval'
+						: `Remote only (${item.primarySourceName})`
+				);
+			}
+			if (
+				item.availability === 'remote_downloadable' ||
+				item.availability === 'local_pending_approval'
+			) {
+				remoteEligible.push(item);
+			}
+		}
+	}
+
+	const deepAnalyzed = eligible.filter((i) => i.deepAnalyzed).length;
+	const withTranscript = eligible.filter((i) => i.hasTranscript).length;
+	const withVisualV2 = eligible.filter((i) => (i.visualAnalysisVersion ?? 0) >= 2).length;
+	const withContactSheet = eligible.filter((i) => i.hasContactSheet).length;
+	const missingDeepKeys = eligible.filter((i) => !i.deepAnalyzed).map((i) => i.key);
+
+	return {
+		eligible,
+		remoteEligible,
+		excludedCounts,
+		excludedSample,
+		deepCoverage: {
+			totalEligible: eligible.length,
+			deepAnalyzed,
+			withTranscript,
+			withVisualV2,
+			withContactSheet,
+			missingDeepKeys
+		},
+		sourcesBreakdown: [...sourceMap.values()].sort((a, b) => b.playableOnDisk - a.playableOnDisk || b.total - a.total)
+	};
+}
+
 /**
  * Pure Concept-to-Compilation Drafting Engine.
  * Evaluates contextual catalog facets, narrative structure, energy/BPM arcs,
@@ -1005,6 +1391,30 @@ export function draftCompilationFromConcept(
 		if ((item.visualAnalysisVersion ?? 0) >= 2) {
 			score += 3;
 		}
+		if (item.deepAnalyzed) {
+			score += 4;
+			reasons.push('Deep analyzed');
+		}
+		if (item.oneLinePitch && tokens.some((tok) => item.oneLinePitch!.toLowerCase().includes(tok))) {
+			score += 8;
+		}
+		if (
+			item.transcriptSnippet &&
+			tokens.some((tok) => item.transcriptSnippet!.toLowerCase().includes(tok))
+		) {
+			score += 10;
+			reasons.push('Lyric match');
+		}
+		if (item.lyricalThemes?.some((lt) => wantedThemes.has(lt.toLowerCase()))) {
+			score += 8;
+		}
+		if (
+			(wantedThemes.has('holiday') || inferred.seasons.includes('holiday')) &&
+			item.idealShowSlots?.includes('holiday_special')
+		) {
+			score += 10;
+			reasons.push('Holiday slot match');
+		}
 
 		// 3. Play-history freshness & restedness
 		if (preferFresh) {
@@ -1031,35 +1441,23 @@ export function draftCompilationFromConcept(
 		return { score: Math.max(0, Math.min(100, Math.round(score))), reasons };
 	};
 
-	const eligible = store.items.filter((item) => {
-		if (item.kind !== 'clip') return false;
-		if (item.safetyStatus === 'blocked') return false;
-		if (item.reviewDecision === 'held') return false;
-		if (item.localCatalogId && excludeIds.has(item.localCatalogId)) return false;
-		if (item.contentDid && excludeDids.has(item.contentDid)) return false;
-		if (excludeTitles.has(item.title.trim().toLowerCase())) return false;
-		if (excludeArtists.has(item.creatorName.trim().toLowerCase())) return false;
-		if (
-			typeof req.minDurationSeconds === 'number' &&
-			item.durationSeconds !== null &&
-			item.durationSeconds < req.minDurationSeconds
-		) {
-			return false;
-		}
-		if (
-			typeof req.maxDurationSeconds === 'number' &&
-			item.durationSeconds !== null &&
-			item.durationSeconds > req.maxDurationSeconds
-		) {
-			return false;
-		}
-		return true;
-	});
+	const poolEval = evaluateBuilderPool(store, req);
+	const mustInclude = new Set((req.mustIncludeIds ?? []).map((id) => id.trim()).filter(Boolean));
 
-	const localPool = eligible
-		.filter((item) => item.availability === 'local_ready' && Boolean(item.localCatalogId))
+	const matchesMustInclude = (item: ContextualCatalogItem): boolean =>
+		Boolean(
+			mustInclude.has(item.key) ||
+				(item.localCatalogId && mustInclude.has(item.localCatalogId)) ||
+				(item.contentDid && mustInclude.has(item.contentDid))
+		);
+
+	const localPool = poolEval.eligible
+		.filter((item) => Boolean(item.localCatalogId))
 		.map((item) => ({ item, ...scoreCandidate(item) }))
 		.sort((a, b) => {
+			const aPinned = matchesMustInclude(a.item) ? 1 : 0;
+			const bPinned = matchesMustInclude(b.item) ? 1 : 0;
+			if (bPinned !== aPinned) return bPinned - aPinned;
 			if (b.score !== a.score) return b.score - a.score;
 			if (a.item.neverAired !== b.item.neverAired) return Number(b.item.neverAired) - Number(a.item.neverAired);
 			return a.item.title.localeCompare(b.item.title);
@@ -1070,6 +1468,48 @@ export function draftCompilationFromConcept(
 	const artistCounts = new Map<string, number>();
 	const pickedTitleKeys = new Set<string>();
 	let accumulatedSeconds = 0;
+
+	const addPicked = (candidate: (typeof localPool)[number]) => {
+		if (picked.includes(candidate)) return;
+		const titleKey = candidate.item.title.trim().toLowerCase();
+		if (pickedTitleKeys.has(titleKey)) return;
+		const dur =
+			candidate.item.durationSeconds && candidate.item.durationSeconds > 0
+				? candidate.item.durationSeconds
+				: 180;
+		picked.push(candidate);
+		pickedTitleKeys.add(titleKey);
+		const artistKey = candidate.item.creatorName.trim().toLowerCase() || 'unknown';
+		artistCounts.set(artistKey, (artistCounts.get(artistKey) ?? 0) + 1);
+		accumulatedSeconds += dur;
+	};
+
+	// 1. Honor pinned mustIncludeIds first
+	if (mustInclude.size > 0) {
+		for (const candidate of localPool) {
+			if (matchesMustInclude(candidate.item)) {
+				addPicked(candidate);
+			}
+		}
+	}
+
+	// 2. Honor required format quotas (e.g. `{ short_film: 1 }` guarantees a holiday short film/episode)
+	if (req.requiredFormats) {
+		for (const [fmt, neededCount] of Object.entries(req.requiredFormats)) {
+			const targetCount = Number(neededCount ?? 0);
+			if (!Number.isFinite(targetCount) || targetCount <= 0) continue;
+			let have = picked.filter((p) => p.item.format === fmt).length;
+			for (const candidate of localPool) {
+				if (have >= targetCount) break;
+				if (picked.includes(candidate)) continue;
+				if (candidate.item.format !== fmt) continue;
+				const titleKey = candidate.item.title.trim().toLowerCase();
+				if (pickedTitleKeys.has(titleKey)) continue;
+				addPicked(candidate);
+				have += 1;
+			}
+		}
+	}
 
 	const tryPick = (passMaxPerArtist: number) => {
 		for (const candidate of localPool) {
@@ -1087,10 +1527,7 @@ export function draftCompilationFromConcept(
 			const artistKey = candidate.item.creatorName.trim().toLowerCase() || 'unknown';
 			if ((artistCounts.get(artistKey) ?? 0) >= passMaxPerArtist) continue;
 
-			picked.push(candidate);
-			pickedTitleKeys.add(titleKey);
-			artistCounts.set(artistKey, (artistCounts.get(artistKey) ?? 0) + 1);
-			accumulatedSeconds += dur;
+			addPicked(candidate);
 		}
 	};
 
@@ -1135,11 +1572,9 @@ export function draftCompilationFromConcept(
 	const maxRemote = Math.max(0, Math.min(10, req.maxRemoteRecommendations ?? 4));
 	const remoteRecommendations =
 		req.includeRemoteCandidates !== false && maxRemote > 0
-			? eligible
+			? poolEval.remoteEligible
 					.filter(
 						(item) =>
-							(item.availability === 'remote_downloadable' ||
-								item.availability === 'local_pending_approval') &&
 							Boolean(item.contentDid) &&
 							!pickedTitleKeys.has(item.title.trim().toLowerCase())
 					)

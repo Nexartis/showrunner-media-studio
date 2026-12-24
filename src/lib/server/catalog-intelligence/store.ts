@@ -405,9 +405,39 @@ export function catalogKeyframesDir(artifactRoot: string): string {
 	return join(artifactRoot, 'catalog-keyframes');
 }
 
+const initializedCatalogDbPaths = new Set<string>();
+const pooledCatalogStores = new Map<string, CatalogIntelligenceStore>();
+
+/** Returns a process-pooled CatalogIntelligenceStore handle (avoids per-request SQLite open/close + DDL). */
+export function getCatalogIntelligenceStore(dbPath: string): CatalogIntelligenceStore {
+	let store = pooledCatalogStores.get(dbPath);
+	if (!store) {
+		store = new CatalogIntelligenceStore(dbPath);
+		pooledCatalogStores.set(dbPath, store);
+	}
+	return store;
+}
+
+export function closeCatalogIntelligenceStores(): void {
+	for (const store of pooledCatalogStores.values()) {
+		try {
+			store.close();
+		} catch {
+			// ignore
+		}
+	}
+	pooledCatalogStores.clear();
+	initializedCatalogDbPaths.clear();
+}
+
 export class CatalogIntelligenceStore {
 	private readonly db: Database.Database;
 	readonly dbPath: string;
+	private readonly stmtByKey: Database.Statement;
+	private readonly stmtByContentDid: Database.Statement;
+	private readonly stmtByMediaDid: Database.Statement;
+	private readonly stmtBySha: Database.Statement;
+	private readonly stmtByLocalId: Database.Statement;
 
 	constructor(dbPath: string) {
 		this.dbPath = dbPath;
@@ -417,10 +447,28 @@ export class CatalogIntelligenceStore {
 		this.db.pragma('synchronous = NORMAL');
 		this.db.pragma('foreign_keys = ON');
 		this.db.pragma('busy_timeout = 8000');
-		this.db.exec(SCHEMA_SQL);
+		this.db.pragma('temp_store = MEMORY');
+		this.db.pragma('cache_size = -32000');
+		this.db.pragma('mmap_size = 134217728');
+		if (!initializedCatalogDbPaths.has(dbPath)) {
+			this.db.exec(SCHEMA_SQL);
+			this.db.exec(
+				'CREATE INDEX IF NOT EXISTS idx_catalog_items_media_did ON catalog_items(media_did);' +
+					'CREATE INDEX IF NOT EXISTS idx_catalog_items_title ON catalog_items(title COLLATE NOCASE);'
+			);
+			initializedCatalogDbPaths.add(dbPath);
+		}
+		this.stmtByKey = this.db.prepare('SELECT * FROM catalog_items WHERE item_key = ? LIMIT 1');
+		this.stmtByContentDid = this.db.prepare('SELECT * FROM catalog_items WHERE content_did = ? LIMIT 1');
+		this.stmtByMediaDid = this.db.prepare('SELECT * FROM catalog_items WHERE media_did = ? LIMIT 1');
+		this.stmtBySha = this.db.prepare('SELECT * FROM catalog_items WHERE sha256 = ? LIMIT 1');
+		this.stmtByLocalId = this.db.prepare('SELECT * FROM catalog_items WHERE local_catalog_id = ? LIMIT 1');
 	}
 
 	close(): void {
+		if (pooledCatalogStores.get(this.dbPath) === this) {
+			pooledCatalogStores.delete(this.dbPath);
+		}
 		this.db.close();
 	}
 
@@ -571,13 +619,12 @@ export class CatalogIntelligenceStore {
 	getByIdOrKey(identifier: string): DeepCatalogRecord | null {
 		const trimmed = identifier.trim();
 		if (!trimmed) return null;
-		const row = this.db
-			.prepare(
-				`SELECT * FROM catalog_items
-				 WHERE item_key = ? OR content_did = ? OR media_did = ? OR sha256 = ? OR local_catalog_id = ?
-				 LIMIT 1`
-			)
-			.get(trimmed, trimmed, trimmed, trimmed, trimmed) as Record<string, unknown> | undefined;
+		const row =
+			(this.stmtByKey.get(trimmed) as Record<string, unknown> | undefined) ??
+			(this.stmtByContentDid.get(trimmed) as Record<string, unknown> | undefined) ??
+			(this.stmtByMediaDid.get(trimmed) as Record<string, unknown> | undefined) ??
+			(this.stmtBySha.get(trimmed) as Record<string, unknown> | undefined) ??
+			(this.stmtByLocalId.get(trimmed) as Record<string, unknown> | undefined);
 		return row ? this.rowToRecord(row) : null;
 	}
 
@@ -1200,62 +1247,53 @@ export class CatalogIntelligenceStore {
 	}
 
 	getCoverageSummary(): DeepCatalogCoverageSummary {
-		const all = this.listAll();
-		let showrunnerCloudTotal = 0;
-		let showrunnerCloudWithDsp = 0;
-		let showrunnerCloudWithVisualV2 = 0;
-		let showrunnerCloudWithContactSheet = 0;
-		let showrunnerCloudWithTranscript = 0;
-		let showrunnerCloudWithDossier = 0;
-		let withDsp = 0;
-		let withVisualV2 = 0;
-		let withContactSheet = 0;
-		let withTranscript = 0;
-		let withDossierDeterministic = 0;
-		let withDossierVisionLlm = 0;
-		const byExplicitFlag: Record<string, number> = {};
-		const byLanguage: Record<string, number> = {};
+		const agg = this.db
+			.prepare(
+				`SELECT
+					COUNT(*) AS total_items,
+					SUM(CASE WHEN analyzed_dsp_at IS NOT NULL OR integrated_lufs IS NOT NULL OR bpm IS NOT NULL THEN 1 ELSE 0 END) AS with_dsp,
+					SUM(CASE WHEN visual_analysis_version >= 2 THEN 1 ELSE 0 END) AS with_visual_v2,
+					SUM(CASE WHEN contact_sheet_path IS NOT NULL AND contact_sheet_path != '' THEN 1 ELSE 0 END) AS with_contact_sheet,
+					SUM(CASE WHEN analyzed_transcript_at IS NOT NULL THEN 1 ELSE 0 END) AS with_transcript,
+					SUM(CASE WHEN dossier_tier = 'deterministic_v2' THEN 1 ELSE 0 END) AS with_dossier_det,
+					SUM(CASE WHEN dossier_tier = 'vision_llm_v3' THEN 1 ELSE 0 END) AS with_dossier_llm,
+					SUM(CASE WHEN primary_source_type = 'showrunner' OR source_ids_json LIKE '%"showrunner:%' THEN 1 ELSE 0 END) AS sr_total,
+					SUM(CASE WHEN (primary_source_type = 'showrunner' OR source_ids_json LIKE '%"showrunner:%') AND (analyzed_dsp_at IS NOT NULL OR integrated_lufs IS NOT NULL OR bpm IS NOT NULL) THEN 1 ELSE 0 END) AS sr_dsp,
+					SUM(CASE WHEN (primary_source_type = 'showrunner' OR source_ids_json LIKE '%"showrunner:%') AND visual_analysis_version >= 2 THEN 1 ELSE 0 END) AS sr_v2,
+					SUM(CASE WHEN (primary_source_type = 'showrunner' OR source_ids_json LIKE '%"showrunner:%') AND contact_sheet_path IS NOT NULL AND contact_sheet_path != '' THEN 1 ELSE 0 END) AS sr_sheet,
+					SUM(CASE WHEN (primary_source_type = 'showrunner' OR source_ids_json LIKE '%"showrunner:%') AND analyzed_transcript_at IS NOT NULL THEN 1 ELSE 0 END) AS sr_tr,
+					SUM(CASE WHEN (primary_source_type = 'showrunner' OR source_ids_json LIKE '%"showrunner:%') AND dossier_tier != 'none' THEN 1 ELSE 0 END) AS sr_dos
+				 FROM catalog_items`
+			)
+			.get() as Record<string, number | null> | undefined;
+
+		const groupCounts = (col: string, nonNullOnly = true): Record<string, number> => {
+			const rows = this.db
+				.prepare(
+					`SELECT ${col} AS k, COUNT(*) AS c FROM catalog_items ${nonNullOnly ? `WHERE ${col} IS NOT NULL AND ${col} != ''` : ''} GROUP BY ${col}`
+				)
+				.all() as Array<{ k: string | null; c: number }>;
+			const out: Record<string, number> = {};
+			for (const r of rows) {
+				const key = r.k ?? 'clean';
+				out[key] = Number(r.c ?? 0);
+			}
+			return out;
+		};
+
+		const byExplicitFlag = groupCounts('explicit_flag', false);
+		const byLanguage = groupCounts('transcript_language', true);
+		const byVisualTone = groupCounts('visual_tone', true);
+		const byDominantPalette = groupCounts('dominant_palette', true);
+
 		const byIdealSlot: Record<string, number> = {};
-		const byVisualTone: Record<string, number> = {};
-		const byDominantPalette: Record<string, number> = {};
-
-		for (const item of all) {
-			const isShowrunner =
-				item.primarySourceType === 'showrunner' ||
-				item.sourceIds.some((s) => s.startsWith('showrunner:'));
-			const hasDsp = Boolean(item.analyzedDspAt || item.integratedLufs !== null || item.bpm !== null);
-			const hasV2 = item.visualAnalysisVersion >= 2;
-			const hasSheet = Boolean(item.contactSheetPath);
-			const hasTr = Boolean(item.analyzedTranscriptAt);
-			const hasDos = item.dossierTier !== 'none';
-
-			if (hasDsp) withDsp += 1;
-			if (hasV2) withVisualV2 += 1;
-			if (hasSheet) withContactSheet += 1;
-			if (hasTr) withTranscript += 1;
-			if (item.dossierTier === 'deterministic_v2') withDossierDeterministic += 1;
-			if (item.dossierTier === 'vision_llm_v3') withDossierVisionLlm += 1;
-
-			if (isShowrunner) {
-				showrunnerCloudTotal += 1;
-				if (hasDsp) showrunnerCloudWithDsp += 1;
-				if (hasV2) showrunnerCloudWithVisualV2 += 1;
-				if (hasSheet) showrunnerCloudWithContactSheet += 1;
-				if (hasTr) showrunnerCloudWithTranscript += 1;
-				if (hasDos) showrunnerCloudWithDossier += 1;
-			}
-
-			byExplicitFlag[item.explicitFlag] = (byExplicitFlag[item.explicitFlag] ?? 0) + 1;
-			if (item.transcriptLanguage) {
-				byLanguage[item.transcriptLanguage] = (byLanguage[item.transcriptLanguage] ?? 0) + 1;
-			}
-			if (item.visualTone) {
-				byVisualTone[item.visualTone] = (byVisualTone[item.visualTone] ?? 0) + 1;
-			}
-			if (item.dominantPalette) {
-				byDominantPalette[item.dominantPalette] = (byDominantPalette[item.dominantPalette] ?? 0) + 1;
-			}
-			for (const slot of item.idealShowSlots) {
+		const slotRows = this.db
+			.prepare(
+				`SELECT ideal_show_slots_json FROM catalog_items WHERE ideal_show_slots_json IS NOT NULL AND ideal_show_slots_json != '[]'`
+			)
+			.all() as Array<{ ideal_show_slots_json: string }>;
+		for (const row of slotRows) {
+			for (const slot of parseJsonArray<string>(row.ideal_show_slots_json)) {
 				byIdealSlot[slot] = (byIdealSlot[slot] ?? 0) + 1;
 			}
 		}
@@ -1263,19 +1301,19 @@ export class CatalogIntelligenceStore {
 		return {
 			schema: CATALOG_INTELLIGENCE_DB_SCHEMA,
 			dbPath: this.dbPath,
-			totalItems: all.length,
-			showrunnerCloudTotal,
-			showrunnerCloudWithDsp,
-			showrunnerCloudWithVisualV2,
-			showrunnerCloudWithContactSheet,
-			showrunnerCloudWithTranscript,
-			showrunnerCloudWithDossier,
-			withDsp,
-			withVisualV2,
-			withContactSheet,
-			withTranscript,
-			withDossierDeterministic,
-			withDossierVisionLlm,
+			totalItems: Number(agg?.total_items ?? 0),
+			showrunnerCloudTotal: Number(agg?.sr_total ?? 0),
+			showrunnerCloudWithDsp: Number(agg?.sr_dsp ?? 0),
+			showrunnerCloudWithVisualV2: Number(agg?.sr_v2 ?? 0),
+			showrunnerCloudWithContactSheet: Number(agg?.sr_sheet ?? 0),
+			showrunnerCloudWithTranscript: Number(agg?.sr_tr ?? 0),
+			showrunnerCloudWithDossier: Number(agg?.sr_dos ?? 0),
+			withDsp: Number(agg?.with_dsp ?? 0),
+			withVisualV2: Number(agg?.with_visual_v2 ?? 0),
+			withContactSheet: Number(agg?.with_contact_sheet ?? 0),
+			withTranscript: Number(agg?.with_transcript ?? 0),
+			withDossierDeterministic: Number(agg?.with_dossier_det ?? 0),
+			withDossierVisionLlm: Number(agg?.with_dossier_llm ?? 0),
 			byExplicitFlag,
 			byLanguage,
 			byIdealSlot,

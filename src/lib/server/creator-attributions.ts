@@ -202,6 +202,7 @@ function mapRow(row: RawRow): CreatorAttributionRecord {
 }
 
 const initializedAttributionDbs = new Set<string>();
+const pooledReadOnlyAttributionDbs = new Map<string, Database.Database>();
 
 function openAttributionDb(explicitPath?: string, readOnly = false): Database.Database {
 	const dbPath = brandingDbPath(explicitPath);
@@ -219,22 +220,34 @@ function openAttributionDb(explicitPath?: string, readOnly = false): Database.Da
 			initDb.close();
 		}
 	}
-	const db = readOnly ? new Database(dbPath, { readonly: true }) : new Database(dbPath);
+	if (readOnly) {
+		let pooled = pooledReadOnlyAttributionDbs.get(dbPath);
+		if (pooled && !pooled.open) {
+			pooledReadOnlyAttributionDbs.delete(dbPath);
+			pooled = undefined;
+		}
+		if (!pooled) {
+			pooled = new Database(dbPath, { readonly: true });
+			pooled.pragma('busy_timeout = 10000');
+			pooled.pragma('temp_store = MEMORY');
+			pooled.pragma('cache_size = -16000');
+			pooledReadOnlyAttributionDbs.set(dbPath, pooled);
+		}
+		return pooled;
+	}
+	const db = new Database(dbPath);
 	db.pragma('busy_timeout = 10000');
-	if (!readOnly) db.pragma('synchronous = NORMAL');
+	db.pragma('synchronous = NORMAL');
+	db.pragma('temp_store = MEMORY');
 	return db;
 }
 
 export function listCreatorAttributions(dbPath?: string): CreatorAttributionRecord[] {
 	const db = openAttributionDb(dbPath, true);
-	try {
-		const rows = db
-			.prepare('SELECT * FROM creator_attributions ORDER BY display_name COLLATE NOCASE ASC')
-			.all() as RawRow[];
-		return rows.map(mapRow);
-	} finally {
-		db.close();
-	}
+	const rows = db
+		.prepare('SELECT * FROM creator_attributions ORDER BY display_name COLLATE NOCASE ASC')
+		.all() as RawRow[];
+	return rows.map(mapRow);
 }
 
 export function lookupCreatorAttribution(
@@ -250,49 +263,45 @@ export function lookupCreatorAttribution(
 		return mapped;
 	};
 	const db = openAttributionDb(dbPath, true);
-	try {
-		const did = query.creatorDid?.trim();
-		if (did) {
-			const stmt = db.prepare('SELECT * FROM creator_attributions WHERE creator_did = ? LIMIT 1');
-			for (const candidate of didLookupCandidates(did)) {
-				const byDid = accepts(stmt.get(candidate) as RawRow | undefined);
-				if (byDid) return byDid;
-			}
-			const parsed = parseOcmeWebvhDid(did);
-			if (parsed && !parsed.isSiteDid) {
-				const suffixRows = db
-					.prepare('SELECT * FROM creator_attributions WHERE creator_did LIKE ?')
-					.all(`%:${parsed.entityType}:${parsed.entityId}`) as RawRow[];
-				for (const row of suffixRows) {
-					if (areWebvhDidsEquivalent(row.creator_did, did)) {
-						const mapped = accepts(row);
-						if (mapped) return mapped;
-					}
+	const did = query.creatorDid?.trim();
+	if (did) {
+		const stmt = db.prepare('SELECT * FROM creator_attributions WHERE creator_did = ? LIMIT 1');
+		for (const candidate of didLookupCandidates(did)) {
+			const byDid = accepts(stmt.get(candidate) as RawRow | undefined);
+			if (byDid) return byDid;
+		}
+		const parsed = parseOcmeWebvhDid(did);
+		if (parsed && !parsed.isSiteDid) {
+			const suffixRows = db
+				.prepare('SELECT * FROM creator_attributions WHERE creator_did LIKE ?')
+				.all(`%:${parsed.entityType}:${parsed.entityId}`) as RawRow[];
+			for (const row of suffixRows) {
+				if (areWebvhDidsEquivalent(row.creator_did, did)) {
+					const mapped = accepts(row);
+					if (mapped) return mapped;
 				}
 			}
 		}
-		const email = query.creatorEmail?.trim().toLowerCase();
-		if (email) {
-			const byEmail = accepts(
-				db
-					.prepare('SELECT * FROM creator_attributions WHERE lower(creator_email) = ? LIMIT 1')
-					.get(email) as RawRow | undefined
-			);
-			if (byEmail) return byEmail;
-		}
-		const key = normalizeCreatorKey(query.artist ?? '');
-		if (key) {
-			const byKey = accepts(
-				db
-					.prepare('SELECT * FROM creator_attributions WHERE creator_key = ? LIMIT 1')
-					.get(key) as RawRow | undefined
-			);
-			if (byKey) return byKey;
-		}
-		return null;
-	} finally {
-		db.close();
 	}
+	const email = query.creatorEmail?.trim().toLowerCase();
+	if (email) {
+		const byEmail = accepts(
+			db
+				.prepare('SELECT * FROM creator_attributions WHERE lower(creator_email) = ? LIMIT 1')
+				.get(email) as RawRow | undefined
+		);
+		if (byEmail) return byEmail;
+	}
+	const key = normalizeCreatorKey(query.artist ?? '');
+	if (key) {
+		const byKey = accepts(
+			db
+				.prepare('SELECT * FROM creator_attributions WHERE creator_key = ? LIMIT 1')
+				.get(key) as RawRow | undefined
+		);
+		if (byKey) return byKey;
+	}
+	return null;
 }
 
 export interface UpsertCreatorAttributionInput {

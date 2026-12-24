@@ -112,7 +112,9 @@ import {
 import { runBatchIsolated } from '../resilience.ts';
 import {
 	draftCompilationFromConcept,
+	evaluateBuilderPool,
 	queryContextualCatalog,
+	type BuilderPoolConfig,
 	type CompilationConceptMetadata,
 	type ConceptArcStyle,
 	type ConceptDraftRequest,
@@ -132,6 +134,7 @@ import {
 	getOrSyncContextualCatalog,
 	pullRemoteContextualItems,
 	readCachedContextualCatalog,
+	rehydrateDeepMetadataInPlace,
 	syncContextualCatalog
 } from '../contextual-catalog.ts';
 import { refineConceptToV4 } from '../concept-refinement.ts';
@@ -139,6 +142,7 @@ import {
 	CatalogIntelligenceStore,
 	catalogIntelligenceDbPath,
 	catalogKeyframesDir,
+	getCatalogIntelligenceStore,
 	type DeepCatalogSearchFilters,
 	type ExplicitFlag,
 	type IdealShowSlot
@@ -452,6 +456,135 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 	const MANIFEST_FILE = join(OUT, 'manifest-v2.json');
 	const METADATA_FILE = join(dirname(OUT), 'showrunner-metadata.json');
 	const CORRECTIONS_FILE = join(OUT, 'corrections.json');
+	const BUILDER_CONFIG_FILE = join(OUT, 'builder-config-v1.json');
+
+	const DEFAULT_BUILDER_CONFIG: BuilderPoolConfig = {
+		onlyPlayableOnDisk: true,
+		requireApproved: true,
+		requireDeepAnalyzed: false,
+		sourceIds: [],
+		uploadedAfter: null,
+		uploadedBefore: null,
+		explicitMax: 'clean',
+		excludeTrailers: true,
+		excludeMoods: [],
+		excludeTags: [],
+		excludeCreators: ['Paradox'],
+		requiredFormats: {},
+		mustIncludeIds: [],
+		hideSourceLocations: true
+	};
+
+	const VALID_NARRATIVE_FORMATS = new Set<string>([
+		'short_film',
+		'narrative',
+		'music_video',
+		'visualizer',
+		'trailer',
+		'bumper',
+		'documentary',
+		'spoken_word',
+		'performance'
+	]);
+	let builderConfigWrite: Promise<unknown> = Promise.resolve();
+
+	function sanitizeStringArray(raw: unknown, maxItems = 64, maxLen = 160): string[] | undefined {
+		if (!Array.isArray(raw)) return undefined;
+		return raw
+			.filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+			.slice(0, maxItems)
+			.map((v) => v.trim().slice(0, maxLen));
+	}
+
+	function sanitizeBuilderConfigPatch(raw: Record<string, unknown> | null | undefined): Partial<BuilderPoolConfig> {
+		if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+		const patch: Partial<BuilderPoolConfig> = {};
+		if (typeof raw.onlyPlayableOnDisk === 'boolean') patch.onlyPlayableOnDisk = raw.onlyPlayableOnDisk;
+		if (typeof raw.requireApproved === 'boolean') patch.requireApproved = raw.requireApproved;
+		if (typeof raw.requireDeepAnalyzed === 'boolean') patch.requireDeepAnalyzed = raw.requireDeepAnalyzed;
+		const srcIds = sanitizeStringArray(raw.sourceIds, 32, 120);
+		if (srcIds) patch.sourceIds = srcIds;
+		if (raw.uploadedAfter === null || typeof raw.uploadedAfter === 'string') {
+			patch.uploadedAfter =
+				typeof raw.uploadedAfter === 'string' && raw.uploadedAfter.trim()
+					? raw.uploadedAfter.trim().slice(0, 48)
+					: null;
+		}
+		if (raw.uploadedBefore === null || typeof raw.uploadedBefore === 'string') {
+			patch.uploadedBefore =
+				typeof raw.uploadedBefore === 'string' && raw.uploadedBefore.trim()
+					? raw.uploadedBefore.trim().slice(0, 48)
+					: null;
+		}
+		if (raw.explicitMax === 'clean' || raw.explicitMax === 'mild' || raw.explicitMax === 'all') {
+			patch.explicitMax = raw.explicitMax;
+		}
+		if (typeof raw.excludeTrailers === 'boolean') patch.excludeTrailers = raw.excludeTrailers;
+		const exMoods = sanitizeStringArray(raw.excludeMoods, 32, 48);
+		if (exMoods) patch.excludeMoods = exMoods;
+		const exTags = sanitizeStringArray(raw.excludeTags, 32, 48);
+		if (exTags) patch.excludeTags = exTags;
+		const exCreators = sanitizeStringArray(raw.excludeCreators, 64, 120);
+		if (exCreators) patch.excludeCreators = exCreators;
+		if (raw.requiredFormats && typeof raw.requiredFormats === 'object' && !Array.isArray(raw.requiredFormats)) {
+			const cleanFormats: Partial<Record<NarrativeFormat, number>> = {};
+			for (const [k, v] of Object.entries(raw.requiredFormats as Record<string, unknown>)) {
+				if (!VALID_NARRATIVE_FORMATS.has(k)) continue;
+				const num = Number(v);
+				if (Number.isFinite(num) && num > 0) {
+					cleanFormats[k as NarrativeFormat] = Math.min(12, Math.floor(num));
+				}
+			}
+			patch.requiredFormats = cleanFormats;
+		}
+		const mustIds = sanitizeStringArray(raw.mustIncludeIds, 64, 240);
+		if (mustIds) patch.mustIncludeIds = mustIds;
+		if (typeof raw.hideSourceLocations === 'boolean') patch.hideSourceLocations = raw.hideSourceLocations;
+		return patch;
+	}
+
+	async function readBuilderConfig(): Promise<BuilderPoolConfig> {
+		try {
+			const parsed = await readJson(BUILDER_CONFIG_FILE);
+			if (parsed && typeof parsed === 'object') {
+				return {
+					...DEFAULT_BUILDER_CONFIG,
+					...sanitizeBuilderConfigPatch(parsed as Record<string, unknown>)
+				};
+			}
+		} catch {
+			// Fall back to default builder config
+		}
+		return { ...DEFAULT_BUILDER_CONFIG };
+	}
+
+	async function writeBuilderConfig(next: BuilderPoolConfig): Promise<BuilderPoolConfig> {
+		const normalized: BuilderPoolConfig = {
+			...DEFAULT_BUILDER_CONFIG,
+			...sanitizeBuilderConfigPatch(next as Record<string, unknown>)
+		};
+		const run = builderConfigWrite.then(async () => {
+			await writeJsonAtomic(BUILDER_CONFIG_FILE, {
+				schema: 'aimvs-builder-config/v1',
+				updatedAt: new Date().toISOString(),
+				...normalized
+			});
+			jsonCache.delete(BUILDER_CONFIG_FILE);
+			return normalized;
+		});
+		builderConfigWrite = run.catch(() => {});
+		return run;
+	}
+
+	const loadLocalEnrichedLazy = async (): Promise<Array<Record<string, any>>> =>
+		existsSync(CATALOG_FILE)
+			? (((await loadEnrichedCatalog(await programmingInputs())).enrichedItems ?? []) as Array<Record<string, any>>)
+			: [];
+
+	async function readRawCatalogItemsFast(): Promise<Array<Record<string, any>>> {
+		const parsed = await readJson(CATALOG_FILE);
+		return Array.isArray(parsed?.items) ? (parsed.items as Array<Record<string, any>>) : [];
+	}
 
 	let catalogWrite: Promise<unknown> = Promise.resolve();
 	let correctionWrite: Promise<unknown> = Promise.resolve();
@@ -3535,12 +3668,10 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 					}
 					store = cached;
 				} else {
-					const localCatalogItems = existsSync(CATALOG_FILE)
-						? (((await loadEnrichedCatalog(await programmingInputs())).enrichedItems ?? []) as Array<Record<string, any>>)
-						: [];
 					store = await getOrSyncContextualCatalog({
 						outDir: OUT,
-						localCatalogItems,
+						artifactRoot: resolveArtifactRoot(process.env as Record<string, unknown>),
+						localCatalogItems: loadLocalEnrichedLazy,
 						forceRefresh
 					});
 				}
@@ -3584,6 +3715,21 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 					restedMinDays,
 					limit
 				});
+				const cfgForPaths = await readBuilderConfig();
+				const hideLocations =
+					cfgForPaths.hideSourceLocations !== false &&
+					url.searchParams.get('revealSourceLocations') !== '1';
+				const sanitizedMatches = hideLocations
+					? matches.map((m) => ({
+							...m,
+							item: {
+								...m.item,
+								localPath: null,
+								brandedPath: null,
+								creatorEmail: null
+							}
+						}))
+					: matches;
 				return jsonResponse(200, {
 					ok: true,
 					schema: store.schema,
@@ -3591,8 +3737,8 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 					broadcastHistorySyncedAt: store.broadcastHistorySyncedAt,
 					sources: store.sources,
 					totals: store.totals,
-					matchCount: matches.length,
-					matches
+					matchCount: sanitizedMatches.length,
+					matches: sanitizedMatches
 				});
 			}
 
@@ -3602,6 +3748,7 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 					: [];
 				const store = await syncContextualCatalog({
 					outDir: OUT,
+					artifactRoot: resolveArtifactRoot(process.env as Record<string, unknown>),
 					localCatalogItems,
 					forceRefresh: true
 				});
@@ -3612,6 +3759,123 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 					broadcastHistorySyncedAt: store.broadcastHistorySyncedAt,
 					sources: store.sources,
 					totals: store.totals
+				});
+			}
+
+			if (normalized === '/builder-config' && method === 'GET') {
+				const config = await readBuilderConfig();
+				return jsonResponse(200, { ok: true, config });
+			}
+
+			if (normalized === '/builder-config' && method === 'PUT') {
+				let body: Record<string, unknown>;
+				try {
+					body = JSON.parse(await readBoundedText(request)) as Record<string, unknown>;
+				} catch {
+					return jsonResponse(400, { ok: false, error: 'invalid_json' });
+				}
+				const current = await readBuilderConfig();
+				const patch = sanitizeBuilderConfigPatch(
+					(body.config && typeof body.config === 'object' ? body.config : body) as Record<string, unknown>
+				);
+				const saved = await writeBuilderConfig({ ...current, ...patch });
+				return jsonResponse(200, { ok: true, config: saved });
+			}
+
+			if (normalized === '/builder-pool' && method === 'POST') {
+				let body: Record<string, any> = {};
+				try {
+					const raw = await readBoundedText(request);
+					body = raw.trim() ? (JSON.parse(raw) as Record<string, any>) : {};
+				} catch {
+					return jsonResponse(400, { ok: false, error: 'invalid_json' });
+				}
+				const savedConfig = await readBuilderConfig();
+				const overridePatch = sanitizeBuilderConfigPatch(
+					(body.config && typeof body.config === 'object' ? body.config : body) as Record<string, unknown>
+				);
+				const effectiveConfig: BuilderPoolConfig = { ...savedConfig, ...overridePatch };
+				if (body.persistConfig === true) {
+					await writeBuilderConfig(effectiveConfig);
+				}
+
+				const store = await getOrSyncContextualCatalog({
+					outDir: OUT,
+					artifactRoot: resolveArtifactRoot(process.env as Record<string, unknown>),
+					localCatalogItems: loadLocalEnrichedLazy,
+					forceRefresh: body.refreshCatalog === true
+				});
+
+				const excludeCatalogIds = new Set<string>(sanitizeStringArray(body.excludeCatalogIds, 500, 240) ?? []);
+				const excludeContentDids = new Set<string>(sanitizeStringArray(body.excludeContentDids, 500, 240) ?? []);
+				const excludeTitles = new Set<string>(sanitizeStringArray(body.excludeTitles, 500, 240) ?? []);
+				if (existsSync(STATE_FILE) && body.excludeCompIds) {
+					const curState = await readJson(STATE_FILE);
+					const rawCatalog = await readRawCatalogItemsFast();
+					const byLocalId = new Map(rawCatalog.map((it) => [String(it.id), it]));
+					const compList: any[] = curState?.comps ?? [];
+					const targetExcludeComps =
+						body.excludeCompIds === 'all_existing'
+							? compList
+							: Array.isArray(body.excludeCompIds)
+								? compList.filter((c: any) => body.excludeCompIds.includes(c.id))
+								: [];
+					for (const c of targetExcludeComps) {
+						const cues: string[] = Array.isArray(c.items)
+							? c.items.filter((it: any) => it.kind === 'clip').map((it: any) => String(it.id))
+							: Array.isArray(c.clipIds)
+								? c.clipIds.map(String)
+								: [];
+						for (const id of cues) {
+							excludeCatalogIds.add(id);
+							const item = byLocalId.get(id);
+							if (item?.contentDid) excludeContentDids.add(String(item.contentDid));
+							if (item?.title) excludeTitles.add(String(item.title));
+						}
+					}
+				}
+
+				const evalReq: ConceptDraftRequest = {
+					concept: typeof body.concept === 'string' && body.concept.trim() ? body.concept.trim() : 'broadcast compilation',
+					...effectiveConfig,
+					includeRemoteCandidates: body.includeRemoteCandidates !== false,
+					minDurationSeconds:
+						typeof body.minDurationSeconds === 'number' ? body.minDurationSeconds : undefined,
+					maxDurationSeconds:
+						typeof body.maxDurationSeconds === 'number' ? body.maxDurationSeconds : undefined,
+					excludeCatalogIds: [...excludeCatalogIds],
+					excludeContentDids: [...excludeContentDids],
+					excludeTitles: [...excludeTitles],
+					excludeArtists: sanitizeStringArray(body.excludeArtists, 64, 120)
+				};
+				const evaluation = evaluateBuilderPool(store, evalReq);
+				const hideLocations = effectiveConfig.hideSourceLocations !== false && body.revealSourceLocations !== true;
+				const sanitizeItem = (item: any) => ({
+					...item,
+					creatorEmail: null,
+					...(hideLocations
+						? {
+								localPath: null,
+								brandedPath: null,
+								hasLocalFile: Boolean(item.localPath || item.brandedPath)
+							}
+						: {})
+				});
+
+				return jsonResponse(200, {
+					ok: true,
+					config: effectiveConfig,
+					catalogSyncedAt: store.syncedAt,
+					catalogTotals: store.totals,
+					sources: store.sources,
+					eligibleCount: evaluation.eligible.length,
+					remoteEligibleCount: evaluation.remoteEligible.length,
+					eligible: evaluation.eligible.map(sanitizeItem),
+					remoteEligible: evaluation.remoteEligible.map(sanitizeItem),
+					excludedCounts: evaluation.excludedCounts,
+					excludedSample: evaluation.excludedSample,
+					deepCoverage: evaluation.deepCoverage,
+					sourcesBreakdown: evaluation.sourcesBreakdown
 				});
 			}
 
@@ -3664,34 +3928,22 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 				}
 
 				const forceRefresh = body.refreshCatalog === true;
-				const localCatalogItems = existsSync(CATALOG_FILE)
-					? (((await loadEnrichedCatalog(await programmingInputs())).enrichedItems ?? []) as Array<Record<string, any>>)
-					: [];
+				const savedBuilderConfig = await readBuilderConfig();
 				const store = await getOrSyncContextualCatalog({
 					outDir: OUT,
-					localCatalogItems,
+					artifactRoot: resolveArtifactRoot(process.env as Record<string, unknown>),
+					localCatalogItems: loadLocalEnrichedLazy,
 					forceRefresh
 				});
 
-				const excludeCatalogIds = new Set<string>(
-					Array.isArray(body.excludeCatalogIds)
-						? body.excludeCatalogIds.filter((v: unknown): v is string => typeof v === 'string')
-						: []
-				);
-				const excludeContentDids = new Set<string>(
-					Array.isArray(body.excludeContentDids)
-						? body.excludeContentDids.filter((v: unknown): v is string => typeof v === 'string')
-						: []
-				);
-				const excludeTitles = new Set<string>(
-					Array.isArray(body.excludeTitles)
-						? body.excludeTitles.filter((v: unknown): v is string => typeof v === 'string')
-						: []
-				);
+				const excludeCatalogIds = new Set<string>(sanitizeStringArray(body.excludeCatalogIds, 500, 240) ?? []);
+				const excludeContentDids = new Set<string>(sanitizeStringArray(body.excludeContentDids, 500, 240) ?? []);
+				const excludeTitles = new Set<string>(sanitizeStringArray(body.excludeTitles, 500, 240) ?? []);
 				if (existsSync(STATE_FILE) && body.excludeCompIds) {
 					const curState = await readJson(STATE_FILE);
-					const byLocalId = new Map(localCatalogItems.map((it) => [String(it.id), it]));
-					const compList: any[] = curState.comps ?? [];
+					const rawCatalog = await readRawCatalogItemsFast();
+					const byLocalId = new Map(rawCatalog.map((it) => [String(it.id), it]));
+					const compList: any[] = curState?.comps ?? [];
 					const targetExcludeComps =
 						body.excludeCompIds === 'all_existing'
 							? compList.filter((c: any) => c.id !== compIdArg)
@@ -3767,7 +4019,9 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 					excludeCatalogIds: [...excludeCatalogIds],
 					excludeContentDids: [...excludeContentDids],
 					excludeTitles: [...excludeTitles],
-					excludeArtists: Array.isArray(body.excludeArtists) ? body.excludeArtists : undefined,
+					excludeArtists: sanitizeStringArray(body.excludeArtists, 64, 120),
+					...savedBuilderConfig,
+					...sanitizeBuilderConfigPatch(body as Record<string, unknown>),
 					draftedBy:
 						typeof body.draftedBy === 'string' && body.draftedBy.trim()
 							? body.draftedBy.trim()
@@ -3918,35 +4172,23 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 				const mode =
 					body.mode === 'create' || body.mode === 'apply' ? (body.mode as 'create' | 'apply') : 'preview';
 				const forceRefresh = body.refreshCatalog === true;
-				const localCatalogItems = existsSync(CATALOG_FILE)
-					? (((await loadEnrichedCatalog(await programmingInputs())).enrichedItems ?? []) as Array<Record<string, any>>)
-					: [];
+				const savedBuilderConfig = await readBuilderConfig();
 				const store = await getOrSyncContextualCatalog({
 					outDir: OUT,
-					localCatalogItems,
+					artifactRoot: resolveArtifactRoot(process.env as Record<string, unknown>),
+					localCatalogItems: loadLocalEnrichedLazy,
 					forceRefresh
 				});
 
 				// Collect excluded catalog IDs / contentDids / titles from specified companion comps
-				const excludeCatalogIds = new Set<string>(
-					Array.isArray(body.excludeCatalogIds)
-						? body.excludeCatalogIds.filter((v: unknown): v is string => typeof v === 'string')
-						: []
-				);
-				const excludeContentDids = new Set<string>(
-					Array.isArray(body.excludeContentDids)
-						? body.excludeContentDids.filter((v: unknown): v is string => typeof v === 'string')
-						: []
-				);
-				const excludeTitles = new Set<string>(
-					Array.isArray(body.excludeTitles)
-						? body.excludeTitles.filter((v: unknown): v is string => typeof v === 'string')
-						: []
-				);
+				const excludeCatalogIds = new Set<string>(sanitizeStringArray(body.excludeCatalogIds, 500, 240) ?? []);
+				const excludeContentDids = new Set<string>(sanitizeStringArray(body.excludeContentDids, 500, 240) ?? []);
+				const excludeTitles = new Set<string>(sanitizeStringArray(body.excludeTitles, 500, 240) ?? []);
 				if (existsSync(STATE_FILE) && body.excludeCompIds) {
 					const curState = await readJson(STATE_FILE);
-					const byLocalId = new Map(localCatalogItems.map((it) => [String(it.id), it]));
-					const compList: any[] = curState.comps ?? [];
+					const rawCatalog = await readRawCatalogItemsFast();
+					const byLocalId = new Map(rawCatalog.map((it) => [String(it.id), it]));
+					const compList: any[] = curState?.comps ?? [];
 					const targetExcludeComps =
 						body.excludeCompIds === 'all_existing'
 							? compList
@@ -4000,7 +4242,9 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 					excludeCatalogIds: [...excludeCatalogIds],
 					excludeContentDids: [...excludeContentDids],
 					excludeTitles: [...excludeTitles],
-					excludeArtists: Array.isArray(body.excludeArtists) ? body.excludeArtists : undefined,
+					excludeArtists: sanitizeStringArray(body.excludeArtists, 64, 120),
+					...savedBuilderConfig,
+					...sanitizeBuilderConfigPatch(body as Record<string, unknown>),
 					draftedBy: typeof body.draftedBy === 'string' ? body.draftedBy.trim() : 'Concept Architect'
 				};
 
@@ -4015,11 +4259,23 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 						catalogTotals: store.totals
 					});
 				}
+				if (proposal.slots.length === 0) {
+					return jsonResponse(422, {
+						ok: false,
+						error: 'empty_draft_pool',
+						message: 'No eligible playable clips matched the active Builder rules.',
+						proposal
+					});
+				}
 
 				await ensureInitialized();
 
-				// Build suggested transitions from cached intelligence so drafted shows start smoothly paced
-				const byLocalId = new Map(localCatalogItems.map((it) => [String(it.id), it]));
+				// Build suggested transitions from hydrated store intelligence so drafted shows start smoothly paced
+				const byLocalId = new Map(
+					store.items
+						.filter((it) => Boolean(it.localCatalogId))
+						.map((it) => [String(it.localCatalogId), it])
+				);
 				const transitionSuggestions = suggestCompilationTransitions(
 					proposal.slots.map((slot) => {
 						const item = byLocalId.get(slot.localCatalogId);
@@ -4029,10 +4285,10 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 							title: slot.title,
 							durationSeconds: slot.durationSeconds,
 							energy: typeof item?.energy === 'number' ? item.energy : undefined,
-							energyBand: item?.energyBand,
+							energyBand: item?.energyBand ?? undefined,
 							bpm: typeof item?.bpm === 'number' ? item.bpm : undefined,
-							openingCadence: item?.openingCadence,
-							endingCadence: item?.endingCadence,
+							openingCadence: item?.openingCadence ?? undefined,
+							endingCadence: item?.endingCadence ?? undefined,
 							moods: Array.isArray(item?.moods) ? item.moods : undefined
 						};
 					})
@@ -4304,28 +4560,39 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 					return jsonResponse(400, { ok: false, error: 'invalid_json' });
 				}
 				const artifactRoot = resolveArtifactRoot(process.env as Record<string, unknown>);
-				const localCatalogItems = existsSync(CATALOG_FILE)
-					? (((await loadEnrichedCatalog(await programmingInputs())).enrichedItems ?? []) as Array<Record<string, any>>)
-					: [];
+				const rawCatalog = await readRawCatalogItemsFast();
 				const contextual = await getOrSyncContextualCatalog({
 					outDir: OUT,
-					localCatalogItems,
+					artifactRoot,
+					localCatalogItems: loadLocalEnrichedLazy,
 					forceRefresh: body.syncSources === true
 				});
 				const localPathById = new Map<string, string>();
-				for (const it of localCatalogItems) {
+				for (const it of rawCatalog) {
 					if (typeof it.id === 'string' && typeof it.path === 'string' && it.path) {
 						localPathById.set(it.id, it.path);
 					}
 				}
 				const scope =
 					body.scope === 'on_disk' || body.scope === 'all' ? body.scope : 'showrunner_cloud';
+				const sortOrder =
+					body.sortOrder === 'chronological_asc' ||
+					body.sortOrder === 'newest_first' ||
+					body.sortOrder === 'shortest_first'
+						? body.sortOrder
+						: undefined;
+				const sourceFilter =
+					typeof body.sourceFilter === 'string' && body.sourceFilter.trim()
+						? body.sourceFilter.trim()
+						: undefined;
 				const result = await runDeepCatalogAnalysisBatch({
 					artifactRoot,
 					outDir: OUT,
 					contextualItems: contextual.items,
 					localPathById,
 					scope,
+					sortOrder,
+					sourceFilter,
 					limit: Math.min(300, Math.max(1, Number(body.limit ?? 20) || 20)),
 					concurrency: Math.min(4, Math.max(1, Number(body.concurrency ?? 2) || 2)),
 					includeWhisper: body.includeWhisper !== false,
@@ -4338,14 +4605,16 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 						? { excludeKeys: body.excludeKeys.filter((v): v is string => typeof v === 'string') }
 						: {})
 				});
+				if (result.succeededCount > 0) {
+					await rehydrateDeepMetadataInPlace(OUT, artifactRoot).catch(() => {});
+				}
 				return jsonResponse(200, result);
 			}
 
 			if (normalized === '/semantic-search' && method === 'GET') {
 				const artifactRoot = resolveArtifactRoot(process.env as Record<string, unknown>);
-				const store = new CatalogIntelligenceStore(catalogIntelligenceDbPath(artifactRoot));
-				try {
-					const filters: DeepCatalogSearchFilters = {
+				const store = getCatalogIntelligenceStore(catalogIntelligenceDbPath(artifactRoot));
+				const filters: DeepCatalogSearchFilters = {
 						query: url.searchParams.get('q') ?? undefined,
 						kind:
 							url.searchParams.get('kind') === 'clip' || url.searchParams.get('kind') === 'bumper'
@@ -4385,23 +4654,16 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 					const res = store.search(filters);
 					const coverage = store.getCoverageSummary();
 					return jsonResponse(200, { ok: true, ...res, coverage });
-				} finally {
-					store.close();
-				}
 			}
 
 			if (normalized === '/director-dossier' && method === 'GET') {
 				const key = url.searchParams.get('key')?.trim() ?? '';
 				if (!key) return jsonResponse(400, { ok: false, error: 'key_required' });
 				const artifactRoot = resolveArtifactRoot(process.env as Record<string, unknown>);
-				const store = new CatalogIntelligenceStore(catalogIntelligenceDbPath(artifactRoot));
-				try {
-					const record = store.getByIdOrKey(key);
-					if (!record) return jsonResponse(404, { ok: false, error: 'dossier_not_found' });
-					return jsonResponse(200, { ok: true, record });
-				} finally {
-					store.close();
-				}
+				const store = getCatalogIntelligenceStore(catalogIntelligenceDbPath(artifactRoot));
+				const record = store.getByIdOrKey(key);
+				if (!record) return jsonResponse(404, { ok: false, error: 'dossier_not_found' });
+				return jsonResponse(200, { ok: true, record });
 			}
 
 			if (normalized === '/contact-sheet' && (method === 'GET' || method === 'HEAD')) {

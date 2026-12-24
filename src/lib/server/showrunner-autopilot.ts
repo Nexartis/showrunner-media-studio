@@ -1794,6 +1794,8 @@ export class ShowrunnerAutopilot {
 				}
 				const contextual = await getOrSyncContextualCatalog({
 					outDir: djSetsOutDir,
+					artifactRoot,
+					runtimeEnv,
 					localCatalogItems: localCatalogItems as Array<Record<string, any>>,
 					forceRefresh: false
 				});
@@ -1811,6 +1813,7 @@ export class ShowrunnerAutopilot {
 							contextualItems: contextual.items,
 							localPathById,
 							scope: 'all',
+							sortOrder: 'chronological_asc',
 							limit: 2,
 							concurrency: 1,
 							includeWhisper: true,
