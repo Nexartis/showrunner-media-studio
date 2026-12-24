@@ -26,6 +26,7 @@ import {
 	getActiveRebrandProtectedPaths,
 	listRebrandJobs,
 	onRebrandJobCompleted,
+	reapStalledRebrandJobs,
 	resolveEffectiveBrandingPreset,
 	saveBrandingReview,
 	startRebrandJob,
@@ -1281,7 +1282,11 @@ export class ShowrunnerAutopilot {
 				const followUpTrigger = this.pendingPollTrigger;
 				this.pendingPollTrigger = null;
 				const followUp = setTimeout(() => {
-					void this.pollNow(followUpTrigger, options);
+					// Never leak a manual Co-Drive-only flag into a scheduled poll.
+					void this.pollNow(
+						followUpTrigger,
+						followUpTrigger === 'scheduled' ? undefined : options
+					);
 				}, 1_500);
 				followUp.unref?.();
 			}
@@ -1505,6 +1510,13 @@ export class ShowrunnerAutopilot {
 
 			// Step B2 & Step C: Auto-validate and render unbranded previews when enabled and no rebrand job is running
 			let itemsForIntelligence = current.items;
+			const reapedStalled = reapStalledRebrandJobs();
+			if (reapedStalled.length > 0) {
+				this.record(
+					'brand',
+					`Cleared ${reapedStalled.length} orphaned stalled rebrand job(s) (${reapedStalled.join(', ')}) so Auto-Pilot can resume.`
+				);
+			}
 			const jobs = listRebrandJobs();
 			const hasRunningRebrand = jobs.some((job) => job.status === 'running');
 			if (!safeCodriveOnly && this.effectiveAutoBrand() && !hasRunningRebrand) {

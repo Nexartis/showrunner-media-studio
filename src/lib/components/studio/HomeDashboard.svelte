@@ -154,8 +154,6 @@
 	let loadController: AbortController | null = null;
 	let brandItems = $state<BrandItem[]>([]);
 	let brandSummary = $state<BrandSummary | null>(null);
-	let root = $state('');
-	let manifestPath = $state<string | null>(null);
 	let drafts = $state<DraftListItem[]>([]);
 	let pendingSelectProjectId = $state<string | null>(null);
 	let currentDraft = $state<CompilationDraft | null>(null);
@@ -169,7 +167,6 @@
 	let navStations = $state<ShowrunnerStationDef[]>([]);
 	type FailureKey = 'branding' | 'drafts' | 'jobs' | 'wheel' | 'health' | 'draftDetail';
 	let failures = $state<Partial<Record<FailureKey, string>>>({});
-	const hasFailure = $derived(Object.keys(failures).length > 0);
 	const storageOwnedByHealthPill = $derived(
 		Boolean(studioReadiness?.storageSnapshot && !studioReadiness.storageSnapshot.online)
 	);
@@ -403,11 +400,6 @@
 			if (brandResult.status === 'fulfilled') {
 				brandItems = (brandResult.value.items as BrandItem[]) ?? [];
 				brandSummary = (brandResult.value.summary as BrandSummary | null) ?? null;
-				root = typeof brandResult.value.root === 'string' ? brandResult.value.root : '';
-				manifestPath =
-					typeof brandResult.value.manifestPath === 'string'
-						? brandResult.value.manifestPath
-						: null;
 			} else {
 				failures.branding = messageOf(brandResult.reason);
 				error = `Label Review unavailable: ${failures.branding}`;

@@ -128,6 +128,75 @@ export interface RebrandJob {
 }
 
 const rebrandCompletionListeners = new Set<(job: RebrandJob) => void>();
+const activeRebrandJobIds = new Set<string>();
+
+export const DEFAULT_STALLED_REBRAND_IDLE_MS = 5 * 60 * 1000;
+
+function isPidConfirmedDead(pid: number): boolean {
+	if (!Number.isInteger(pid) || pid <= 0) return false;
+	try {
+		process.kill(pid, 0);
+		return false;
+	} catch (error) {
+		return (error as NodeJS.ErrnoException)?.code === 'ESRCH';
+	}
+}
+
+/**
+ * Reaps orphaned `running` rebrand jobs left behind by a prior crashed/restarted
+ * Studio process whose worker PID is confirmed dead (`ESRCH`) and whose logs/results
+ * have been idle beyond `minIdleMs`. Never called by read-only inspection paths
+ * (`readRebrandJob` / `listRebrandJobs`), and marks reaped records as
+ * `branding_job_interrupted` so disk-hygiene protection remains intact while
+ * unblocking Auto-Pilot and new rebrand launches.
+ */
+export function reapStalledRebrandJobs(options: {
+	minIdleMs?: number;
+	nowMs?: number;
+} = {}): string[] {
+	const minIdleMs = options.minIdleMs ?? DEFAULT_STALLED_REBRAND_IDLE_MS;
+	const nowMs = options.nowMs ?? Date.now();
+	const root = jobsRoot();
+	if (!existsSync(root)) return [];
+	const reaped: string[] = [];
+	for (const name of readdirSync(root)) {
+		if (!name.startsWith('brand-')) continue;
+		if (activeRebrandJobIds.has(name)) continue;
+		const dir = join(root, name);
+		const jobPath = join(dir, 'job.json');
+		if (!existsSync(jobPath)) continue;
+		try {
+			const job = JSON.parse(readFileSync(jobPath, 'utf8')) as RebrandJob;
+			if (job.status !== 'running') continue;
+			if (workerOutcome(job, dir)) continue;
+			if (typeof job.pid !== 'number' || !isPidConfirmedDead(job.pid)) continue;
+			const activityTimestamps = [Date.parse(job.startedAt)].filter((t) => Number.isFinite(t));
+			for (const file of [jobPath, join(dir, 'brand.log'), join(dir, 'results.json')]) {
+				try {
+					activityTimestamps.push(statSync(file).mtimeMs);
+				} catch {
+					// file may not exist yet
+				}
+			}
+			const latestActivityMs = activityTimestamps.length ? Math.max(...activityTimestamps) : 0;
+			if (nowMs - latestActivityMs < minIdleMs) continue;
+			persistJobOutcome(
+				jobPath,
+				{
+					status: 'failed',
+					completedAt: new Date(nowMs).toISOString(),
+					error: 'branding_job_interrupted'
+				},
+				true
+			);
+			reaped.push(job.id);
+			logger.warn('branding_stalled_job_reaped', { jobId: job.id, pid: job.pid });
+		} catch {
+			// Skip unreadable records; never alter malformed state.
+		}
+	}
+	return reaped;
+}
 
 export function onRebrandJobCompleted(listener: (job: RebrandJob) => void): () => void {
 	rebrandCompletionListeners.add(listener);
@@ -1584,6 +1653,9 @@ export function startRebrandJob(
 				.join(', ')
 		});
 	}
+	// Clear confirmed-dead orphaned running jobs from prior Studio runs before
+	// checking idempotency replay so a crashed worker never replays forever.
+	reapStalledRebrandJobs();
 	// Snapshot once so a logo edit between replay lookup and worker startup
 	// cannot change the artwork rendered under this key.
 	const context = brandingContext();
@@ -1700,6 +1772,7 @@ export function startRebrandJob(
 				resultsPath
 			];
 	childArgs.push('--studio-run', workerRun(job));
+	activeRebrandJobIds.add(id);
 	const child = spawn(childCommand, childArgs, {
 		cwd: useBundledWorker ? runtimeRoot! : process.cwd(),
 		detached: true,
@@ -1714,6 +1787,7 @@ export function startRebrandJob(
 		writeJobRecord(jobPath, job);
 	}
 	child.on('error', (error) => {
+		activeRebrandJobIds.delete(id);
 		persistJobOutcome(jobPath, {
 			status: 'failed',
 			completedAt: new Date().toISOString(),
@@ -1722,6 +1796,7 @@ export function startRebrandJob(
 		notifyRebrandJobCompleted(id);
 	});
 	child.on('exit', (code, signal) => {
+		activeRebrandJobIds.delete(id);
 		if (code === 0 && !signal) {
 			persistJobOutcome(
 				jobPath,

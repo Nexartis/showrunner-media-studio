@@ -1,6 +1,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 <script lang="ts">
 	import { onMount } from 'svelte';
+	import { SvelteSet } from 'svelte/reactivity';
 	import { publishOperatorContext } from '$lib/agent/telemetry';
 	import { releaseMediaOnDestroy } from '$lib/studio/media-cleanup';
 	import {
@@ -372,7 +373,7 @@
 	}
 
 	function toggleSourceId(sourceId: string): void {
-		const current = new Set(config.sourceIds ?? []);
+		const current = new SvelteSet(config.sourceIds ?? []);
 		if (current.has(sourceId)) current.delete(sourceId);
 		else current.add(sourceId);
 		config = { ...config, sourceIds: [...current] };
@@ -380,7 +381,7 @@
 	}
 
 	function toggleCustomExcludeComp(compId: string): void {
-		const set = new Set(customExcludedComps);
+		const set = new SvelteSet(customExcludedComps);
 		if (set.has(compId)) set.delete(compId);
 		else set.add(compId);
 		customExcludedComps = [...set];
@@ -390,7 +391,7 @@
 	function addExcludedCreator(): void {
 		const val = newExcludedCreator.trim();
 		if (!val) return;
-		const existing = new Set(config.excludeCreators ?? []);
+		const existing = new SvelteSet(config.excludeCreators ?? []);
 		existing.add(val);
 		config = { ...config, excludeCreators: [...existing] };
 		newExcludedCreator = '';
@@ -408,7 +409,7 @@
 	function addExcludedMood(): void {
 		const val = newExcludedMood.trim().toLowerCase();
 		if (!val) return;
-		const existing = new Set(config.excludeMoods ?? []);
+		const existing = new SvelteSet(config.excludeMoods ?? []);
 		existing.add(val);
 		config = { ...config, excludeMoods: [...existing] };
 		newExcludedMood = '';
@@ -425,7 +426,7 @@
 
 	function togglePinMustInclude(item: ContextualCatalogItem): void {
 		const id = item.localCatalogId ?? item.contentDid ?? item.key;
-		const set = new Set(config.mustIncludeIds ?? []);
+		const set = new SvelteSet(config.mustIncludeIds ?? []);
 		if (set.has(id)) set.delete(id);
 		else set.add(id);
 		config = { ...config, mustIncludeIds: [...set] };

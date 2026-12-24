@@ -626,16 +626,19 @@
 				onclick={() => (trayOpen = !trayOpen)}
 			>
 				<span class="readiness-dot" aria-hidden="true"></span>
-				<span class="pill-text">
-					{#if feedback && issueChecks.length === 0}
+				<span class="pill-text" role="status">
+					{#if externalNotice}
+						{externalNotice}
+						{#if totalNoticeCount > 1}
+							<span class="pill-count">+{totalNoticeCount - 1}</span>
+						{/if}
+					{:else if feedback && issueChecks.length === 0}
 						{feedback}
 					{:else if primaryBlocker}
 						<strong>{primaryBlocker.title}</strong>
 						{#if totalNoticeCount > 1}
 							<span class="pill-count">+{totalNoticeCount - 1}</span>
 						{/if}
-					{:else if externalNotice}
-						{externalNotice}
 					{/if}
 				</span>
 				<span class="pill-chevron">{trayOpen ? '▾' : '▴'}</span>

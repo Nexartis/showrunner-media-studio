@@ -41,6 +41,7 @@ import {
 	listRebrandJobs,
 	pruneSupersededBrandedOutputs,
 	readRebrandJob,
+	reapStalledRebrandJobs,
 	startRebrandJob
 } from '../../src/lib/server/branding-service';
 import { BrandingReviewError } from '../../src/lib/server/branding-reviews';
@@ -560,4 +561,71 @@ it('prevents an old saved approval from rendering a protected duplicate on a lin
 	} finally {
 		vi.unstubAllEnvs();
 	}
+});
+
+describe('reapStalledRebrandJobs clears dead orphaned running jobs without touching live ones', () => {
+	it('marks an idle running job whose PID is dead (ESRCH) as branding_job_interrupted', () => {
+		const id = 'brand-20260101000000-dead01';
+		const dir = join(jobsRoot, id);
+		mkdirSync(dir, { recursive: true });
+		writeFileSync(join(dir, 'brand.log'), '');
+		writeFileSync(
+			join(dir, 'job.json'),
+			JSON.stringify({
+				id,
+				status: 'running',
+				pid: 999991,
+				itemCount: 1,
+				manifestPath: join(dir, 'manifest.json'),
+				outDir: join(root, 'out'),
+				resultsPath: join(dir, 'results.json'),
+				logPath: join(dir, 'brand.log'),
+				startedAt: '2026-01-01T00:00:00.000Z'
+			})
+		);
+		const killSpy = vi.spyOn(process, 'kill').mockImplementation(() => {
+			throw Object.assign(new Error('No such process'), { code: 'ESRCH' });
+		});
+		try {
+			const futureNow = Date.now() + 10 * 60 * 1000;
+			const reaped = reapStalledRebrandJobs({ minIdleMs: 5 * 60 * 1000, nowMs: futureNow });
+			expect(reaped).toEqual([id]);
+			const updated = readJobJson(id);
+			expect(updated.status).toBe('failed');
+			expect(updated.error).toBe('branding_job_interrupted');
+			expect(updated.completedAt).toBeDefined();
+		} finally {
+			killSpy.mockRestore();
+		}
+	});
+
+	it('leaves a running job untouched when its PID is still alive', () => {
+		const id = 'brand-20260101000000-live01';
+		const dir = join(jobsRoot, id);
+		mkdirSync(dir, { recursive: true });
+		writeFileSync(join(dir, 'brand.log'), '');
+		writeFileSync(
+			join(dir, 'job.json'),
+			JSON.stringify({
+				id,
+				status: 'running',
+				pid: 999992,
+				itemCount: 1,
+				manifestPath: join(dir, 'manifest.json'),
+				outDir: join(root, 'out'),
+				resultsPath: join(dir, 'results.json'),
+				logPath: join(dir, 'brand.log'),
+				startedAt: '2026-01-01T00:00:00.000Z'
+			})
+		);
+		const killSpy = vi.spyOn(process, 'kill').mockReturnValue(true);
+		try {
+			const futureNow = Date.now() + 10 * 60 * 1000;
+			const reaped = reapStalledRebrandJobs({ minIdleMs: 5 * 60 * 1000, nowMs: futureNow });
+			expect(reaped).toEqual([]);
+			expect(readJobJson(id).status).toBe('running');
+		} finally {
+			killSpy.mockRestore();
+		}
+	});
 });

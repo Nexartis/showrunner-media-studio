@@ -1,6 +1,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 <script lang="ts">
 	import { onMount } from 'svelte';
+	import { SvelteSet, SvelteURLSearchParams } from 'svelte/reactivity';
 	import { clearOperatorContext, publishOperatorContext } from '$lib/agent/telemetry';
 	import { formatDuration } from '$lib/show-compiler/client';
 
@@ -123,7 +124,7 @@
 	}
 
 	function toggleSelectDid(did: string) {
-		const set = new Set(selectedDids);
+		const set = new SvelteSet(selectedDids);
 		if (set.has(did)) set.delete(did);
 		else set.add(did);
 		selectedDids = [...set];
@@ -155,7 +156,7 @@
 		else refreshing = true;
 		errorMsg = null;
 		try {
-			const qs = new URLSearchParams();
+			const qs = new SvelteURLSearchParams();
 			if (refresh) qs.set('refresh', '1');
 			if (!hideSourceLocations) qs.set('revealSourceLocations', '1');
 			if (searchQuery.trim()) qs.set('q', searchQuery.trim());

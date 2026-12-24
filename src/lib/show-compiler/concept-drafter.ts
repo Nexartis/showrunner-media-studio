@@ -1288,10 +1288,6 @@ export function draftCompilationFromConcept(
 	const preferFresh = req.preferFresh !== false;
 	const restedMinDays = Math.max(7, req.restedMinDays ?? 30);
 	const maxPerArtist = Math.max(1, Math.min(3, req.maxPerArtist ?? 1));
-	const excludeIds = new Set(req.excludeCatalogIds ?? []);
-	const excludeDids = new Set(req.excludeContentDids ?? []);
-	const excludeTitles = new Set((req.excludeTitles ?? []).map((t) => t.trim().toLowerCase()));
-	const excludeArtists = new Set((req.excludeArtists ?? []).map((a) => a.trim().toLowerCase()));
 
 	const conceptText = req.concept.trim();
 	const inferred = extractRichNarrativeFacets({ title: conceptText, description: conceptText });
