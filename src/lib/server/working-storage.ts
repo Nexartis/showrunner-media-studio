@@ -90,50 +90,93 @@ async function verifyLocation(
 	const loc = readStorageLocations().find(
 		(l) => l.id === plan.locationId && l.enabled && l.path === plan.volume
 	);
-	if (!loc || !checkMountedLocation(loc, table ?? (await readMountTableAsync())))
+	if (!loc) throw new Error(STORAGE_OFFLINE);
+	const needsMountCheck =
+		loc.kind === 'nas' || loc.kind === 'external' || loc.path.startsWith('/Volumes/');
+	if (needsMountCheck && !checkMountedLocation(loc, table ?? (await readMountTableAsync())))
 		throw new Error(STORAGE_OFFLINE);
 	const root = workingDirectory(plan);
-	// Never trust a stale mountpoint, a replacement share, or a redirected workspace.
-	if (
-		(await realpath(root)) !==
-		join(await realpath(plan.volume), 'Showrunner-Media-Studio', plan.workspace)
-	)
-		throw new Error(STORAGE_OFFLINE);
 	const marker = join(root, WORKING_STORAGE_MARKER);
-	if (!(await lstat(marker)).isFile() || (await readFile(marker, 'utf8')).trim() !== plan.identity)
-		throw new Error(STORAGE_OFFLINE);
-	await Promise.all(
-		WORKSPACE_FOLDERS.map(async (folder) => {
+	// Run all identity/symlink/marker/folder checks in one parallel batch (collapses 4+ sequential SMB RTTs to 1).
+	const [realRoot, realVol, markerStat, markerContent] = await Promise.all([
+		realpath(root),
+		realpath(plan.volume),
+		lstat(marker),
+		readFile(marker, 'utf8'),
+		...WORKSPACE_FOLDERS.map(async (folder) => {
 			const dir = join(root, folder);
 			if (!(await lstat(dir)).isDirectory()) throw new Error(STORAGE_OFFLINE);
 			await access(dir, constants.R_OK | constants.W_OK);
 		})
-	);
+	]);
+	// Never trust a stale mountpoint, a replacement share, or a redirected workspace.
+	if (realRoot !== join(realVol, 'Showrunner-Media-Studio', plan.workspace))
+		throw new Error(STORAGE_OFFLINE);
+	if (!markerStat.isFile() || markerContent.trim() !== plan.identity)
+		throw new Error(STORAGE_OFFLINE);
 }
 
+const TRANSIENT_STORAGE_ERROR_CODES = new Set([
+	'EMFILE',
+	'ENFILE',
+	'EIO',
+	'ESTALE',
+	'EBUSY',
+	'EAGAIN',
+	'ETIMEDOUT'
+]);
+
 let checking: Promise<boolean> | undefined;
+let checkingIdentity: string | null = null;
 let lastCheckTimedOut = false;
 let lastCheckErrorCode: string | null = null;
+let lastVerifiedAt: string | null = null;
+let lastVerifiedIdentity: string | null = null;
+let consecutiveFailures = 0;
+
 export function isWorkingStorageCheckTimedOut(): boolean {
 	return lastCheckTimedOut;
 }
 export function getWorkingStorageLastErrorCode(): string | null {
 	return lastCheckErrorCode;
 }
-export async function workingStorageAvailable(): Promise<boolean> {
+export function getWorkingStorageDiagnostics(): {
+	timedOut: boolean;
+	lastErrorCode: string | null;
+	lastVerifiedAt: string | null;
+	consecutiveFailures: number;
+} {
+	return {
+		timedOut: lastCheckTimedOut,
+		lastErrorCode: lastCheckErrorCode,
+		lastVerifiedAt,
+		consecutiveFailures
+	};
+}
+
+export async function workingStorageAvailable(mounts?: Map<string, MountEntry>): Promise<boolean> {
 	const active = activePlan();
 	if (!active) {
 		lastCheckTimedOut = false;
 		lastCheckErrorCode = null;
+		lastVerifiedAt = null;
+		lastVerifiedIdentity = null;
+		consecutiveFailures = 0;
 		return true;
 	}
-	// Coalesce simultaneous startup requests. Never cache a positive check across polls.
-	// A synchronous startup scan or heavy FFmpeg SMB burst can delay metadata syscalls.
-	// Retry once on a stalled check. Every attempt must verify the share and marker.
+	if (lastVerifiedIdentity && lastVerifiedIdentity !== active.identity) {
+		lastVerifiedAt = null;
+		consecutiveFailures = 0;
+	}
+	if (checking && checkingIdentity !== active.identity) {
+		checking = undefined;
+	}
+	// Coalesce simultaneous startup requests for the same identity. Never cache a positive check across polls.
+	// Retry transient I/O or timeouts once with short backoff while failing fast on permanent errors.
 	const TIMEOUT = Symbol('working-storage-timeout');
 	type CheckOutcome = { ok: true } | { ok: false; code: string | null };
-	const check = (): Promise<CheckOutcome> =>
-		verifyLocation(active).then(
+	const check = (useMounts?: Map<string, MountEntry>): Promise<CheckOutcome> =>
+		verifyLocation(active, useMounts).then(
 			() => ({ ok: true as const }),
 			(error: unknown) => ({
 				ok: false as const,
@@ -142,28 +185,44 @@ export async function workingStorageAvailable(): Promise<boolean> {
 					: null
 			})
 		);
+	const delay = (ms: number) => new Promise((r) => setTimeout(r, ms));
+	checkingIdentity = active.identity;
 	checking ??= (async () => {
-		const first = await withTimeout<CheckOutcome | typeof TIMEOUT>(check(), 8000, TIMEOUT);
-		if (first !== TIMEOUT) {
-			lastCheckTimedOut = false;
-			lastCheckErrorCode = first.ok ? null : first.code;
-			return first.ok;
+		const attempts = [4000, 5000];
+		for (let i = 0; i < attempts.length; i++) {
+			const outcome = await withTimeout<CheckOutcome | typeof TIMEOUT>(
+				check(i === 0 ? mounts : undefined),
+				attempts[i]!,
+				TIMEOUT
+			);
+			if (outcome !== TIMEOUT && outcome.ok) {
+				lastCheckTimedOut = false;
+				lastCheckErrorCode = null;
+				lastVerifiedAt = new Date().toISOString();
+				lastVerifiedIdentity = active.identity;
+				consecutiveFailures = 0;
+				return true;
+			}
+			const isTimeout = outcome === TIMEOUT;
+			const code = isTimeout ? 'ETIMEDOUT' : outcome.code;
+			const isTransient = isTimeout || Boolean(code && TRANSIENT_STORAGE_ERROR_CODES.has(code));
+			if (!isTransient || i === attempts.length - 1) {
+				lastCheckTimedOut = isTimeout;
+				lastCheckErrorCode = code;
+				consecutiveFailures += 1;
+				return false;
+			}
+			await delay(250);
 		}
-		const second = await withTimeout<CheckOutcome | typeof TIMEOUT>(check(), 8000, TIMEOUT);
-		lastCheckTimedOut = second === TIMEOUT;
-		if (second === TIMEOUT) {
-			lastCheckErrorCode = 'ETIMEDOUT';
-			return false;
-		}
-		lastCheckErrorCode = second.ok ? null : second.code;
-		return second.ok;
+		return false;
 	})().finally(() => {
 		checking = undefined;
+		checkingIdentity = null;
 	});
 	return checking;
 }
 
-export async function workingStorageStatus() {
+export async function workingStorageStatus(mounts?: Map<string, MountEntry>) {
 	if (process.env.MEDIA_STUDIO_DESKTOP_RUNTIME !== '1' || !process.env.MEDIA_STUDIO_DB_PATH)
 		return null;
 	const selected = readPreference();
@@ -177,7 +236,7 @@ export async function workingStorageStatus() {
 			active?.locationId !== selected?.locationId ||
 			active?.volume !== selected?.volume ||
 			active?.identity !== selected?.identity,
-		online: await workingStorageAvailable()
+		online: await workingStorageAvailable(mounts)
 	};
 }
 

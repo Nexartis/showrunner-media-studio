@@ -289,8 +289,13 @@ export function openBrandingReviewStore(path = resolveBrandingDatabasePath()) {
 	mkdirSync(dirname(path), { recursive: true });
 	const db = new Database(path);
 	db.pragma('journal_mode = WAL');
+	db.pragma('synchronous = NORMAL');
 	db.pragma('busy_timeout = 5000');
+	db.pragma('temp_store = MEMORY');
+	db.pragma('cache_size = -16000');
+	db.pragma('mmap_size = 67108864');
 	db.exec(CREATE_TABLE);
+	db.exec('CREATE INDEX IF NOT EXISTS idx_branding_reviews_updated_at ON branding_reviews(updated_at DESC);');
 	const cols = db.prepare('PRAGMA table_info(branding_reviews)').all() as Array<{ name: string }>;
 	if (!cols.some((c) => c.name === 'is_premiere')) {
 		db.exec('ALTER TABLE branding_reviews ADD COLUMN is_premiere INTEGER NOT NULL DEFAULT 0');

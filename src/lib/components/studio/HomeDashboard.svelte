@@ -15,13 +15,24 @@
 
 	interface Props {
 		showDirector?: boolean;
+		sharedReadiness?: StudioReadinessSnapshot | null;
+		sharedHealth?: Health | null;
+		onRecheckReadiness?: () => void;
 		onNavigateStation?: (
 			station: string,
 			options?: { projectId?: string; finalReview?: boolean; tab?: string; compId?: string }
 		) => void;
 		onOpenCodrive?: (prefillPrompt?: string) => void;
+		onOpenStorageGuide?: () => void;
 	}
-	let { onNavigateStation, showDirector = false }: Props = $props();
+	let {
+		onNavigateStation,
+		onOpenStorageGuide,
+		onRecheckReadiness,
+		sharedReadiness = null,
+		sharedHealth = null,
+		showDirector = false
+	}: Props = $props();
 	import HomeIntake from './HomeIntake.svelte';
 	import { showCompilerApi, type CompilationRecord } from '$lib/show-compiler/client';
 	let savedShows = $state<CompilationRecord[]>([]);
@@ -101,12 +112,48 @@
 		checkedAt?: string;
 	}
 
+	interface ReadinessStorageSnapshot {
+		mode: 'custom_working_storage' | 'built_in_mac';
+		label: string;
+		kind: 'local' | 'external' | 'nas';
+		online: boolean;
+		status: 'online' | 'warming_up' | 'permission_required' | 'offline' | 'restart_pending';
+		totalBytes: number | null;
+		freeBytes: number | null;
+		usedBytes: number | null;
+		usedPercent: number | null;
+		mountedLocationsCount: number;
+		configuredLocationsCount: number;
+		restartRequired: boolean;
+		lastVerifiedAt: string | null;
+	}
+	interface ReadinessConfigSnapshot {
+		mediaEngineLabel: string;
+		mediaEngineOk: boolean;
+		showrunnerName: string | null;
+		showrunnerAccount: string | null;
+		showrunnerConnected: boolean;
+		codriveProvider: string | null;
+		codriveReady: boolean;
+		autopilotEnabled: boolean | null;
+		catalogHealthy: boolean;
+		catalogTotal: number;
+	}
+	interface StudioReadinessSnapshot {
+		ready: boolean;
+		needsAttentionCount: number;
+		storageSnapshot?: ReadinessStorageSnapshot;
+		configSnapshot?: ReadinessConfigSnapshot;
+	}
+
 	let loading = $state(true);
+	let refreshing = $state(false);
 	let error = $state('');
+	let localReadiness = $state<StudioReadinessSnapshot | null>(null);
+	const studioReadiness = $derived(sharedReadiness ?? localReadiness);
+	let loadController: AbortController | null = null;
 	let brandItems = $state<BrandItem[]>([]);
 	let brandSummary = $state<BrandSummary | null>(null);
-	let root = $state('');
-	let manifestPath = $state<string | null>(null);
 	let drafts = $state<DraftListItem[]>([]);
 	let pendingSelectProjectId = $state<string | null>(null);
 	let currentDraft = $state<CompilationDraft | null>(null);
@@ -120,15 +167,24 @@
 	let navStations = $state<ShowrunnerStationDef[]>([]);
 	type FailureKey = 'branding' | 'drafts' | 'jobs' | 'wheel' | 'health' | 'draftDetail';
 	let failures = $state<Partial<Record<FailureKey, string>>>({});
-	const hasFailure = $derived(Object.keys(failures).length > 0);
+	const storageOwnedByHealthPill = $derived(
+		Boolean(studioReadiness?.storageSnapshot && !studioReadiness.storageSnapshot.online)
+	);
+	const nonStorageFailures = $derived.by(() => {
+		const entries = Object.entries(failures);
+		if (!storageOwnedByHealthPill) return entries;
+		return entries.filter(([, msg]) => !/working storage|storage/iu.test(msg ?? ''));
+	});
+	const nonStorageFailureCount = $derived(nonStorageFailures.length);
 
 	function humanizeBytes(bytes: number | null | undefined): string {
 		if (bytes === null || bytes === undefined || !Number.isFinite(bytes) || bytes < 0)
 			return 'size unavailable';
-		if (bytes < 1024) return `${bytes} B`;
-		if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-		if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-		return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+		if (bytes < 1e3) return `${bytes} B`;
+		if (bytes < 1e6) return `${(bytes / 1e3).toFixed(1)} KB`;
+		if (bytes < 1e9) return `${(bytes / 1e6).toFixed(1)} MB`;
+		if (bytes < 1e12) return `${(bytes / 1e9).toFixed(1)} GB`;
+		return `${(bytes / 1e12).toFixed(2)} TB`;
 	}
 
 	function basenameOf(value: string | null | undefined): string {
@@ -289,6 +345,7 @@
 				navStations = [];
 			});
 		return () => {
+			loadController?.abort();
 			window.removeEventListener('agent-os:ui-command', handleAgentUiCommand);
 			window.dispatchEvent(
 				new CustomEvent('agent-os:station-unmounted', { detail: { station: 'home' } })
@@ -299,8 +356,8 @@
 
 	type JsonRecord = Record<string, unknown>;
 
-	async function readJson(url: string): Promise<JsonRecord> {
-		const response = await fetch(url);
+	async function readJson(url: string, signal?: AbortSignal): Promise<JsonRecord> {
+		const response = await fetch(url, { signal });
 		const data = (await response.json().catch(() => ({}))) as JsonRecord;
 		if (!response.ok || data.ok === false) {
 			const message =
@@ -313,18 +370,29 @@
 	}
 
 	async function load(): Promise<void> {
-		loading = true;
+		loadController?.abort();
+		const controller = new AbortController();
+		loadController = controller;
+		const isFirstLoad = loading;
+		if (!isFirstLoad) refreshing = true;
 		error = '';
 		failures = {};
 		try {
-			const [brandResult, draftResult, jobResult, healthResult, compilerResult] =
+			const [readinessResult, brandResult, draftResult, jobResult, healthResult, compilerResult] =
 				await Promise.allSettled([
-					readJson('/api/branding/review'),
-					readJson('/api/local/compilations'),
-					readJson('/api/branding/rebrand'),
-					readJson('/api/health'),
+					sharedReadiness ? Promise.resolve(sharedReadiness as unknown as JsonRecord) : readJson('/api/local/readiness', controller.signal),
+					readJson('/api/branding/review', controller.signal),
+					readJson('/api/local/compilations', controller.signal),
+					readJson('/api/branding/rebrand', controller.signal),
+					sharedHealth && sharedHealth.state !== 'checking'
+						? Promise.resolve({ data: sharedHealth } as unknown as JsonRecord)
+						: readJson('/api/health', controller.signal),
 					showDirector ? showCompilerApi.fetchState() : null
 				]);
+			if (controller.signal.aborted) return;
+			if (readinessResult.status === 'fulfilled' && !sharedReadiness) {
+				localReadiness = readinessResult.value as unknown as StudioReadinessSnapshot;
+			}
 			const library = compilerResult.status === 'fulfilled' ? compilerResult.value : null;
 			showListUnavailable = showDirector && (!library?.ok || !Array.isArray(library.data.comps));
 			savedShows = library?.ok && Array.isArray(library.data.comps) ? library.data.comps : [];
@@ -332,11 +400,6 @@
 			if (brandResult.status === 'fulfilled') {
 				brandItems = (brandResult.value.items as BrandItem[]) ?? [];
 				brandSummary = (brandResult.value.summary as BrandSummary | null) ?? null;
-				root = typeof brandResult.value.root === 'string' ? brandResult.value.root : '';
-				manifestPath =
-					typeof brandResult.value.manifestPath === 'string'
-						? brandResult.value.manifestPath
-						: null;
 			} else {
 				failures.branding = messageOf(brandResult.reason);
 				error = `Label Review unavailable: ${failures.branding}`;
@@ -410,6 +473,7 @@
 			error = messageOf(cause);
 		} finally {
 			loading = false;
+			refreshing = false;
 		}
 	}
 
@@ -662,18 +726,14 @@
 			>
 		</header>
 
-		{#if hasFailure}
+		{#if nonStorageFailureCount > 0}
 			<div class="home-error" role="alert">
-				<p>Some production sources could not be reached.</p>
-				<ul class="failure-list">
-					{#if failures.branding}<li>Label Review — {failures.branding}</li>{/if}
-					{#if failures.drafts}<li>Compilation drafts — {failures.drafts}</li>{/if}
-					{#if failures.draftDetail}<li>Current draft detail — {failures.draftDetail}</li>{/if}
-					{#if failures.jobs}<li>Re-brand activity — {failures.jobs}</li>{/if}
-					{#if failures.wheel}<li>Master wheel — {failures.wheel}</li>{/if}
-					{#if failures.health}<li>Runtime health — {failures.health}</li>{/if}
-				</ul>
-				<Button variant="secondary" size="sm" onclick={() => void load()} disabled={loading}
+				<p>
+					Some production data could not be loaded ({nonStorageFailures
+						.map(([k]) => k)
+						.join(', ')}).
+				</p>
+				<Button variant="secondary" size="sm" onclick={() => void load()} disabled={loading || refreshing}
 					>Retry</Button
 				>
 			</div>
@@ -890,48 +950,127 @@
 			<aside class="home-side">
 				<section
 					class="home-card readiness"
-					aria-label="System readiness"
+					aria-label="Storage and basic config snapshot"
 					data-oaei-target="inbox-overview-readiness"
 				>
-					<div class="card-heading"><h2>Readiness</h2></div>
-					<div class="readiness-row">
-						<span class="status-dot {health.state}"></span>
-						<div>
-							<strong
-								>{health.state === 'ok'
-									? 'Media Studio ready'
-									: health.state === 'checking'
-										? 'Checking Media Studio…'
-										: health.state === 'degraded'
-											? 'Media Studio degraded'
-											: 'Media Studio offline'}</strong
-							>
-							<span
-								>{health.hardwareAcceleration === 'videotoolbox'
-									? 'Apple VideoToolbox hardware encoding'
-									: health.hardwareAcceleration === 'nvenc'
-										? 'NVIDIA NVENC hardware encoding'
-										: health.hardwareAcceleration === 'vaapi'
-											? 'VA-API hardware encoding'
-											: (health.hardwareAcceleration ?? 'Encoder not reported')}</span
-							>
-						</div>
+					<div class="card-heading">
+						<h2>Storage &amp; Config</h2>
+						<Button
+							variant="ghost"
+							size="sm"
+							onclick={() => {
+								if (onRecheckReadiness) onRecheckReadiness();
+								void load();
+							}}
+							disabled={loading || refreshing}
+						>
+							{refreshing ? 'Checking…' : 'Re-check'}
+						</Button>
 					</div>
+
+					{#if studioReadiness?.storageSnapshot}
+						{@const snap = studioReadiness.storageSnapshot}
+						<div class="storage-snap-box">
+							<div class="storage-snap-top">
+								<span
+									class="status-dot"
+									class:ok={snap.online}
+									class:degraded={!snap.online && snap.status === 'warming_up'}
+									class:offline={!snap.online && snap.status !== 'warming_up'}
+								></span>
+								<div class="storage-snap-copy">
+									<strong>{snap.label}</strong>
+									<span>
+										{snap.status === 'online'
+											? 'Online & verified'
+											: snap.status === 'warming_up'
+												? 'Warming up · auto-retrying'
+												: snap.status === 'permission_required'
+													? 'macOS volume permission needed'
+													: snap.status === 'restart_pending'
+														? 'Restart required to activate'
+														: 'Offline — reconnect drive'}
+									</span>
+								</div>
+							</div>
+							{#if snap.freeBytes !== null && snap.totalBytes !== null}
+								<div class="snap-cap-row">
+									<span>{humanizeBytes(snap.freeBytes)} free</span>
+									<span>{humanizeBytes(snap.totalBytes)} total ({snap.usedPercent ?? 0}%)</span>
+								</div>
+								<div class="snap-cap-bar">
+									<div
+										class="snap-cap-fill"
+										class:warn={(snap.usedPercent ?? 0) >= 88}
+										style={`width: ${Math.min(100, Math.max(2, snap.usedPercent ?? 0))}%`}
+									></div>
+								</div>
+							{/if}
+							<div class="snap-actions">
+								{#if onOpenStorageGuide}
+									<Button variant="secondary" size="sm" onclick={onOpenStorageGuide}>
+										Storage setup guide
+									</Button>
+								{/if}
+								<Button
+									variant="ghost"
+									size="sm"
+									onclick={() => onNavigateStation?.('settings', { tab: 'storage' })}
+								>
+									Storage settings
+								</Button>
+							</div>
+						</div>
+					{:else}
+						<div class="readiness-row">
+							<span class="status-dot {health.state}"></span>
+							<div>
+								<strong
+									>{health.state === 'ok'
+										? 'Media Studio ready'
+										: health.state === 'checking'
+											? 'Checking Media Studio…'
+											: health.state === 'degraded'
+												? 'Media Studio degraded'
+												: 'Media Studio offline'}</strong
+								>
+								<span>{health.hardwareAcceleration ?? 'Checking encoder…'}</span>
+							</div>
+						</div>
+					{/if}
+
 					<dl class="detail-list">
 						<div>
-							<dt>Intake</dt>
-							<dd>{root || 'Not configured'}</dd>
+							<dt>Media engine</dt>
+							<dd>
+								{studioReadiness?.configSnapshot?.mediaEngineLabel ??
+									(health.hardwareAcceleration === 'videotoolbox'
+										? 'FFmpeg · Apple VideoToolbox'
+										: (health.hardwareAcceleration ?? 'Checking…'))}
+							</dd>
 						</div>
 						<div>
-							<dt>Manifest</dt>
-							<dd>{manifestPath ?? 'Filename proposals'}</dd>
+							<dt>Showrunner</dt>
+							<dd>
+								{studioReadiness?.configSnapshot?.showrunnerConnected
+									? `${studioReadiness.configSnapshot.showrunnerName}${studioReadiness.configSnapshot.showrunnerAccount ? ` · ${studioReadiness.configSnapshot.showrunnerAccount}` : ''}`
+									: 'Not connected'}
+							</dd>
+						</div>
+						<div>
+							<dt>Co-Drive</dt>
+							<dd>
+								{studioReadiness?.configSnapshot?.codriveReady
+									? `${studioReadiness.configSnapshot.codriveProvider}${studioReadiness.configSnapshot.autopilotEnabled ? ' · Autopilot on' : ''}`
+									: 'Not configured'}
+							</dd>
 						</div>
 						<div>
 							<dt>Research review</dt>
 							<dd>
 								{failures.branding
-									? 'Unavailable'
-									: `${researchReviewed} of ${realItems.length} labels have SIGNAL research`}
+									? 'Waiting for storage'
+									: `${researchReviewed} of ${realItems.length} labels researched`}
 							</dd>
 						</div>
 					</dl>
@@ -1294,6 +1433,61 @@
 	.readiness-row {
 		grid-template-columns: auto 1fr;
 		align-items: center;
+	}
+	.storage-snap-box {
+		display: flex;
+		flex-direction: column;
+		gap: var(--space-2);
+		padding: var(--space-3);
+		border-radius: var(--radius-md);
+		background: var(--color-surface-inset);
+		border: 1px solid var(--color-border-subtle);
+		margin-bottom: var(--space-2);
+	}
+	.storage-snap-top {
+		display: flex;
+		align-items: center;
+		gap: var(--space-2);
+	}
+	.storage-snap-copy {
+		display: flex;
+		flex-direction: column;
+		min-width: 0;
+	}
+	.storage-snap-copy strong {
+		font-size: var(--text-xs);
+		color: var(--color-text-primary);
+	}
+	.storage-snap-copy span {
+		font-size: var(--text-caption);
+		color: var(--color-text-muted);
+	}
+	.snap-cap-row {
+		display: flex;
+		justify-content: space-between;
+		font-family: var(--font-mono);
+		font-size: var(--text-2xs);
+		color: var(--color-text-muted);
+	}
+	.snap-cap-bar {
+		height: var(--space-2);
+		border-radius: var(--radius-full);
+		background: var(--color-surface-overlay);
+		overflow: hidden;
+	}
+	.snap-cap-fill {
+		height: 100%;
+		border-radius: var(--radius-full);
+		background: var(--color-accent-interactive);
+	}
+	.snap-cap-fill.warn {
+		background: var(--color-status-warn);
+	}
+	.snap-actions {
+		display: flex;
+		flex-wrap: wrap;
+		gap: var(--space-2);
+		margin-top: var(--space-1);
 	}
 	.status-dot {
 		width: 0.55rem;

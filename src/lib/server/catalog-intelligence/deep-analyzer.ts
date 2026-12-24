@@ -862,6 +862,10 @@ export interface DeepAnalyzeBatchOptions {
 	contextualItems: readonly ContextualCatalogItem[];
 	localPathById?: Map<string, string>;
 	scope?: 'showrunner_cloud' | 'on_disk' | 'all';
+	/** Queue ordering: historical oldest-first, newest-first, or shortest-first (legacy default). */
+	sortOrder?: 'chronological_asc' | 'newest_first' | 'shortest_first';
+	/** Optional case-insensitive source filter (e.g. `musicvideoshow.ai` or `showrunner:aimv`). */
+	sourceFilter?: string;
 	limit?: number;
 	concurrency?: number;
 	includeWhisper?: boolean;
@@ -951,8 +955,9 @@ export async function runDeepCatalogAnalysisBatch(
 		// Tier 1 fusion: always sync latest unified metadata first
 		const { upserted: tier1Synced } = store.upsertFromContextualItems(options.contextualItems);
 
-		// Build fast lookup for local paths
+		// Build fast lookup for local paths & historical uploadedAt timestamps
 		const localPathByKey = new Map<string, string>();
+		const uploadedAtByKey = new Map<string, number>();
 		for (const item of options.contextualItems) {
 			const candidatePath =
 				(item.localPath && existsSync(item.localPath) ? item.localPath : null) ??
@@ -962,6 +967,13 @@ export async function runDeepCatalogAnalysisBatch(
 				localPathByKey.set(item.key, candidatePath);
 				if (item.contentDid) localPathByKey.set(item.contentDid, candidatePath);
 			}
+			if (item.uploadedAt) {
+				const ts = Date.parse(item.uploadedAt);
+				if (Number.isFinite(ts)) {
+					uploadedAtByKey.set(item.key, ts);
+					if (item.contentDid) uploadedAtByKey.set(item.contentDid, ts);
+				}
+			}
 		}
 
 		const whisperCaps = resolveWhisperCapabilities();
@@ -970,6 +982,7 @@ export async function runDeepCatalogAnalysisBatch(
 		const allRecords = store.listAll();
 		const explicitKeys = options.itemKeys?.length ? new Set(options.itemKeys) : null;
 		const excludedKeys = options.excludeKeys?.length ? new Set(options.excludeKeys) : null;
+		const sourceFilterNeedle = options.sourceFilter?.trim().toLowerCase() || '';
 
 		const candidates = allRecords.filter((rec) => {
 			if (activeDeepAnalysisKeys.has(rec.itemKey)) {
@@ -980,6 +993,17 @@ export async function runDeepCatalogAnalysisBatch(
 			}
 			if (explicitKeys && !explicitKeys.has(rec.itemKey) && (!rec.contentDid || !explicitKeys.has(rec.contentDid))) {
 				return false;
+			}
+			if (sourceFilterNeedle) {
+				const hay = [
+					rec.primarySourceName,
+					rec.primarySourceBaseUrl ?? '',
+					rec.primarySourceType,
+					...rec.sourceIds
+				]
+					.join(' ')
+					.toLowerCase();
+				if (!hay.includes(sourceFilterNeedle)) return false;
 			}
 			const isShowrunner =
 				rec.primarySourceType === 'showrunner' ||
@@ -998,8 +1022,35 @@ export async function runDeepCatalogAnalysisBatch(
 			return needsDspOrVisual || needsSheet || needsTranscript || needsDossier;
 		});
 
-		// Prioritize instant local-disk items first, then shorter cloud videos before huge full-length episodes
+		const sortOrder = options.sortOrder ?? 'shortest_first';
+		const isAimvsRecord = (rec: DeepCatalogRecord): number => {
+			const hay = `${rec.primarySourceName} ${rec.primarySourceBaseUrl ?? ''} ${rec.sourceIds.join(' ')}`.toLowerCase();
+			return hay.includes('musicvideoshow') || hay.includes('showrunner:aimv') ? 0 : 1;
+		};
+		const timestampFor = (rec: DeepCatalogRecord): number | null => {
+			const hit =
+				uploadedAtByKey.get(rec.itemKey) ??
+				(rec.contentDid ? uploadedAtByKey.get(rec.contentDid) : undefined);
+			return typeof hit === 'number' && Number.isFinite(hit) ? hit : null;
+		};
+
 		candidates.sort((a, b) => {
+			if (sortOrder === 'chronological_asc') {
+				const aAimvs = isAimvsRecord(a);
+				const bAimvs = isAimvsRecord(b);
+				if (aAimvs !== bAimvs) return aAimvs - bAimvs;
+				const aTs = timestampFor(a) ?? Number.MAX_SAFE_INTEGER;
+				const bTs = timestampFor(b) ?? Number.MAX_SAFE_INTEGER;
+				if (aTs !== bTs) return aTs - bTs;
+				return a.itemKey.localeCompare(b.itemKey);
+			}
+			if (sortOrder === 'newest_first') {
+				const aTs = timestampFor(a) ?? 0;
+				const bTs = timestampFor(b) ?? 0;
+				if (aTs !== bTs) return bTs - aTs;
+				return a.itemKey.localeCompare(b.itemKey);
+			}
+			// Default shortest_first: instant local-disk items first, then shorter cloud videos
 			const aLocal =
 				localPathByKey.has(a.itemKey) || (a.contentDid ? localPathByKey.has(a.contentDid) : false) ? 0 : 1;
 			const bLocal =

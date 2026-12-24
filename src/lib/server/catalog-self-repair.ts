@@ -8,7 +8,7 @@
 // Showrunner, deduplicates legacy index entries, and safely backfills blank
 // `creatorDid` fields only when the same content has an unambiguous creator binding.
 
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import {
@@ -208,10 +208,32 @@ async function readJsonFileSafe<T>(filePath: string): Promise<T | null> {
 	}
 }
 
-export function inspectCatalogHealth(outDir: string): CatalogHealthSnapshot {
+const catalogHealthCache = new Map<string, { sig: string; snapshot: CatalogHealthSnapshot }>();
+
+function fileStatSig(filePath: string): string {
+	try {
+		const st = statSync(filePath);
+		return `${st.size}:${st.mtimeMs}`;
+	} catch {
+		return 'missing';
+	}
+}
+
+export function inspectCatalogHealth(
+	outDir: string,
+	options: { checkDiskExistence?: boolean } = {}
+): CatalogHealthSnapshot {
+	const checkDiskExistence = options.checkDiskExistence !== false;
 	const root = resolve(outDir);
 	const catalogPath = join(root, 'catalog-v2.json');
 	const indexPath = join(root, 'showrunner-cache', 'library-index.json');
+	const statePath = join(root, 'state-v2.json');
+	const cacheKey = `${root}::${checkDiskExistence ? 'disk' : 'fast'}`;
+	const sig = `${fileStatSig(catalogPath)}|${fileStatSig(indexPath)}|${fileStatSig(statePath)}`;
+	const cached = catalogHealthCache.get(cacheKey);
+	if (cached && cached.sig === sig && !checkDiskExistence) {
+		return cached.snapshot;
+	}
 	const catalogExists = existsSync(catalogPath);
 	const catalog = readJsonFileSyncSafe<{ items?: Array<Record<string, unknown>> }>(catalogPath);
 	const index = readJsonFileSyncSafe<{ items?: Array<Record<string, unknown>> }>(indexPath);
@@ -249,7 +271,7 @@ export function inspectCatalogHealth(outDir: string): CatalogHealthSnapshot {
 			if (hasLegacyContent || hasLegacyMedia) {
 				activeCompLegacyDids += 1;
 			}
-			if (itemPath && !existsSync(itemPath)) {
+			if (checkDiskExistence && itemPath && !existsSync(itemPath)) {
 				activeCompMissingOnDisk += 1;
 				if (contentDid.startsWith('did:') || mediaDid.startsWith('did:')) {
 					activeCompCloudBackedMissing += 1;
@@ -273,7 +295,7 @@ export function inspectCatalogHealth(outDir: string): CatalogHealthSnapshot {
 		legacyIndexContentDids +
 		legacyIndexMediaDids;
 
-	return {
+	const snapshot: CatalogHealthSnapshot = {
 		catalogExists,
 		catalogTotal: catalogItems.length,
 		legacyContentDids,
@@ -289,6 +311,8 @@ export function inspectCatalogHealth(outDir: string): CatalogHealthSnapshot {
 		totalLegacyDids,
 		needsRepair: totalLegacyDids > 0 || missingCreatorDids > 0
 	};
+	catalogHealthCache.set(cacheKey, { sig, snapshot });
+	return snapshot;
 }
 
 function normalizeOrigin(raw: string): string {
