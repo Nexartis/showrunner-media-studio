@@ -326,4 +326,89 @@ describe('catalog-self-repair', () => {
 			expect.arrayContaining(['c1', 'c2'])
 		);
 	});
+
+	it('upgrades a legacy unbranded CID via an unambiguous canonical branded (title, artist) match but skips ambiguous ones', async () => {
+		const outDir = mkdtempSync(join(tmpdir(), 'studio-branded-fallback-'));
+		tempDirs.push(outDir);
+		const cache = join(outDir, 'showrunner-cache');
+		mkdirSync(cache);
+		const legacySweet = 'did:webvh:prod.ocmeregistry.com:content:upload-QmLegacySweetTea';
+		const canonSweet =
+			'did:webvh:QmaYjdEwoZPt5QDxQDYDWLneb4xYYbxGZw3SBrHRHxz2on:did.ocmeregistry.com:content:upload-QmPX6Xw16zaJJzVziEzD9SdPbMNMg1QCyMaCCyfLmeUbNU';
+		const canonSweetMedia =
+			'did:webvh:QmdTmbnLZhDT1kxtHWcobAD3TWDx651F3R8kmW9UhGgQwG:did.ocmeregistry.com:media:upload-QmXDDahbxXGQBw9iMBLjLr5WH4o6nU4Jjde2Z89fq6i12U';
+		const canonSweetCreator =
+			'did:webvh:QmXeZwrJ8GyCubDZFv9pxcNMGE4s2u7CAgPu2p5hYdTFpj:did.ocmeregistry.com:creator:000000002e1fd6c3';
+		const legacyAmbig = 'did:webvh:prod.ocmeregistry.com:content:upload-QmLegacyAmbig';
+		const canonAmbig1 =
+			'did:webvh:QmAmbigOne111111111111111111111111111111111111:did.ocmeregistry.com:content:upload-QmAmbig1';
+		const canonAmbig2 =
+			'did:webvh:QmAmbigTwo222222222222222222222222222222222222:did.ocmeregistry.com:content:upload-QmAmbig2';
+
+		writeFileSync(
+			join(outDir, 'catalog-v2.json'),
+			JSON.stringify({
+				items: [
+					{
+						id: 'drive-sweet',
+						kind: 'clip',
+						title: 'Sweet Tea And Eggnog',
+						artist: 'Hillbilly Hellfire',
+						contentDid: legacySweet,
+						mediaDid: '',
+						creatorDid: ''
+					},
+					{
+						id: 'drive-ambig',
+						kind: 'clip',
+						title: 'Duplicate Song',
+						artist: 'Same Artist',
+						contentDid: legacyAmbig,
+						mediaDid: '',
+						creatorDid: ''
+					}
+				]
+			})
+		);
+		writeFileSync(
+			join(cache, 'library-index.json'),
+			JSON.stringify({
+				items: [
+					{
+						key: 'sweet-branded',
+						title: 'Sweet Tea And Eggnog (Branded)',
+						creatorName: 'Hillbilly Hellfire',
+						contentDid: canonSweet,
+						mediaDid: canonSweetMedia,
+						creatorDid: canonSweetCreator
+					},
+					{
+						key: 'ambig-1',
+						title: 'Duplicate Song (Branded)',
+						creatorName: 'Same Artist',
+						contentDid: canonAmbig1
+					},
+					{
+						key: 'ambig-2',
+						title: 'Duplicate Song (Branded)',
+						creatorName: 'Same Artist',
+						contentDid: canonAmbig2
+					}
+				]
+			})
+		);
+
+		const res = await repairCanonicalDids({ outDir, localOnly: true, force: true });
+		expect(res.ok).toBe(true);
+		const saved = JSON.parse(readFileSync(join(outDir, 'catalog-v2.json'), 'utf8')) as {
+			items: Array<Record<string, string>>;
+		};
+		const sweet = saved.items.find((i) => i.id === 'drive-sweet')!;
+		expect(sweet.contentDid).toBe(canonSweet);
+		expect(sweet.mediaDid).toBe(canonSweetMedia);
+		expect(sweet.creatorDid).toBe(canonSweetCreator);
+
+		const ambig = saved.items.find((i) => i.id === 'drive-ambig')!;
+		expect(ambig.contentDid).toBe(legacyAmbig);
+	});
 });

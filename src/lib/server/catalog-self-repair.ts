@@ -671,6 +671,49 @@ export async function repairCanonicalDids(opts: {
 		const mediaByContentKey = new Map<string, CanonicalAssignmentRecord>();
 		const creatorDidByContentKey = new Map<string, string>();
 		const conflictingCreators = new Set<string>();
+		const canonicalBrandedByTitleArtist = new Map<
+			string,
+			{ contentDid: string; mediaDid?: string; creatorDid?: string } | 'ambiguous'
+		>();
+
+		const normalizeTitleArtistKey = (title: unknown, artist: unknown): string => {
+			const t = String(title ?? '')
+				.toLowerCase()
+				.replace(/\(\s*branded\s*\)/giu, '')
+				.replace(/[^a-z0-9]+/gu, '');
+			const a = String(artist ?? '')
+				.toLowerCase()
+				.replace(/[^a-z0-9]+/gu, '');
+			return t.length >= 4 && a.length >= 2 ? `${t}::${a}` : '';
+		};
+
+		const recordCanonicalBrandedFallback = (row: Record<string, unknown>) => {
+			const cd = typeof row.contentDid === 'string' ? row.contentDid.trim() : '';
+			if (!isCanonicalScidDid(cd)) return;
+			const key = normalizeTitleArtistKey(row.title, row.creatorName ?? row.artist);
+			if (!key) return;
+			const md =
+				typeof row.mediaDid === 'string' && isCanonicalScidDid(row.mediaDid.trim())
+					? row.mediaDid.trim()
+					: undefined;
+			const crd =
+				typeof row.creatorDid === 'string' && isCanonicalScidDid(row.creatorDid.trim())
+					? row.creatorDid.trim()
+					: undefined;
+			const existing = canonicalBrandedByTitleArtist.get(key);
+			if (!existing) {
+				canonicalBrandedByTitleArtist.set(key, {
+					contentDid: cd,
+					...(md ? { mediaDid: md } : {}),
+					...(crd ? { creatorDid: crd } : {})
+				});
+			} else if (existing !== 'ambiguous' && !areWebvhDidsEquivalent(existing.contentDid, cd)) {
+				canonicalBrandedByTitleArtist.set(key, 'ambiguous');
+			} else if (existing !== 'ambiguous') {
+				if (!existing.mediaDid && md) existing.mediaDid = md;
+				if (!existing.creatorDid && crd) existing.creatorDid = crd;
+			}
+		};
 
 		const recordCanonicalDid = (did: unknown) => {
 			if (typeof did !== 'string' || !did.trim()) return;
@@ -726,7 +769,10 @@ export async function repairCanonicalDids(opts: {
 			if (item && typeof item === 'object') harvestRow(item);
 		}
 		for (const entry of Array.isArray(initialIndex?.items) ? initialIndex.items : []) {
-			if (entry && typeof entry === 'object') harvestRow(entry);
+			if (entry && typeof entry === 'object') {
+				harvestRow(entry);
+				recordCanonicalBrandedFallback(entry);
+			}
 		}
 
 		// Phase B: remote read-only Showrunner lookups (never throws; never writes upstream).
@@ -972,7 +1018,26 @@ export async function repairCanonicalDids(opts: {
 					const contentDid = typeof item.contentDid === 'string' ? item.contentDid.trim() : '';
 					if (contentDid) {
 						const cKey = didEquivalenceKey(contentDid);
-						const bestContent = preferScidDid(contentDid, canonicalByKey.get(cKey), true);
+						let bestContent = preferScidDid(contentDid, canonicalByKey.get(cKey), true);
+						if ((!bestContent || bestContent === contentDid) && isLegacyProdDid(contentDid)) {
+							// Fallback for legacy unbranded upload CIDs superseded by an unambiguous
+							// canonical SCID branded entry for the exact same (title, artist).
+							const taKey = normalizeTitleArtistKey(item.title, item.creatorName ?? item.artist);
+							const fallback = taKey ? canonicalBrandedByTitleArtist.get(taKey) : undefined;
+							if (fallback && fallback !== 'ambiguous') {
+								bestContent = fallback.contentDid;
+								if (fallback.mediaDid && (!item.mediaDid || isLegacyProdDid(item.mediaDid))) {
+									item.mediaDid = fallback.mediaDid;
+									mediaDidsUpgraded += 1;
+									itemChanged = true;
+								}
+								if (fallback.creatorDid && (!item.creatorDid || isLegacyProdDid(item.creatorDid))) {
+									item.creatorDid = fallback.creatorDid;
+									if (item.creatorDid) creatorDidsUpgraded += 1;
+									itemChanged = true;
+								}
+							}
+						}
 						if (bestContent && bestContent !== contentDid) {
 							item.contentDid = bestContent;
 							contentDidsUpgraded += 1;

@@ -1920,12 +1920,36 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 		try {
 			return { plan: compileProgram(comp, inputs), refusal: null };
 		} catch (error: any) {
+			const rawMessage = String(error?.message ?? 'Invalid compilation plan');
+			let message = rawMessage;
+			const detail: Record<string, any> = { ...(error?.detail ?? {}) };
+			if (/^Unknown (?:video|bumper|clip):/iu.test(rawMessage)) {
+				const knownIds = new Set<string>();
+				for (const entry of Array.isArray(inputs?.catalog?.items) ? inputs.catalog.items : []) {
+					if (typeof entry?.id === 'string' && entry.id) knownIds.add(entry.id);
+				}
+				const refIds: string[] = Array.isArray(comp?.items) && comp.items.length
+					? comp.items
+							.map((entry: any) => (typeof entry === 'string' ? entry : entry?.id))
+							.filter((id: unknown): id is string => typeof id === 'string' && id.length > 0)
+					: Array.isArray(comp?.clipIds)
+						? comp.clipIds.filter((id: unknown): id is string => typeof id === 'string' && id.length > 0)
+						: [];
+				const missingIds = [...new Set(refIds.filter((id) => !knownIds.has(id)))];
+				if (missingIds.length > 0) {
+					detail.missingIds = missingIds;
+					detail.missingCount = missingIds.length;
+					const preview = missingIds.slice(0, 3).join(', ');
+					const extra = missingIds.length > 3 ? ` (+${missingIds.length - 3} more)` : '';
+					message = `${missingIds.length} clip${missingIds.length === 1 ? '' : 's'} missing from synced local library (${preview}${extra}). Approve & sync in Brand & Label or remove unavailable cues.`;
+				}
+			}
 			return {
 				plan: null,
 				refusal: {
 					code: error?.code ?? 'compilation_plan_invalid',
-					message: error?.message ?? 'Invalid compilation plan',
-					detail: error?.detail ?? {}
+					message,
+					detail
 				}
 			};
 		}
