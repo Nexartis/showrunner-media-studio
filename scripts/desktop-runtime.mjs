@@ -2,10 +2,11 @@
 // Copyright (c) 2026 Nexartis, LLC. All rights reserved.
 //
 // Assemble the SELF-CONTAINED Studio runtime that ships inside
-// Showrunner-MediaStudio.app: the adapter-node build, the packaged fonts, and a
-// flat node_modules holding ONLY the two native addons the server keeps
-// external (they cannot be bundled). Every other JS dependency is bundled into
-// build/ by `ssr.noExternal`.
+// Showrunner-MediaStudio.app / Linux & Windows bundles: the adapter-node build,
+// the packaged fonts, and a flat node_modules holding ONLY the external native
+// packages (`better-sqlite3`, `sharp`, `@huggingface/transformers` /
+// `onnxruntime-node`) that cannot be bundled. Every other JS dependency is
+// bundled into build/ by `ssr.noExternal`.
 //
 // Usage: node scripts/desktop-runtime.mjs [--verify] [--out <dir>]
 //   --verify  boot the assembled runtime on a loopback port and prove /api/health
@@ -23,6 +24,7 @@ import {
 	readFileSync,
 	readdirSync,
 	renameSync,
+	rmdirSync,
 	rmSync,
 	statSync,
 	writeFileSync
@@ -120,6 +122,28 @@ process.env.BODY_SIZE_LIMIT ??= localDesktop ? 'Infinity' : '2G';
 ${shaLine}await import('./server.js');
 `
 );
+// Prune desktop-only icons and marketing assets from StudioRuntime/build/client/assets
+// while keeping web-served studio videos and soundroom branding.
+const clientAssetsDir = join(OUT, 'build', 'client', 'assets');
+if (existsSync(clientAssetsDir)) {
+	rmSync(join(clientAssetsDir, 'aimvs-marketing'), { recursive: true, force: true });
+	const pruneDesktopClientAssets = (dir) => {
+		for (const entry of readdirSync(dir)) {
+			const full = join(dir, entry);
+			const info = statSync(full);
+			if (info.isDirectory()) {
+				pruneDesktopClientAssets(full);
+				if (readdirSync(full).length === 0) rmdirSync(full);
+			} else {
+				const lower = entry.toLowerCase();
+				if (lower.endsWith('.icns') || lower.endsWith('.ico') || lower === 'app-icon-1024.png') {
+					rmSync(full, { force: true });
+				}
+			}
+		}
+	};
+	pruneDesktopClientAssets(clientAssetsDir);
+}
 // SvelteKit adapter-node already copies static/ into build/client/. Avoid
 // duplicating 37 MiB of fonts, marketing videos, and desktop icons into
 // StudioRuntime/static/; keep only tiny server-referenced assets (e.g.
@@ -402,7 +426,7 @@ if (existsSync(bs3Root)) {
 	}
 }
 
-// Strip source maps and TypeScript declaration files from bundled node_modules.
+// Strip source maps, TypeScript declaration files, and empty directories from bundled node_modules.
 function pruneRuntimeMetadata(dir) {
 	for (const entry of readdirSync(dir)) {
 		const full = join(dir, entry);
@@ -418,6 +442,9 @@ function pruneRuntimeMetadata(dir) {
 		) {
 			rmSync(full, { force: true });
 		}
+	}
+	if (dir !== MODULES && readdirSync(dir).length === 0) {
+		rmdirSync(dir);
 	}
 }
 pruneRuntimeMetadata(MODULES);
@@ -435,6 +462,30 @@ console.log(`assembled ${OUT} (${(manager.bytes / 1024 / 1024).toFixed(1)} MiB)`
 console.log(JSON.stringify(manager, null, 2));
 
 if (!VERIFY) process.exit(0);
+
+// Fail verification if any empty directories survived pruning in StudioRuntime/node_modules.
+function findEmptyDirs(dir) {
+	const empty = [];
+	const entries = readdirSync(dir);
+	if (dir !== MODULES && entries.length === 0) {
+		empty.push(dir);
+		return empty;
+	}
+	for (const entry of entries) {
+		const full = join(dir, entry);
+		if (statSync(full).isDirectory()) {
+			empty.push(...findEmptyDirs(full));
+		}
+	}
+	return empty;
+}
+const remainingEmptyDirs = findEmptyDirs(MODULES);
+if (remainingEmptyDirs.length > 0) {
+	fail(
+		'desktop_runtime_verify_failed',
+		`empty directories remain in StudioRuntime/node_modules: ${remainingEmptyDirs.slice(0, 5).join(', ')}`
+	);
+}
 
 // --- self-verification: boot it, prove a SQLite-backed route answers ---------
 const host = '127.0.0.1';

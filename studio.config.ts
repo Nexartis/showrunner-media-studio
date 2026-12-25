@@ -8,7 +8,7 @@ import type { Config } from '@sveltejs/kit/vite';
 // runtime that ships inside Showrunner-MediaStudio.app (a self-contained
 // server, no pnpm on the target machine). Selecting it is explicit —
 // `STUDIO_ADAPTER=node pnpm run build`, wired through `pnpm run
-// build:desktop-runtime` — so a local build can never silently ship the wrong
+// desktop:runtime` — so a local build can never silently ship the wrong
 // runtime shape into the deployed artifact.
 const target = process.env.STUDIO_ADAPTER === 'node' ? 'node' : 'cloudflare';
 const adapter = target === 'node' ? adapterNode({ out: 'build' }) : adapterCloudflare();

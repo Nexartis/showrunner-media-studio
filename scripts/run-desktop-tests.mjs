@@ -15,20 +15,18 @@ if (check.status !== 0) {
 	if (existsSync(homeDeno)) {
 		denoBin = homeDeno;
 	} else {
-		console.log('[test:desktop] Deno not found in PATH, auto-installing via install script...');
-		const install = spawnSync('sh', ['-c', 'curl -fsSL https://deno.land/install.sh | sh'], {
-			stdio: 'inherit'
-		});
-		if (install.status !== 0 || !existsSync(homeDeno)) {
-			console.error('[test:desktop] deno_unavailable: install did not produce a usable binary');
-			process.exit(1);
-		}
-		denoBin = homeDeno;
+		console.error(
+			'[test:desktop] deno_unavailable: Deno 2.x is required to run desktop checks and tests.'
+		);
+		console.error(
+			'[test:desktop] Install Deno manually (e.g. `pacman -S deno`, `brew install deno`, or https://docs.deno.com/runtime/getting_started/installation/) and ensure `deno` is on PATH.'
+		);
+		process.exit(1);
 	}
 }
 
 console.log(`[test:desktop] Typechecking desktop/main.ts with ${denoBin}...`);
-const typecheck = spawnSync(denoBin, ['check', 'desktop/main.ts'], {
+const typecheck = spawnSync(denoBin, ['check', '--config', 'desktop/deno.json', 'desktop/main.ts'], {
 	stdio: 'inherit'
 });
 if (typecheck.error || typecheck.status !== 0) {
@@ -39,7 +37,7 @@ if (typecheck.error || typecheck.status !== 0) {
 }
 
 console.log(`[test:desktop] Running desktop tests with ${denoBin}...`);
-const res = spawnSync(denoBin, ['test', '-A', 'desktop/test/'], {
+const res = spawnSync(denoBin, ['test', '--config', 'desktop/deno.json', '-A', 'desktop/test/'], {
 	stdio: 'inherit'
 });
 

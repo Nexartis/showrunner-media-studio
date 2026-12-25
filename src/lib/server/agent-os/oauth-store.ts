@@ -11,6 +11,7 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import Database from 'better-sqlite3';
+import { applySqlitePragmas } from '../sqlite-pragmas';
 import { agentOsDataDir, verifyAgentOsBearerToken } from './session-hub';
 import type { AuthorityTier } from './types';
 
@@ -371,11 +372,7 @@ function getOAuthDb(): Database.Database {
 	}
 	mkdirSync(dirname(targetPath), { recursive: true, mode: 0o700 });
 	const db = new Database(targetPath);
-	db.pragma('journal_mode = WAL');
-	db.pragma('synchronous = NORMAL');
-	db.pragma('busy_timeout = 8000');
-	db.pragma('temp_store = MEMORY');
-	db.pragma('cache_size = -8000');
+	applySqlitePragmas(db);
 	db.exec(OAUTH_SCHEMA);
 	try {
 		if (existsSync(targetPath)) {

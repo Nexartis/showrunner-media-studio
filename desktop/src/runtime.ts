@@ -9,7 +9,7 @@
 //
 // Nothing here invents a studio: it either finds the shipped runtime or reports
 // `bundled_runtime_absent` and the launchpad keeps its honest "waiting" face.
-import { dirname, join } from "node:path";
+import { dirname, join, posix } from "node:path";
 import { parseWorkingStorage, workingStorageEnv, WORKING_STORAGE_FILE } from "../../src/lib/server/working-storage-plan.ts";
 import { probeHttpOrigin, requireFreshStudio } from "./attach.ts";
 
@@ -48,6 +48,20 @@ export function resolveRuntimeFontDir(
 ): string {
 	const clientFonts = join(runtimeRoot, "build", "client", "fonts");
 	return pathExists(clientFonts) ? clientFonts : join(runtimeRoot, "static", "fonts");
+}
+
+export function resolveNodeCompileCacheDir(
+	dataDir: string,
+	env: { get(key: string): string | undefined } = Deno.env
+): string {
+	const explicit = env.get("NODE_COMPILE_CACHE")?.trim();
+	if (explicit) {
+		const normalized = posix.normalize(explicit.replaceAll("\\", "/"));
+		if (normalized !== "/tmp" && !normalized.startsWith("/tmp/")) {
+			return explicit;
+		}
+	}
+	return join(dataDir, "cache", "node-compile-cache");
 }
 
 export function resolveDesktopDataDir(
@@ -217,6 +231,8 @@ export function buildBundledRuntimeEnv(options: {
 		"LIBVA_DRIVERS_PATH",
 		"DJ_SETS_VIDEO_ENCODER",
 		"MEDIA_STUDIO_FFMPEG_THREADS",
+		"MEDIA_STUDIO_ONNX_THREADS",
+		"MEDIA_STUDIO_SHARP_CONCURRENCY",
 		"DJ_SETS_OUT",
 		"MEDIA_STUDIO_REPO_ROOT"
 	]) {
@@ -261,6 +277,7 @@ export function buildBundledRuntimeEnv(options: {
 
 	const effectiveIntake = optionalEnv.MEDIA_STUDIO_INTAKE_ROOT || intakeDir;
 	const effectiveArtifacts = optionalEnv.MEDIA_STUDIO_ARTIFACT_ROOT || artifactsDir;
+	const nodeCompileCacheDir = resolveNodeCompileCacheDir(plan.dataDir, env);
 
 	return {
 		HOME: env.get("HOME") ?? plan.dataDir,
@@ -273,6 +290,8 @@ export function buildBundledRuntimeEnv(options: {
 		MEDIA_STUDIO_DESKTOP_RUNTIME: "1",
 		MEDIA_STUDIO_TENANT_REF: env.get("MEDIA_STUDIO_TENANT_REF") ?? "local-showrunner",
 		MEDIA_STUDIO_RUNTIME_ROOT: plan.runtimeRoot,
+		MEDIA_STUDIO_DATA_DIR: plan.dataDir,
+		MEDIA_STUDIO_STORAGE_CONFIG_PATH: join(plan.dataDir, "storage-locations.json"),
 		MEDIA_STUDIO_DB_PATH: join(plan.dataDir, "control-plane.db"),
 		MEDIA_STUDIO_SHOWRUNNER_SESSION_PATH: join(plan.dataDir, "showrunner-connection.json"),
 		MEDIA_STUDIO_INTAKE_ROOT: effectiveIntake,
@@ -284,10 +303,12 @@ export function buildBundledRuntimeEnv(options: {
 		MEDIA_STUDIO_BRANDING_HASH_CACHE: join(plan.dataDir, "branding-hashes.json"),
 		MEDIA_STUDIO_ARTIFACT_ROOT: effectiveArtifacts,
 		MEDIA_STUDIO_SAFETY_MODEL_DIR: modelsDir,
+		MEDIA_STUDIO_ONNX_MODEL_DIR: join(modelsDir, "onnx"),
 		MEDIA_STUDIO_SAFETY_ALLOW_DOWNLOAD: env.get("MEDIA_STUDIO_SAFETY_ALLOW_DOWNLOAD") ?? "1",
 		MEDIA_STUDIO_FONT_DIR: resolveRuntimeFontDir(plan.runtimeRoot, pathExists),
 		MEDIA_STUDIO_FFMPEG_PATH: ffmpeg.ffmpeg,
 		MEDIA_STUDIO_FFPROBE_PATH: ffmpeg.ffprobe,
+		NODE_COMPILE_CACHE: nodeCompileCacheDir,
 		...linuxEnv,
 		...optionalEnv,
 		...workingEnv
@@ -321,14 +342,14 @@ export async function startBundledStudio(
 		let consecutiveFailures = 0;
 		const healthTimer = setInterval(() => {
 			if (stopped) return;
-			void probeHttpOrigin(origin, 1500).then((healthy) => {
+			void probeHttpOrigin(origin, 3000).then((healthy) => {
 				if (stopped) return;
 				if (healthy) {
 					consecutiveFailures = 0;
 					return;
 				}
 				consecutiveFailures += 1;
-				if (consecutiveFailures >= 3) {
+				if (consecutiveFailures >= 5) {
 					stopped = true;
 					clearInterval(healthTimer);
 					resolveExited(1);
@@ -350,6 +371,7 @@ export async function startBundledStudio(
 	const artifactsDir = join(plan.dataDir, "artifacts");
 	const modelsDir = join(plan.dataDir, "models");
 	const runtimeTmpDir = join(plan.dataDir, "tmp");
+	const nodeCompileCacheDir = resolveNodeCompileCacheDir(plan.dataDir, Deno.env);
 	let workingEnv: Record<string, string> | null = null;
 	try {
 		const raw = Deno.readTextFileSync(join(plan.dataDir, WORKING_STORAGE_FILE));
@@ -372,6 +394,7 @@ export async function startBundledStudio(
 			Deno.mkdirSync(artifactsDir, { recursive: true });
 		}
 		Deno.mkdirSync(modelsDir, { recursive: true });
+		Deno.mkdirSync(nodeCompileCacheDir, { recursive: true, mode: 0o700 });
 		if (Deno.build.os === "linux") {
 			Deno.mkdirSync(runtimeTmpDir, { recursive: true, mode: 0o700 });
 			if (typeof Deno.chmodSync === "function") {

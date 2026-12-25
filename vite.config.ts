@@ -5,10 +5,6 @@ import type { Plugin } from 'vite';
 import { defineConfig } from 'vitest/config';
 import studioConfig from './studio.config.ts';
 
-import { admitWatchedFolderSources } from './src/lib/server/intake/source-media-node.ts';
-import { createWatchedFolderSupervisor } from './src/lib/server/intake/watched-folder-node.ts';
-import { acquireLocalControlPlaneStore } from './src/lib/server/local-sqlite/host.ts';
-
 interface WatchedFolderBinding {
 	id: string;
 	path: string;
@@ -59,6 +55,8 @@ function localControlPlaneHost(): Plugin {
 			if (runtime !== 'local') return;
 			const watchedBinding = parseWatchedFolderBinding(process.env.MEDIA_STUDIO_WATCH_BINDING_JSON);
 			// This Node-only module is loaded by Vite's local host lifecycle, never by an app/Worker module.
+			const { acquireLocalControlPlaneStore } =
+				await import('./src/lib/server/local-sqlite/host.ts');
 			const { createLocalSqliteControlPlaneStore } =
 				await import('./src/lib/server/local-sqlite/node.ts');
 			const { localControlPlaneStoreOptions } =
@@ -72,18 +70,25 @@ function localControlPlaneHost(): Plugin {
 					)
 				)
 			);
-			const watchedSupervisor = watchedBinding
-				? createWatchedFolderSupervisor({
-						bindingId: watchedBinding.id,
-						path: watchedBinding.path,
-						...(watchedBinding.pollIntervalMs
-							? { pollIntervalMs: watchedBinding.pollIntervalMs }
-							: {}),
-						log: (message) => server.config.logger.info(`[media-studio] ${message}`),
-						onStable: (samples) =>
-							admitWatchedFolderSources({ store: lease.store, binding: watchedBinding, samples })
-					})
-				: undefined;
+			let watchedSupervisor:
+				| { start: () => Promise<void>; stop: () => Promise<void> }
+				| undefined;
+			if (watchedBinding) {
+				const { admitWatchedFolderSources } =
+					await import('./src/lib/server/intake/source-media-node.ts');
+				const { createWatchedFolderSupervisor } =
+					await import('./src/lib/server/intake/watched-folder-node.ts');
+				watchedSupervisor = createWatchedFolderSupervisor({
+					bindingId: watchedBinding.id,
+					path: watchedBinding.path,
+					...(watchedBinding.pollIntervalMs
+						? { pollIntervalMs: watchedBinding.pollIntervalMs }
+						: {}),
+					log: (message) => server.config.logger.info(`[media-studio] ${message}`),
+					onStable: (samples) =>
+						admitWatchedFolderSources({ store: lease.store, binding: watchedBinding, samples })
+				});
+			}
 			if (watchedSupervisor) {
 				void watchedSupervisor.start().catch((error) => {
 					server.config.logger.error(
@@ -102,8 +107,53 @@ function localControlPlaneHost(): Plugin {
 	};
 }
 
-export default defineConfig(({ command }) => ({
-	plugins: [localControlPlaneHost(), tailwindcss(), sveltekit(studioConfig)],
+export default defineConfig(({ command }) => {
+	const isVitest = process.env.VITEST === 'true';
+	return {
+		plugins: [
+			...(isVitest ? [] : [localControlPlaneHost(), tailwindcss()]),
+			sveltekit(studioConfig)
+		],
+		optimizeDeps: {
+			include: [
+				'clsx',
+				'tailwind-merge',
+				'dexie',
+				'yjs',
+				'y-websocket',
+				'@noble/hashes/sha2',
+				'@noble/hashes/utils'
+			]
+		},
+		environments: {
+			client: {
+				build: {
+					rolldownOptions: {
+						output: {
+							codeSplitting: {
+								groups: [
+									{
+										name: 'vendor-collab',
+										test: /node_modules[/\\](?:yjs|y-websocket|lib0)[/\\]/,
+										priority: 30
+									},
+									{
+										name: 'vendor-dexie',
+										test: /node_modules[/\\]dexie[/\\]/,
+										priority: 25
+									},
+									{
+										name: 'vendor-svelte',
+										test: /node_modules[/\\]svelte[/\\]/,
+										priority: 20
+									}
+								]
+							}
+						}
+					}
+				}
+			}
+		},
 	resolve: {
 		alias: {
 			$lib: resolve('src/lib'),
@@ -153,4 +203,5 @@ export default defineConfig(({ command }) => ({
 		],
 		exclude: ['src/**/*.svelte.{test,spec}.{js,ts}']
 	}
-}));
+	};
+});

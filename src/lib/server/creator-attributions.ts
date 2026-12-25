@@ -10,6 +10,7 @@
 import { mkdirSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import Database from 'better-sqlite3';
+import { applySqlitePragmas } from './sqlite-pragmas';
 import {
 	areWebvhDidsEquivalent,
 	didLookupCandidates,
@@ -212,10 +213,7 @@ function openAttributionDb(explicitPath?: string, readOnly = false): Database.Da
 		mkdirSync(dirname(dbPath), { recursive: true });
 		const initDb = new Database(dbPath);
 		try {
-			initDb.pragma('foreign_keys = ON');
-			initDb.pragma('journal_mode = WAL');
-			initDb.pragma('synchronous = NORMAL');
-			initDb.pragma('busy_timeout = 10000');
+			applySqlitePragmas(initDb, { busyTimeoutMs: 10000 });
 			initDb.exec(CREATE_TABLE);
 			initializedAttributionDbs.add(dbPath);
 		} finally {
@@ -230,19 +228,14 @@ function openAttributionDb(explicitPath?: string, readOnly = false): Database.Da
 		}
 		if (!pooled) {
 			pooled = new Database(dbPath, { readonly: true });
+			applySqlitePragmas(pooled, { readonly: true, busyTimeoutMs: 10000 });
 			pooled.pragma('foreign_keys = ON');
-			pooled.pragma('busy_timeout = 10000');
-			pooled.pragma('temp_store = MEMORY');
-			pooled.pragma('cache_size = -16000');
 			pooledReadOnlyAttributionDbs.set(dbPath, pooled);
 		}
 		return pooled;
 	}
 	const db = new Database(dbPath);
-	db.pragma('foreign_keys = ON');
-	db.pragma('busy_timeout = 10000');
-	db.pragma('synchronous = NORMAL');
-	db.pragma('temp_store = MEMORY');
+	applySqlitePragmas(db, { busyTimeoutMs: 10000 });
 	return db;
 }
 

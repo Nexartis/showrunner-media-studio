@@ -280,6 +280,7 @@ async function main(): Promise<void> {
 				// Already stopped.
 			}
 			await releaseDesktopInstanceLock(lockPath);
+			Deno.exit(1);
 		});
 	}
 

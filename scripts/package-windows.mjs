@@ -117,7 +117,13 @@ if ($SiteUrl -ne "") {
     exit 1
   }
   $CleanUrl = $SiteUrl.TrimEnd('/')
-  Set-Content -Path (Join-Path $ConfigDir "env") -Value "SHOWRUNNER_BASE_URL=\`"$CleanUrl\`"" -Encoding UTF8
+  $EnvPath = Join-Path $ConfigDir "env"
+  $Preserved = @()
+  if (Test-Path $EnvPath) {
+    $Preserved = @(Get-Content -Path $EnvPath | Where-Object { $_ -notmatch '^\\s*(?:export\\s+)?SHOWRUNNER_BASE_URL\\s*=' })
+  }
+  $Preserved += "SHOWRUNNER_BASE_URL=\`"$CleanUrl\`""
+  Set-Content -Path $EnvPath -Value $Preserved -Encoding UTF8
 }
 
 $LauncherCmd = Join-Path $InstallDir "Showrunner-Media-Studio.cmd"
@@ -136,7 +142,7 @@ foreach ($proto in @("showrunner", "aimvs")) {
   }
   $CmdKey = Join-Path $RegPath "shell\\open\\command"
   New-Item -Path $CmdKey -Force | Out-Null
-  Set-ItemProperty -Path $CmdKey -Name "(Default)" -Value "powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \`"$InstallDir\\showrunner-media-studio.ps1\`""
+  Set-ItemProperty -Path $CmdKey -Name "(Default)" -Value "powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \`"$InstallDir\\showrunner-media-studio.ps1\`" \`"%1\`""
 }
 
 $WshShell = New-Object -ComObject WScript.Shell

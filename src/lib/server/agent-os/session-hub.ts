@@ -23,6 +23,7 @@ import {
 } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import Database from 'better-sqlite3';
+import { applySqlitePragmas } from '../sqlite-pragmas';
 import { resolveDesktopIntakeRoot } from '../local-showrunner-session';
 import { ClassifiedError } from '../resilience';
 import type {
@@ -313,11 +314,7 @@ export class AgentOsSessionHub {
 			} catch {
 				// Best-effort permission tightening
 			}
-			db.pragma('journal_mode = WAL');
-			db.pragma('synchronous = NORMAL');
-			db.pragma('busy_timeout = 8000');
-			db.pragma('temp_store = MEMORY');
-			db.pragma('cache_size = -8000');
+			applySqlitePragmas(db);
 			db.exec(CREATE_SCHEMA);
 			this.db = db;
 			if (!this.hydrated) {

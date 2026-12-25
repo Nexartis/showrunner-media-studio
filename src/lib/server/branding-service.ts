@@ -20,6 +20,7 @@ import { spawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import Database from 'better-sqlite3';
 import { writeJsonAtomicSync } from './atomic-file';
+import { applySqlitePragmas } from './sqlite-pragmas';
 import { checkContainment, resolveMediaRoots, type MediaRoots } from './media-boundary';
 import { logger } from './logger';
 import {
@@ -299,12 +300,7 @@ function getCasDatabase(): Database.Database {
 		// ignore close errors
 	}
 	const db = new Database(dbPath);
-	db.pragma('foreign_keys = ON');
-	db.pragma('journal_mode = WAL');
-	db.pragma('synchronous = NORMAL');
-	db.pragma('busy_timeout = 8000');
-	db.pragma('temp_store = MEMORY');
-	db.pragma('cache_size = -8000');
+	applySqlitePragmas(db);
 	casDbSingleton = db;
 	casDbPath = dbPath;
 	return db;

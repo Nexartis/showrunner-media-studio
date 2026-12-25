@@ -54,6 +54,11 @@ if (!building && privateEnv.MEDIA_STUDIO_DESKTOP_RUNTIME === '1') {
 		if (started) return;
 		ensureLocalControlPlaneRuntime();
 		started = true;
+		if (process.platform === 'linux') {
+			void import('$lib/server/linux-hw-probe')
+				.then(({ warmLinuxHardwareAccelerationProbe }) => warmLinuxHardwareAccelerationProbe())
+				.catch(() => undefined);
+		}
 		const { ensureShowrunnerAutopilotStarted } = await import('$lib/server/showrunner-autopilot');
 		ensureShowrunnerAutopilotStarted();
 		const autopilotDisabled =

@@ -2,10 +2,8 @@
 import { execFile } from 'node:child_process';
 import { isAbsolute } from 'node:path';
 import { promisify } from 'node:util';
-import sharp from 'sharp';
 import { z } from 'zod';
-
-sharp.cache({ memory: 64, items: 50 });
+import sharp from './sharp-runtime';
 
 const invoke = promisify(execFile);
 const model = 'seedream-5-5';

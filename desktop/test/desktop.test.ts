@@ -8,6 +8,7 @@ import {
   classifyDesktopInstance,
   createDesktopHandler,
   desktopLockPath,
+  probeHardwareAcceleration,
   probePortInUse,
   releaseDesktopInstanceLock,
   updateDesktopInstanceLockPort,
@@ -18,6 +19,7 @@ import {
   isIsolatedRuntimeLaunch,
   planBundledRuntime,
   resolveDesktopDataDir,
+  resolveNodeCompileCacheDir,
   resolveRuntimeFontDir,
 } from "../src/runtime.ts";
 import { isIsolatedDesktopLaunch } from "../main.ts";
@@ -662,7 +664,7 @@ for (
       requestedEncoding = req.headers.get("accept-encoding");
       // Precompressed compiled assets must survive Fetch decoding followed
       // by a second HTTP hop without a second decode or wire-length truncation.
-      return new Response(compressed, {
+      return new Response(new Uint8Array(compressed), {
         headers: {
           "content-type": "text/javascript",
           "content-encoding": encoding,
@@ -1089,4 +1091,108 @@ Deno.test("buildBundledRuntimeEnv configures Linux disk-backed TMPDIR, MALLOC_AR
     resolveRuntimeFontDir(plan.runtimeRoot, () => false),
     "/opt/showrunner-mediastudio/StudioRuntime/static/fonts",
   );
+});
+
+Deno.test("buildBundledRuntimeEnv sets disk-backed NODE_COMPILE_CACHE, storage config, ONNX dir, and thread/concurrency overrides", () => {
+  const plan = {
+    runtimeRoot: "/opt/showrunner-mediastudio/StudioRuntime",
+    nodePath: "/opt/showrunner-mediastudio/StudioRuntime/node",
+    entryPath: "/opt/showrunner-mediastudio/StudioRuntime/build/index.js",
+    dataDir: "/home/alice/.local/share/showrunner-mediastudio/data",
+    port: 5191,
+  };
+  const emptyEnv = { get: () => undefined };
+  const defaults = buildBundledRuntimeEnv({
+    plan,
+    origin: "http://127.0.0.1:5191",
+    os: "linux",
+    env: emptyEnv,
+    ffmpeg: { ffmpeg: "/usr/bin/ffmpeg", ffprobe: "/usr/bin/ffprobe", extraPathDirs: ["/usr/bin"] },
+    pathExists: () => true,
+  });
+  assertEquals(defaults.MEDIA_STUDIO_DATA_DIR, plan.dataDir);
+  assertEquals(
+    defaults.MEDIA_STUDIO_STORAGE_CONFIG_PATH,
+    "/home/alice/.local/share/showrunner-mediastudio/data/storage-locations.json",
+  );
+  assertEquals(
+    defaults.MEDIA_STUDIO_ONNX_MODEL_DIR,
+    "/home/alice/.local/share/showrunner-mediastudio/data/models/onnx",
+  );
+  assertEquals(
+    defaults.NODE_COMPILE_CACHE,
+    "/home/alice/.local/share/showrunner-mediastudio/data/cache/node-compile-cache",
+  );
+
+  // Reject /tmp, /tmp/..., and unnormalized tmpfs paths for NODE_COMPILE_CACHE
+  for (const tmpPath of ["/tmp", "/tmp/", "/tmp/node-cache", "//tmp/node-cache", "/tmp/../tmp/node-cache"]) {
+    assertEquals(
+      resolveNodeCompileCacheDir(plan.dataDir, { get: (k) => (k === "NODE_COMPILE_CACHE" ? tmpPath : undefined) }),
+      "/home/alice/.local/share/showrunner-mediastudio/data/cache/node-compile-cache",
+    );
+    const builtWithTmp = buildBundledRuntimeEnv({
+      plan,
+      origin: "http://127.0.0.1:5191",
+      os: "linux",
+      env: { get: (k) => (k === "NODE_COMPILE_CACHE" ? tmpPath : undefined) },
+      ffmpeg: { ffmpeg: "/usr/bin/ffmpeg", ffprobe: "/usr/bin/ffprobe", extraPathDirs: ["/usr/bin"] },
+      pathExists: () => true,
+    });
+    assertEquals(
+      builtWithTmp.NODE_COMPILE_CACHE,
+      "/home/alice/.local/share/showrunner-mediastudio/data/cache/node-compile-cache",
+    );
+  }
+
+  // Honor disk-backed NODE_COMPILE_CACHE override and forward ONNX/Sharp concurrency env vars
+  const customEnv: Record<string, string> = {
+    NODE_COMPILE_CACHE: "/home/alice/.cache/node-compile-cache",
+    MEDIA_STUDIO_ONNX_THREADS: "4",
+    MEDIA_STUDIO_SHARP_CONCURRENCY: "2",
+  };
+  const customBuilt = buildBundledRuntimeEnv({
+    plan,
+    origin: "http://127.0.0.1:5191",
+    os: "linux",
+    env: { get: (k) => customEnv[k] },
+    ffmpeg: { ffmpeg: "/usr/bin/ffmpeg", ffprobe: "/usr/bin/ffprobe", extraPathDirs: ["/usr/bin"] },
+    pathExists: () => true,
+  });
+  assertEquals(customBuilt.NODE_COMPILE_CACHE, "/home/alice/.cache/node-compile-cache");
+  assertEquals(customBuilt.MEDIA_STUDIO_ONNX_THREADS, "4");
+  assertEquals(customBuilt.MEDIA_STUDIO_SHARP_CONCURRENCY, "2");
+});
+
+Deno.test("probeHardwareAcceleration requires R/W permission on MEDIA_STUDIO_VAAPI_DEVICE on Linux", async () => {
+  if (Deno.build.os !== "linux") return;
+  if (typeof Deno.uid === "function" && Deno.uid() === 0) return;
+
+  const temp = await Deno.makeTempDir({ prefix: "desktop-vaapi-perm-" });
+  const prevVaapiDevice = Deno.env.get("MEDIA_STUDIO_VAAPI_DEVICE");
+  try {
+    const fakeFfmpeg = join(temp, "fake-ffmpeg.sh");
+    await Deno.writeTextFile(
+      fakeFfmpeg,
+      "#!/usr/bin/env bash\necho ' V..... h264_vaapi           H.264/AVC (VAAPI)'\n",
+    );
+    await Deno.chmod(fakeFfmpeg, 0o755);
+
+    const fakeDevice = join(temp, "renderD128");
+    await Deno.writeTextFile(fakeDevice, "");
+    await Deno.chmod(fakeDevice, 0o000);
+    Deno.env.set("MEDIA_STUDIO_VAAPI_DEVICE", fakeDevice);
+
+    assertEquals(await probeHardwareAcceleration(fakeFfmpeg), "software");
+
+    await Deno.chmod(fakeDevice, 0o600);
+    assertEquals(await probeHardwareAcceleration(fakeFfmpeg), "vaapi");
+  } finally {
+    if (prevVaapiDevice === undefined) {
+      Deno.env.delete("MEDIA_STUDIO_VAAPI_DEVICE");
+    } else {
+      Deno.env.set("MEDIA_STUDIO_VAAPI_DEVICE", prevVaapiDevice);
+    }
+    await Deno.chmod(join(temp, "renderD128"), 0o600).catch(() => {});
+    await Deno.remove(temp, { recursive: true });
+  }
 });
