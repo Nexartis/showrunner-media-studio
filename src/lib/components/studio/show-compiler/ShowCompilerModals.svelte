@@ -591,12 +591,34 @@
 					{#if modal.data.wheel}
 						{@const pubRec = broadcastRecords[modal.data.compId]}
 						{@const pubMatchesMaster = Boolean(pubRec && pubRec.masterSha256 === modal.data.wheel.sha256)}
+						{@const attachFailed = Boolean(pubMatchesMaster && pubRec?.channelAttachStatus === 'failed')}
+						{@const attachRetryable = Boolean(attachFailed && pubRec?.channelAttachRetryable)}
+						{@const hlsReadyNeedsAttach = Boolean(
+							pubMatchesMaster &&
+								pubRec?.playlistId &&
+								pubRec?.hlsStatus === 'ready' &&
+								pubRec?.channelAttachStatus !== 'published'
+						)}
+						{@const attachTargetChannelId = selectedChannelId || pubRec?.channelId || ''}
 						<div class="wheel-box">
 							<div class="broadcast-pipeline-header">
 								<strong>End-to-End Broadcast Delivery</strong>
 								{#if pubRec && pubMatchesMaster}
-									<span class="badge" data-status={pubRec.phase === 'published_to_broadcaster' || pubRec.phase === 'ready_for_broadcast' ? 'complete' : pubRec.phase === 'failed' ? 'failed' : ''}>
-										{formatPublishPhase(pubRec.phase)}
+									<span
+										class="badge"
+										data-status={pubRec.phase === 'published_to_broadcaster'
+											? 'complete'
+											: attachFailed || pubRec.phase === 'failed'
+												? 'failed'
+												: pubRec.phase === 'ready_for_broadcast'
+													? 'complete'
+													: ''}
+									>
+										{attachRetryable
+											? 'Reconciling attach…'
+											: attachFailed
+												? 'Attach failed'
+												: formatPublishPhase(pubRec.phase)}
 									</span>
 								{:else}
 									<span class="badge">Master ready for upload</span>
@@ -611,7 +633,13 @@
 									5. HLS {pubMatchesMaster && pubRec?.hlsPercent !== null && pubRec?.hlsPercent !== undefined ? `(${pubRec.hlsPercent}%)` : ''}
 								</span>
 								<span class="pipe-step" class:done={Boolean(pubMatchesMaster && pubRec?.channelAttachStatus === 'published')}>
-									6. Broadcaster {pubMatchesMaster && pubRec?.channelAttachStatus === 'deferred_pending_hls' ? '(queued)' : ''}
+									6. Broadcaster {pubMatchesMaster && pubRec?.channelAttachStatus === 'deferred_pending_hls'
+										? '(queued)'
+										: attachRetryable
+											? '(reconciling)'
+											: attachFailed
+												? '(failed)'
+												: ''}
 								</span>
 							</div>
 							{#if pubRec && pubMatchesMaster}
@@ -620,7 +648,9 @@
 									{#if pubRec.hlsStageLabel} · HLS: {pubRec.hlsStageLabel}{pubRec.hlsEtaLabel ? ` (${pubRec.hlsEtaLabel})` : ''}{/if}
 								</p>
 								{#if pubRec.error}
-									<p class="error-note" role="alert">{pubRec.error}</p>
+									<p class="error-note" role={attachRetryable ? 'status' : 'alert'}>
+										{pubRec.error}{#if attachRetryable} Studio is reconciling automatically in the background — no re-upload needed.{/if}
+									</p>
 								{/if}
 								{#if pubRec.playlistDid || pubRec.wheelContentDid}
 									<div class="meta-line">
@@ -650,10 +680,27 @@
 								</label>
 							</div>
 							<div class="dialog-actions left">
-								{#if onPublishToBroadcast}
+								{#if hlsReadyNeedsAttach && attachTargetChannelId && onAttachChannel}
 									<button
 										type="button"
 										class="btn-primary"
+										disabled={busy}
+										onclick={() => {
+											const ch = broadcastChannels.find((c) => c.id === attachTargetChannelId);
+											void onAttachChannel?.(
+												modal.data.compId,
+												attachTargetChannelId,
+												ch?.name ?? pubRec?.channelName ?? null
+											);
+										}}
+									>
+										{attachFailed ? 'Reconcile & Retry Channel Attach' : 'Attach Channel Now'}
+									</button>
+								{/if}
+								{#if onPublishToBroadcast}
+									<button
+										type="button"
+										class={hlsReadyNeedsAttach ? 'btn-ghost' : 'btn-primary'}
 										disabled={busy || Boolean(pubMatchesMaster && pubRec && !['failed', 'ready_for_broadcast', 'published_to_broadcaster', 'encoding_hls', 'idle'].includes(pubRec.phase))}
 										onclick={() => {
 											const ch = broadcastChannels.find((c) => c.id === selectedChannelId);
@@ -678,14 +725,18 @@
 										Refresh HLS status
 									</button>
 								{/if}
-								{#if pubMatchesMaster && pubRec?.playlistId && selectedChannelId && pubRec.channelAttachStatus !== 'published' && onAttachChannel}
+								{#if !hlsReadyNeedsAttach && pubMatchesMaster && pubRec?.playlistId && attachTargetChannelId && pubRec.channelAttachStatus !== 'published' && onAttachChannel}
 									<button
 										type="button"
 										class="btn-ghost"
 										disabled={busy}
 										onclick={() => {
-											const ch = broadcastChannels.find((c) => c.id === selectedChannelId);
-											void onAttachChannel?.(modal.data.compId, selectedChannelId, ch?.name ?? null);
+											const ch = broadcastChannels.find((c) => c.id === attachTargetChannelId);
+											void onAttachChannel?.(
+												modal.data.compId,
+												attachTargetChannelId,
+												ch?.name ?? pubRec?.channelName ?? null
+											);
 										}}
 									>
 										Attach channel now

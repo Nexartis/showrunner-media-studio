@@ -201,11 +201,11 @@ try {
 		commitSha,
 		license: 'MIT',
 		licenseSummary:
-			'Proprietary software owned by Nexartis, LLC. Authorized for download, local development, and internal production use by licensed Showrunners and active team members only. No public redistribution.',
+			'Open-source software licensed under the MIT License (Copyright (c) 2026 Nexartis, LLC). See LICENSE and THIRD-PARTY-NOTICES.md.',
 		notes:
 			opts.notes ||
 			existingManifest?.notes ||
-			'Cross-platform macOS Apple Silicon & Omarchy Linux ARM64/x86_64 desktop workstation + offline-buildable Proprietary Source Kit with Co-Drive Self-Evolution.',
+			'Cross-platform macOS Apple Silicon, Windows 11, and Linux/Omarchy desktop workstation + reproducible MIT source archive.',
 		publishedAt: new Date().toISOString(),
 		artifacts: mergedArtifacts
 	};

@@ -33,13 +33,15 @@ import {
 import { invalidateExternalDriveCache } from '$lib/server/show-compiler/external-drive';
 import {
 	listStorageLocationStatusesAsync,
-	readMountTableAsync,
-	reconnectNasStorageLocation
+	openMacPrivacyFilesSettings,
+	readMountTableAsync
 } from '$lib/server/storage-locations';
+import { getDataStoreManager } from '$lib/server/data-store-manager';
 import {
 	getWorkingStorageDiagnostics,
 	getWorkingStorageLastErrorCode,
 	isWorkingStorageCheckTimedOut,
+	TRANSIENT_STORAGE_ERROR_CODES,
 	workingStorageAvailable,
 	workingStorageStatus
 } from '$lib/server/working-storage';
@@ -52,6 +54,7 @@ type ReadinessStatus = 'ok' | 'warn' | 'action_required';
 
 type ReadinessActionKind =
 	| 'reconnect_storage'
+	| 'open_privacy_settings'
 	| 'open_storage'
 	| 'connect_showrunner'
 	| 'refresh_showrunner'
@@ -95,7 +98,8 @@ interface ReadinessStorageSnapshot {
 	label: string;
 	kind: 'local' | 'external' | 'nas';
 	online: boolean;
-	status: 'online' | 'warming_up' | 'permission_required' | 'offline' | 'restart_pending';
+	status: 'online' | 'warming_up' | 'reconnecting' | 'permission_required' | 'offline' | 'restart_pending';
+	retryAfterMs?: number | null;
 	totalBytes: number | null;
 	freeBytes: number | null;
 	usedBytes: number | null;
@@ -313,14 +317,21 @@ async function buildReadinessReport(platformEnv?: Record<string, unknown>): Prom
 			const mountedButUnreadable = Boolean(loc?.online);
 			const timedOut = !ws.online && mountedButUnreadable && isWorkingStorageCheckTimedOut();
 			const errorCode = !ws.online && mountedButUnreadable ? getWorkingStorageLastErrorCode() : null;
-			const transientIo = Boolean(
-				errorCode &&
-					new Set(['EMFILE', 'ENFILE', 'EIO', 'ESTALE', 'EBUSY', 'EAGAIN', 'ETIMEDOUT']).has(
-						errorCode
-					)
-			);
+			const transientIo = Boolean(errorCode && TRANSIENT_STORAGE_ERROR_CODES.has(errorCode));
 			const permissionDenied = Boolean(errorCode === 'EACCES' || errorCode === 'EPERM');
 			const isMac = typeof process !== 'undefined' && process.platform === 'darwin';
+			const dsmSnap = getDataStoreManager().getSnapshot();
+			const autoReconnectingNas = Boolean(
+				!ws.online &&
+					!mountedButUnreadable &&
+					loc &&
+					loc.kind === 'nas' &&
+					loc.smbUrl &&
+					dsmSnap.state === 'reconnecting'
+			);
+			const dsmPermissionBlocked = Boolean(
+				!ws.online && !mountedButUnreadable && dsmSnap.state === 'permission_required'
+			);
 
 			storageSnapshot = {
 				mode: 'custom_working_storage',
@@ -333,9 +344,12 @@ async function buildReadinessReport(platformEnv?: Record<string, unknown>): Prom
 						: 'online'
 					: timedOut || transientIo
 						? 'warming_up'
-						: mountedButUnreadable && isMac && permissionDenied
-							? 'permission_required'
-							: 'offline',
+						: autoReconnectingNas
+							? 'reconnecting'
+							: (mountedButUnreadable && isMac && permissionDenied) || dsmPermissionBlocked
+								? 'permission_required'
+								: 'offline',
+				retryAfterMs: ws.online ? null : (dsmSnap.retryAfterMs ?? null),
 				totalBytes: loc?.totalBytes ?? null,
 				freeBytes: loc?.freeBytes ?? null,
 				usedBytes: loc?.usedBytes ?? null,
@@ -389,32 +403,40 @@ async function buildReadinessReport(platformEnv?: Record<string, unknown>): Prom
 					id: 'working_storage',
 					title: 'Working storage',
 					required: true,
-					status: timedOut || transientIo ? 'warn' : 'action_required',
+					status: timedOut || transientIo || autoReconnectingNas ? 'warn' : 'action_required',
 					summary: timedOut
 						? `${loc!.label} is busy right now (storage check timed out).`
 						: transientIo
 							? `${loc!.label} is mounted, but temporarily hit a file-system error (${errorCode}).`
-							: mountedButUnreadable
-								? isMac && permissionDenied
-									? `${loc!.label} is mounted, but macOS has not granted Studio access yet.`
-									: `${loc!.label} is mounted, but the Studio workspace marker could not be verified.`
-								: `${loc?.label ?? 'Selected working storage'} is offline.`,
+							: autoReconnectingNas
+								? `Reconnecting to ${loc!.label} automatically…`
+								: mountedButUnreadable
+									? isMac && permissionDenied
+										? `${loc!.label} is mounted, but macOS has not granted Studio access yet.`
+										: `${loc!.label} is mounted, but the Studio workspace marker could not be verified.`
+									: `${loc?.label ?? 'Selected working storage'} is offline.`,
 					detail: timedOut
 						? `The drive is mounted, likely saturated by an active render, copy, or macOS permission dialog. Studio will automatically retry and clear once ready.`
 						: transientIo
 							? `The share is mounted, but a transient I/O or open-file limit error (${errorCode}) interrupted verification — typically caused by another heavy backup or scan sharing the same SMB session. Studio will retry automatically.`
-							: mountedButUnreadable
-								? isMac && permissionDenied
-									? `Click Allow on the macOS prompt for Showrunner Media Studio to access network or removable volumes (or enable it under System Settings → Privacy & Security → Files & Folders), then click Re-check all.`
-									: `Verify read/write access and the workspace marker on ${loc?.label ?? 'working storage'}, then click Re-check all.`
-								: 'Reconnect the drive or NAS share so media reads and renders can resume.',
+							: autoReconnectingNas
+								? `Studio's Data Store Manager is automatically remounting the NAS share in the background and will restore your workspace as soon as it responds.`
+								: mountedButUnreadable
+									? isMac && permissionDenied
+										? `Click Allow on the macOS prompt for Showrunner Media Studio to access network or removable volumes (or enable it under System Settings → Privacy & Security → Files & Folders), then click Re-check all.`
+										: `Verify read/write access and the workspace marker on ${loc?.label ?? 'working storage'}, then click Re-check all.`
+									: 'Reconnect the drive or NAS share so media reads and renders can resume.',
 					action:
-						!mountedButUnreadable && loc && loc.kind === 'nas' && loc.smbUrl
-							? { kind: 'reconnect_storage', label: 'Reconnect drive', storageId: loc.id }
-							: { kind: 'open_storage', label: 'Open Storage settings' },
-					...(!mountedButUnreadable && loc && loc.kind === 'nas' && loc.smbUrl
+						isMac && ((mountedButUnreadable && permissionDenied) || dsmPermissionBlocked)
+							? { kind: 'open_privacy_settings', label: 'Open macOS Privacy Settings' }
+							: !mountedButUnreadable && loc && loc.kind === 'nas' && loc.smbUrl
+								? { kind: 'reconnect_storage', label: 'Reconnect drive', storageId: loc.id }
+								: { kind: 'open_storage', label: 'Open Storage settings' },
+					...(isMac && ((mountedButUnreadable && permissionDenied) || dsmPermissionBlocked)
 						? { secondaryAction: { kind: 'open_storage', label: 'Storage settings' } }
-						: {})
+						: !mountedButUnreadable && loc && loc.kind === 'nas' && loc.smbUrl
+							? { secondaryAction: { kind: 'open_storage', label: 'Storage settings' } }
+							: {})
 				});
 			} else if (ws.restartRequired) {
 				checks.push({
@@ -690,12 +712,25 @@ export const POST: RequestHandler = async (event) => {
 	const action = typeof body.action === 'string' ? body.action.trim() : 'repair';
 	const platformEnv = event.platform?.env as Record<string, unknown> | undefined;
 
+	if (action === 'open_privacy_settings') {
+		const opened = await openMacPrivacyFilesSettings();
+		const report = await buildReadinessReport(platformEnv);
+		return json(
+			{
+				...report,
+				ok: opened.ok,
+				message: opened.message
+			},
+			{ status: opened.ok ? 200 : 400, headers: NO_STORE }
+		);
+	}
+
 	if (action === 'reconnect_storage') {
 		const storageId = typeof body.storageId === 'string' ? body.storageId.trim() : '';
 		if (!storageId) {
 			return localApiError('storage_id_required', 400, 'Storage location id is required.');
 		}
-		const reconnect = await reconnectNasStorageLocation(storageId);
+		const reconnect = await getDataStoreManager().reconnectNow(storageId, { userInitiated: true });
 		invalidateExternalDriveCache();
 		const report = await buildReadinessReport(platformEnv);
 		return json(
@@ -734,7 +769,13 @@ export const POST: RequestHandler = async (event) => {
 			);
 		}
 
-		const storageOnline = await workingStorageAvailable().catch(() => false);
+		let storageOnline = await workingStorageAvailable().catch(() => false);
+		if (!storageOnline) {
+			const recovered = await getDataStoreManager()
+				.ensureOnline({ allowAutoMount: true })
+				.catch(() => null);
+			storageOnline = Boolean(recovered?.online);
+		}
 		let repair: CatalogRepairResult | null = null;
 		if (storageOnline) {
 			const outDir = resolveShowCompilerOutDir(runtimeMap(platformEnv));

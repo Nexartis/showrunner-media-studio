@@ -280,6 +280,19 @@ export class ShowrunnerDownloadManager {
 	private readonly runningIds = new Set<string>();
 	private readonly completionListeners = new Set<(job: ShowrunnerDownloadJob) => void>();
 	private lastJournalWriteMs = 0;
+	private foregroundDeferred = false;
+
+	setForegroundDeferred(deferred: boolean): void {
+		const changed = this.foregroundDeferred !== deferred;
+		this.foregroundDeferred = deferred;
+		if (changed && !deferred) {
+			this.pumpQueue();
+		}
+	}
+
+	isForegroundDeferred(): boolean {
+		return this.foregroundDeferred;
+	}
 
 	onJobCompleted(listener: (job: ShowrunnerDownloadJob) => void): () => void {
 		this.completionListeners.add(listener);
@@ -849,6 +862,7 @@ export class ShowrunnerDownloadManager {
 	}
 
 	private pumpQueue(): void {
+		if (this.foregroundDeferred) return;
 		if (this.runningIds.size >= this.maxConcurrent || !this.jobs.some((j) => j.status === 'queued'))
 			return;
 		if (!process.env.MEDIA_STUDIO_WORKING_STORAGE) return this.startQueuedJobs();

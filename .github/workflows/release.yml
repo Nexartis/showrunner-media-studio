@@ -46,9 +46,17 @@ jobs:
 
       - name: Resolve desktop release platforms
         id: plan
+        env:
+          HAS_APPLE_SIGNING: ${{ secrets.APPLE_SIGNING_IDENTITY != '' && secrets.APPLE_NOTARY_PROFILE != '' }}
         run: |
-          # Only 1.1.0 ships in two stages. Later releases require the signed Mac build again.
-          node -e "console.log('defer_macos=' + (require('./package.json').version === '1.1.0'))" >> "$GITHUB_OUTPUT"
+          # Build signed & notarized macOS DMG automatically whenever Apple Developer ID
+          # credentials are configured in repository secrets; otherwise defer macOS DMG
+          # cleanly so Source ZIP, Linux (x64/arm64), and Windows (x64) ship without blocking.
+          if [[ "${HAS_APPLE_SIGNING}" == "true" ]]; then
+            echo "defer_macos=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "defer_macos=true" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Verify release tag matches package.json version
         if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.tag != '')

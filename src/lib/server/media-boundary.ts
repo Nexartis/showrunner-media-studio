@@ -189,6 +189,43 @@ export function existingMediaFilename(path: string): string {
 }
 
 /**
+ * Resolve a path against the nearest existing ancestor's realpath so symlinked
+ * parent directories are canonicalized even when the target leaf does not exist.
+ */
+function canonicalizeWithExistingAncestor(target: string): string {
+	const absolute = resolve(target);
+	if (existsSync(absolute)) return canonicalize(absolute);
+	const trailing: string[] = [];
+	let current = absolute;
+	while (!existsSync(current)) {
+		const parent = dirname(current);
+		if (parent === current) break;
+		trailing.unshift(basename(current));
+		current = parent;
+	}
+	const canonicalAncestor = existsSync(current) ? canonicalize(current) : current;
+	return trailing.length > 0 ? join(canonicalAncestor, ...trailing) : canonicalAncestor;
+}
+
+/**
+ * Check whether a candidate path (existing or non-existent) lies inside at least
+ * one configured media root and carries no forbidden path segments/filenames.
+ * Resolving the nearest existing ancestor prevents symlinked-directory escapes
+ * and avoids leaking file existence outside the boundary or for forbidden paths.
+ */
+export function isPathWithinMediaBoundary(candidatePath: string, roots: string[]): boolean {
+	const resolvedTarget = canonicalizeWithExistingAncestor(existingMediaFilename(resolve(candidatePath)));
+	if (hasForbiddenShape(resolvedTarget)) return false;
+	for (const root of roots) {
+		const rel = relative(canonicalize(root), resolvedTarget);
+		if (rel === '' || (!rel.startsWith('..') && !isAbsolute(rel))) {
+			return true;
+		}
+	}
+	return false;
+}
+
+/**
  * Decide whether a request may touch `candidatePath`.
  *
  * Symlink-aware: both the candidate and every root are canonicalised before

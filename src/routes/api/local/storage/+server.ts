@@ -4,13 +4,14 @@
 import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import { invalidateExternalDriveCache } from '$lib/server/show-compiler/external-drive';
+import { getDataStoreManager } from '$lib/server/data-store-manager';
 import {
 	addOrUpdateStorageLocation,
 	discoverMountedVolumesAsync,
 	listStorageLocationStatusesAsync,
+	openMacPrivacyFilesSettings,
 	openNativeSmbConnectDialog,
 	readMountTableAsync,
-	reconnectNasStorageLocation,
 	removeStorageLocationById,
 	STORAGE_ROLE_CATALOG,
 	updateStorageLocationById,
@@ -27,7 +28,7 @@ async function storageStateResponse(extra: Record<string, unknown> = {}, status 
 	const [locations, discoveredVolumes, workingStorage] = await Promise.all([
 		listStorageLocationStatusesAsync(mounts),
 		discoverMountedVolumesAsync(mounts),
-		workingStorageStatus()
+		workingStorageStatus(mounts)
 	]);
 	return json(
 		{
@@ -123,10 +124,10 @@ export const POST: RequestHandler = async (event) => {
 	if (action === 'reconnect') {
 		const id = typeof body.id === 'string' ? body.id.trim() : '';
 		if (!id) return localApiError('storage_id_required', 400, 'Storage id is required.');
-		const res = await reconnectNasStorageLocation(id);
+		const res = await getDataStoreManager().reconnectNow(id, { userInitiated: true });
 		invalidateExternalDriveCache();
 		return storageStateResponse(
-			{ ok: res.ok, message: res.message, location: res.location },
+			{ ok: res.ok, message: res.message, snapshot: res.snapshot },
 			res.ok ? 200 : 502
 		);
 	}
@@ -139,6 +140,11 @@ export const POST: RequestHandler = async (event) => {
 					? body.smbUrl
 					: '';
 		const res = await openNativeSmbConnectDialog(target);
+		return json(res, { status: res.ok ? 200 : 400, headers: NO_STORE });
+	}
+
+	if (action === 'open_privacy_settings') {
+		const res = await openMacPrivacyFilesSettings();
 		return json(res, { status: res.ok ? 200 : 400, headers: NO_STORE });
 	}
 

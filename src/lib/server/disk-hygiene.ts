@@ -574,10 +574,25 @@ function collectProtectedCompilationPaths(outDir: string): Set<string> | null {
 			}>;
 		};
 		const catalog = JSON.parse(readFileSync(catalogPath, 'utf8')) as {
-			items?: Array<{ id?: string; path?: string; browserPreview?: { path?: string } | null }>;
+			items?: Array<{
+				id?: string;
+				path?: string;
+				contentDid?: string;
+				mediaDid?: string;
+				browserPreview?: { path?: string } | null;
+			}>;
 		};
 		if (!Array.isArray(state.comps) || !Array.isArray(catalog.items)) return null;
-		const byId = new Map<string, { path?: string; browserPreview?: { path?: string } | null }>();
+		const byId = new Map<
+			string,
+			{
+				id?: string;
+				path?: string;
+				contentDid?: string;
+				mediaDid?: string;
+				browserPreview?: { path?: string } | null;
+			}
+		>();
 		for (const item of catalog.items ?? []) {
 			if (item?.id) byId.set(item.id, item);
 		}
@@ -600,6 +615,17 @@ function collectProtectedCompilationPaths(outDir: string): Set<string> | null {
 				if (catItem.path) protectedPaths.add(canonicalPathKey(catItem.path));
 				if (catItem?.browserPreview?.path)
 					protectedPaths.add(canonicalPathKey(catItem.browserPreview.path));
+				// Also protect deterministic hydrated cache file for cloud-backed items even if path temporarily points elsewhere
+				if (catItem.id && (catItem.contentDid || catItem.mediaDid)) {
+					const safeKey = createHash('sha256')
+						.update(
+							`${String(catItem.contentDid || '')}:${String(catItem.mediaDid || '')}:${String(catItem.id)}`
+						)
+						.digest('hex');
+					protectedPaths.add(
+						canonicalPathKey(join(outDir, 'showrunner-cache', `${safeKey}-hydrated.mp4`))
+					);
+				}
 			}
 		}
 		return protectedPaths;

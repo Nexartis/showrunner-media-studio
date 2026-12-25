@@ -6,9 +6,23 @@ import { createReadStream, existsSync, statSync } from 'node:fs';
 import { extname, isAbsolute, resolve } from 'node:path';
 import { Readable } from 'node:stream';
 import type { RequestHandler } from './$types';
-import { listBrandingReviews, resolveIncomingRoot } from '$lib/server/branding-service';
+import {
+	getBrandingMediaCacheEpoch,
+	listBrandingReviews,
+	resolveIncomingRoot
+} from '$lib/server/branding-service';
 import { checkContainment, resolveMediaRoots } from '$lib/server/media-boundary';
+import { TRANSIENT_STORAGE_ERROR_CODES } from '$lib/server/working-storage';
 import { localApiError, requireLocalControlPlane } from '../../local/_control-plane';
+
+// Short-lived media path cache keyed by epoch+root+sha+variant+expectedRender so HTML5 <video>
+// multi-range requests resolve in <1ms without re-scanning the entire SMB intake folder,
+// while any rebrand/save/promote immediately invalidates via the shared epoch.
+const MEDIA_TARGET_CACHE_TTL_MS = 5_000;
+const mediaTargetCache = new Map<
+	string,
+	{ at: number; canonical: string; renderId: string | null }
+>();
 
 function contentTypeFor(filePath: string): string {
 	switch (extname(filePath).toLowerCase()) {
@@ -34,41 +48,91 @@ export const GET: RequestHandler = async (event) => {
 	}
 
 	const runtime = { ...env, ...(event.platform?.env ?? {}) } as Record<string, unknown>;
-	const list = listBrandingReviews(runtime);
-	const item = list.items.find((entry) => entry.sourceSha256 === sha);
-	if (!item) {
-		return localApiError('branding_media_not_found', 404, 'No incoming branding item matches that SHA.');
-	}
-
-	const targetPath = variant === 'branded' ? item.brandedPath : item.filePath;
-	const expected = event.url.searchParams.get('render');
-	if (!targetPath || (variant === 'branded' && expected && item.renderId !== expected)) {
-		return localApiError('branding_preview_changed', 409, 'Refresh the current branded preview.');
-	}
 	const mediaRoots = resolveMediaRoots(runtime);
 	const root = resolveIncomingRoot(mediaRoots);
-	const absPath = isAbsolute(targetPath) ? targetPath : resolve(root, targetPath);
-	const containment = checkContainment(absPath, [...mediaRoots.roots, root]);
-	if (!containment.allowed || !containment.canonical || !existsSync(containment.canonical)) {
-		return localApiError('branding_media_unavailable', 404, 'Media file is not available on disk.');
+	const expected = event.url.searchParams.get('render');
+	const cacheKey = `${getBrandingMediaCacheEpoch()}|${root}|${sha}|${variant}|${expected ?? ''}`;
+	const cached = mediaTargetCache.get(cacheKey);
+	let canonical: string;
+	if (cached && Date.now() - cached.at < MEDIA_TARGET_CACHE_TTL_MS && existsSync(cached.canonical)) {
+		canonical = cached.canonical;
+	} else {
+		const list = listBrandingReviews(runtime);
+		const item = list.items.find((entry) => entry.sourceSha256 === sha);
+		if (!item) {
+			return localApiError('branding_media_not_found', 404, 'No incoming branding item matches that SHA.');
+		}
+		const targetPath = variant === 'branded' ? item.brandedPath : item.filePath;
+		if (!targetPath || (variant === 'branded' && expected && item.renderId !== expected)) {
+			mediaTargetCache.delete(cacheKey);
+			return localApiError('branding_preview_changed', 409, 'Refresh the current branded preview.');
+		}
+		const absPath = isAbsolute(targetPath) ? targetPath : resolve(root, targetPath);
+		const containment = checkContainment(absPath, [...mediaRoots.roots, root]);
+		if (!containment.allowed || !containment.canonical || !existsSync(containment.canonical)) {
+			mediaTargetCache.delete(cacheKey);
+			return localApiError('branding_media_unavailable', 404, 'Media file is not available on disk.');
+		}
+		canonical = containment.canonical;
+		if (mediaTargetCache.size > 256) {
+			const oldest = mediaTargetCache.keys().next().value;
+			if (oldest !== undefined) mediaTargetCache.delete(oldest);
+		}
+		mediaTargetCache.set(cacheKey, {
+			at: Date.now(),
+			canonical,
+			renderId: item.renderId ?? null
+		});
 	}
 
-	const canonical = containment.canonical;
-	const stat = statSync(canonical);
-	const total = stat.size;
+	let total: number;
+	try {
+		total = statSync(canonical).size;
+	} catch (err) {
+		mediaTargetCache.delete(cacheKey);
+		const code = (err as NodeJS.ErrnoException)?.code;
+		if (code === 'ENOENT') {
+			return localApiError('branding_media_unavailable', 404, 'Media file is not available on disk.');
+		}
+		if (code && TRANSIENT_STORAGE_ERROR_CODES.has(code)) {
+			return Response.json(
+				{
+					ok: false,
+					error: 'working_storage_offline',
+					message: 'Working storage is temporarily busy while reading media.'
+				},
+				{ status: 503, headers: { 'cache-control': 'no-store', 'retry-after': '2' } }
+			);
+		}
+		return localApiError('branding_media_stat_failed', 500, 'Could not inspect media file on disk.');
+	}
 	const mime = contentTypeFor(canonical);
 	const rangeHeader = event.request.headers.get('range');
 
 	if (rangeHeader) {
 		const match = /^bytes=(\d*)-(\d*)$/u.exec(rangeHeader.trim());
-		if (!match) {
+		if (!match || (!match[1] && !match[2])) {
 			return new Response(null, {
 				status: 416,
 				headers: { 'content-range': `bytes */${total}` }
 			});
 		}
-		const start = match[1] ? Number(match[1]) : Math.max(0, total - Number(match[2] || 0));
-		const end = match[2] ? Math.min(total - 1, Number(match[2])) : total - 1;
+		let start: number;
+		let end: number;
+		if (!match[1]) {
+			const suffixLen = Number(match[2]);
+			if (!Number.isFinite(suffixLen) || suffixLen <= 0) {
+				return new Response(null, {
+					status: 416,
+					headers: { 'content-range': `bytes */${total}` }
+				});
+			}
+			start = Math.max(0, total - suffixLen);
+			end = total - 1;
+		} else {
+			start = Number(match[1]);
+			end = match[2] ? Math.min(total - 1, Number(match[2])) : total - 1;
+		}
 		if (!Number.isFinite(start) || !Number.isFinite(end) || start > end || start >= total) {
 			return new Response(null, {
 				status: 416,

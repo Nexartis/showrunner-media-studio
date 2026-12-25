@@ -1658,6 +1658,11 @@
 				onConnectionRefreshed={() => void probeDesktopConnection(true)}
 				onReportChange={(next) => (sharedReadinessReport = next)}
 				onStatusRecovered={() => {
+					healthAbort?.abort();
+					healthAbort = new AbortController();
+					void probeHealth(healthAbort.signal);
+					void probeDesktopConnection(true);
+					void probeDesktopDownloads();
 					window.dispatchEvent(
 						new CustomEvent('agent-os:ui-command', {
 							detail: { type: 'refresh_station', payload: { station: currentStation } }

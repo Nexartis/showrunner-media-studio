@@ -212,6 +212,10 @@ export function sanitizeSmbUrl(rawUrl: unknown): string | null {
 	if (typeof rawUrl !== 'string') return null;
 	const trimmed = rawUrl.trim();
 	if (!trimmed) return null;
+	for (let i = 0; i < trimmed.length; i += 1) {
+		const code = trimmed.charCodeAt(i);
+		if (code <= 0x1f || code === 0x7f) return null;
+	}
 	try {
 		const parsed = new URL(trimmed);
 		if (parsed.protocol !== 'smb:' || !parsed.hostname) return null;
@@ -354,17 +358,55 @@ function readMountTableSync(): Map<string, MountEntry> {
 	}
 }
 
-export async function readMountTableAsync(): Promise<Map<string, MountEntry>> {
-	try {
-		const { stdout } = await execFileAsync('mount', [], {
-			encoding: 'utf8',
-			timeout: 3000,
-			killSignal: 'SIGKILL'
-		});
-		return parseMountOutput(stdout);
-	} catch {
-		return new Map();
+let mountTableCache: { at: number; table: Map<string, MountEntry> } | null = null;
+let mountTableInFlight: Promise<Map<string, MountEntry>> | null = null;
+let lastMountTableTimedOut = false;
+const MOUNT_TABLE_CACHE_TTL_MS = 3_500;
+
+export function isLastMountTableTimedOut(): boolean {
+	return lastMountTableTimedOut;
+}
+
+export function invalidateMountTableCache(): void {
+	mountTableCache = null;
+	lastMountTableTimedOut = false;
+	capacityCache.clear();
+}
+
+export async function readMountTableAsync(options?: {
+	bypassCache?: boolean;
+}): Promise<Map<string, MountEntry>> {
+	const now = Date.now();
+	if (
+		!options?.bypassCache &&
+		mountTableCache &&
+		now - mountTableCache.at < MOUNT_TABLE_CACHE_TTL_MS
+	) {
+		return mountTableCache.table;
 	}
+	if (!options?.bypassCache && mountTableInFlight) {
+		return mountTableInFlight;
+	}
+	const run = (async () => {
+		try {
+			const { stdout } = await execFileAsync('mount', [], {
+				encoding: 'utf8',
+				timeout: 3000,
+				killSignal: 'SIGKILL'
+			});
+			const table = parseMountOutput(stdout);
+			mountTableCache = { at: Date.now(), table };
+			lastMountTableTimedOut = false;
+			return table;
+		} catch {
+			lastMountTableTimedOut = true;
+			return mountTableCache?.table ?? new Map();
+		}
+	})().finally(() => {
+		if (mountTableInFlight === run) mountTableInFlight = null;
+	});
+	mountTableInFlight = run;
+	return run;
 }
 
 /**
@@ -402,6 +444,21 @@ export function isStoragePathMounted(
 	return existsSync(resolved);
 }
 
+const capacityCache = new Map<
+	string,
+	{
+		at: number;
+		result: {
+			online: boolean;
+			totalBytes: number | null;
+			freeBytes: number | null;
+			usedBytes: number | null;
+			usedPercent: number | null;
+		};
+	}
+>();
+const CAPACITY_CACHE_TTL_MS = 10_000;
+
 async function statCapacityAsync(
 	targetPath: string,
 	mounts: Map<string, MountEntry>
@@ -425,7 +482,18 @@ async function statCapacityAsync(
 	// so a slow/sleeping SMB share or macOS TCC dialog can NEVER block Node's main thread or libuv pool.
 	if (resolved.startsWith('/Volumes/')) {
 		const mountMatch = findMountForPath(resolved, mounts);
-		if (!mountMatch) return offline;
+		if (!mountMatch) {
+			for (const key of capacityCache.keys()) {
+				if (resolved === key || resolved.startsWith(`${key}/`) || key.startsWith(`${resolved}/`)) {
+					capacityCache.delete(key);
+				}
+			}
+			return offline;
+		}
+		const cached = capacityCache.get(mountMatch.mountPoint);
+		if (cached && Date.now() - cached.at < CAPACITY_CACHE_TTL_MS) {
+			return cached.result;
+		}
 		try {
 			const { stdout } = await execFileAsync('df', ['-k', mountMatch.mountPoint], {
 				timeout: 2500,
@@ -446,7 +514,9 @@ async function statCapacityAsync(
 					const usedBytes = Number(parts[blocksIdx + 1]) * 1024;
 					const freeBytes = Number(parts[blocksIdx + 2]) * 1024;
 					const usedPercent = totalBytes > 0 ? Math.round((usedBytes / totalBytes) * 100) : null;
-					return { online: true, totalBytes, freeBytes, usedBytes, usedPercent };
+					const result = { online: true, totalBytes, freeBytes, usedBytes, usedPercent };
+					capacityCache.set(mountMatch.mountPoint, { at: Date.now(), result });
+					return result;
 				}
 			}
 		} catch {
@@ -669,50 +739,88 @@ export function getPrimaryStoragePathForRole(
 	return matches.length > 0 ? matches[0]!.path : null;
 }
 
+const reconnectInFlightById = new Map<
+	string,
+	Promise<{ ok: boolean; message: string; permissionRequired?: boolean; location?: StorageLocationStatus }>
+>();
+
+function isMacPermissionOrCancelError(message: string): boolean {
+	return /\(-128\)|\(-1743\)|\(-1719\)|user canceled|not authorized to send apple events|operation not permitted/iu.test(
+		message
+	);
+}
+
 export async function reconnectNasStorageLocation(
 	id: string
-): Promise<{ ok: boolean; message: string; location?: StorageLocationStatus }> {
-	const existing = readStorageLocations();
-	const loc = existing.find((item) => item.id === id);
-	if (!loc) return { ok: false, message: `Storage location not found: ${id}` };
-	const beforeMounts = await readMountTableAsync();
-	if (isStoragePathMounted(loc.path, beforeMounts)) {
-		return {
-			ok: true,
-			message: `${loc.label} is already connected.`,
-			location: { ...loc, ...(await statCapacityAsync(loc.path, beforeMounts)) }
-		};
-	}
-	if (!loc.smbUrl) {
-		return { ok: false, message: `${loc.label} has no SMB URL configured for auto-reconnect.` };
-	}
-	if (process.platform !== 'darwin') {
-		return { ok: false, message: 'Automatic SMB reconnect is currently supported on macOS.' };
-	}
-	try {
-		const escaped = loc.smbUrl.replace(/["\\]/gu, '\\$&');
-		await execFileAsync('osascript', ['-e', `mount volume "${escaped}"`], {
-			timeout: 30_000,
-			killSignal: 'SIGKILL'
-		});
-		const afterMounts = await readMountTableAsync();
-		const status: StorageLocationStatus = {
-			...loc,
-			...(await statCapacityAsync(loc.path, afterMounts))
-		};
-		return {
-			ok: status.online,
-			message: status.online
-				? `Mounted ${loc.label}.`
-				: `Mount command completed, waiting for ${loc.path}.`,
-			location: status
-		};
-	} catch (err) {
-		return {
-			ok: false,
-			message: err instanceof Error ? err.message : 'Failed to reconnect SMB share.'
-		};
-	}
+): Promise<{
+	ok: boolean;
+	message: string;
+	permissionRequired?: boolean;
+	location?: StorageLocationStatus;
+}> {
+	const existingOp = reconnectInFlightById.get(id);
+	if (existingOp) return existingOp;
+	const op = (async () => {
+		const existing = readStorageLocations();
+		const loc = existing.find((item) => item.id === id);
+		if (!loc) return { ok: false, message: `Storage location not found: ${id}` };
+		const beforeMounts = await readMountTableAsync({ bypassCache: true });
+		if (isStoragePathMounted(loc.path, beforeMounts)) {
+			return {
+				ok: true,
+				message: `${loc.label} is already connected.`,
+				location: { ...loc, ...(await statCapacityAsync(loc.path, beforeMounts)) }
+			};
+		}
+		const safeSmbUrl = sanitizeSmbUrl(loc.smbUrl);
+		if (!safeSmbUrl) {
+			return { ok: false, message: `${loc.label} has no valid SMB URL configured for auto-reconnect.` };
+		}
+		const sharePath = new URL(safeSmbUrl).pathname.replace(/^\/+|\/+$/gu, '');
+		if (!sharePath) {
+			return {
+				ok: false,
+				message: `${loc.label} SMB URL must include a share name (e.g. smb://nas.local/ShareName).`
+			};
+		}
+		if (process.platform !== 'darwin') {
+			return { ok: false, message: 'Automatic SMB reconnect is currently supported on macOS.' };
+		}
+		try {
+			await execFileAsync(
+				'osascript',
+				['-e', 'on run argv', '-e', 'mount volume (item 1 of argv)', '-e', 'end run', '--', safeSmbUrl],
+				{
+					timeout: 30_000,
+					killSignal: 'SIGKILL'
+				}
+			);
+			invalidateMountTableCache();
+			const afterMounts = await readMountTableAsync({ bypassCache: true });
+			const status: StorageLocationStatus = {
+				...loc,
+				...(await statCapacityAsync(loc.path, afterMounts))
+			};
+			return {
+				ok: status.online,
+				message: status.online
+					? `Mounted ${loc.label}.`
+					: `Mount command completed, waiting for ${loc.path}.`,
+				location: status
+			};
+		} catch (err) {
+			const msg = err instanceof Error ? err.message : 'Failed to reconnect SMB share.';
+			return {
+				ok: false,
+				permissionRequired: isMacPermissionOrCancelError(msg),
+				message: msg
+			};
+		}
+	})().finally(() => {
+		if (reconnectInFlightById.get(id) === op) reconnectInFlightById.delete(id);
+	});
+	reconnectInFlightById.set(id, op);
+	return op;
 }
 
 export async function openNativeSmbConnectDialog(
@@ -740,6 +848,29 @@ export async function openNativeSmbConnectDialog(
 		return {
 			ok: false,
 			message: err instanceof Error ? err.message : 'Could not open Finder Connect dialog.'
+		};
+	}
+}
+
+export async function openMacPrivacyFilesSettings(): Promise<{ ok: boolean; message: string }> {
+	if (process.platform !== 'darwin') {
+		return { ok: false, message: 'macOS Privacy Settings deep link is only available on macOS.' };
+	}
+	try {
+		await execFileAsync(
+			'open',
+			['x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders'],
+			{ timeout: 10_000 }
+		);
+		return {
+			ok: true,
+			message:
+				'Opened macOS System Settings → Privacy & Security → Files & Folders. Enable Showrunner Media Studio for Network/Removable Volumes.'
+		};
+	} catch (err) {
+		return {
+			ok: false,
+			message: err instanceof Error ? err.message : 'Could not open macOS Privacy Settings.'
 		};
 	}
 }

@@ -14,8 +14,8 @@ import {
 	realpathSync,
 	statSync
 } from 'node:fs';
-import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
-import { basename, dirname, extname, join, normalize, resolve, sep } from 'node:path';
+import { copyFile, mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { basename, dirname, extname, isAbsolute, join, normalize, resolve, sep } from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import {
@@ -57,7 +57,13 @@ import {
 import { writeJsonAtomic } from '../atomic-file.ts';
 import { inventoryFileSha256, resolveDisplayDimensions, type VideoStreamProbeLike } from '../branding-inventory.ts';
 import { listBrandingReviews, resolveIncomingRoot } from '../branding-service.ts';
-import { resolveArtifactRoot, resolveMediaRoots } from '../media-boundary.ts';
+import {
+	checkContainment,
+	isPathWithinMediaBoundary,
+	resolveArtifactRoot,
+	resolveMediaRoots
+} from '../media-boundary.ts';
+import { findMountForPath, readMountTableAsync } from '../storage-locations.ts';
 import { listExternalDriveEntries, probeExternalDriveVideo } from './external-drive.ts';
 import { getShowrunnerBrandedUploadManager } from '../showrunner-branded-upload.ts';
 import {
@@ -305,7 +311,29 @@ export interface ShowCompilerEngineOptions {
 export interface ShowCompilerEngine {
 	readonly out: string;
 	canSweep(): boolean;
-	handle(request: Request, subPath: string): Promise<Response>;
+	getActiveRenders(): Array<{ compId: string; log: string | null }>;
+	handle(request: Request, subPath: string, runtime?: Record<string, unknown>): Promise<Response>;
+}
+
+const renderSettledListeners = new Set<(info: { out: string; comps: string[] }) => void>();
+
+export function onShowCompilerRenderSettled(
+	listener: (info: { out: string; comps: string[] }) => void
+): () => void {
+	renderSettledListeners.add(listener);
+	return () => {
+		renderSettledListeners.delete(listener);
+	};
+}
+
+function notifyRenderSettled(out: string, comps: string[]): void {
+	for (const listener of renderSettledListeners) {
+		try {
+			listener({ out, comps });
+		} catch {
+			// Listeners must not break engine teardown
+		}
+	}
 }
 
 function jsonResponse(status: number, body: unknown): Response {
@@ -967,11 +995,33 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 				status: 401 | 404;
 		  };
 
+	const cloudStreamInFlight = new Map<string, Promise<CloudStreamResolution>>();
+
 	async function resolveCloudStreamTarget(
 		meta: CatalogCloudMeta,
 		forceRefresh = false
 	): Promise<CloudStreamResolution> {
 		const cacheKey = meta.mediaDid || meta.contentDid || meta.id;
+		if (!forceRefresh) {
+			const existing = cloudStreamInFlight.get(cacheKey);
+			if (existing) return existing;
+		}
+		const op = resolveCloudStreamTargetUnlocked(meta, forceRefresh, cacheKey).finally(() => {
+			if (cloudStreamInFlight.get(cacheKey) === op) {
+				cloudStreamInFlight.delete(cacheKey);
+			}
+		});
+		if (!forceRefresh) {
+			cloudStreamInFlight.set(cacheKey, op);
+		}
+		return op;
+	}
+
+	async function resolveCloudStreamTargetUnlocked(
+		meta: CatalogCloudMeta,
+		forceRefresh: boolean,
+		cacheKey: string
+	): Promise<CloudStreamResolution> {
 		const fetchImpl = options.fetchFn ?? fetch;
 		const stored = readStoredDesktopSession();
 		const rawOrigin = stored?.showrunnerBaseUrl || process.env.SHOWRUNNER_BASE_URL;
@@ -1434,6 +1484,11 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 					await rm(tmpPath, { force: true }).catch(() => {});
 					continue;
 				}
+				const probedHydrated = probeLocalVideo(tmpPath);
+				if (!probedHydrated || !Number.isFinite(probedHydrated.durationSeconds) || probedHydrated.durationSeconds <= 0) {
+					await rm(tmpPath, { force: true }).catch(() => {});
+					continue;
+				}
 				await rename(tmpPath, destPath);
 				const hydratedSha = await hashFileSha256(destPath).catch(() => undefined);
 				// Persist immediately per clip so background disk-hygiene sweeps protect
@@ -1892,22 +1947,30 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 
 	let preparedInputs: any;
 	let preparedSources: { catalog: any; manifest: any; metadata: any } | undefined;
+	let programmingInputsInFlight: Promise<any> | null = null;
 	async function programmingInputs() {
-		await ensureInitialized();
-		const [catalog, manifest, metadata] = await Promise.all(
-			[CATALOG_FILE, MANIFEST_FILE, METADATA_FILE].map(readJson)
-		);
-		if (
-			!preparedSources ||
-			catalog !== preparedSources.catalog ||
-			manifest !== preparedSources.manifest ||
-			metadata !== preparedSources.metadata
-		) {
-			const next = { catalog, manifest, metadata };
-			preparedInputs = prepareProgrammingInputs(next);
-			preparedSources = next;
-		}
-		return preparedInputs;
+		if (programmingInputsInFlight) return programmingInputsInFlight;
+		const op = (async () => {
+			await ensureInitialized();
+			const [catalog, manifest, metadata] = await Promise.all(
+				[CATALOG_FILE, MANIFEST_FILE, METADATA_FILE].map(readJson)
+			);
+			if (
+				!preparedSources ||
+				catalog !== preparedSources.catalog ||
+				manifest !== preparedSources.manifest ||
+				metadata !== preparedSources.metadata
+			) {
+				const next = { catalog, manifest, metadata };
+				preparedInputs = prepareProgrammingInputs(next);
+				preparedSources = next;
+			}
+			return preparedInputs;
+		})().finally(() => {
+			if (programmingInputsInFlight === op) programmingInputsInFlight = null;
+		});
+		programmingInputsInFlight = op;
+		return op;
 	}
 
 	function currentPlan(comp: any, inputs: any) {
@@ -2125,7 +2188,7 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 				item &&
 				Number.isFinite(item.durationSeconds) &&
 				item.durationSeconds > 0 &&
-				(realFile(item.path) || (opts.allowCloudBacked && isCloudBackedCatalogItem(item)))
+				((opts.allowCloudBacked && isCloudBackedCatalogItem(item)) || realFile(item.path))
 			) {
 				return [];
 			}
@@ -2668,7 +2731,10 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 					const publishManager = getShowrunnerWheelPublishManager();
 					await publishManager.reconcileInterruptedJobs(OUT);
 					const pendingHls = Object.values(publishManager.getPersistedRecords?.(OUT) ?? {}).some(
-						(r: any) => r.phase === 'encoding_hls' || r.channelAttachStatus === 'deferred_pending_hls'
+						(r: any) =>
+							r.phase === 'encoding_hls' ||
+							r.channelAttachStatus === 'deferred_pending_hls' ||
+							(r.channelAttachStatus === 'failed' && r.channelAttachRetryable === true)
 					);
 					if (pendingHls) {
 						publishManager.ensureHlsWatcher(OUT, options.fetchFn);
@@ -2684,15 +2750,95 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 	async function loadEnrichedCatalog(inputs: any) {
 		const base = replacementCatalog(inputs);
 		const artifactRoot = resolveArtifactRoot(process.env as Record<string, unknown>);
-		const history = await readCachedBroadcastHistory(OUT);
+		const [history, mountTable] = await Promise.all([
+			readCachedBroadcastHistory(OUT),
+			readMountTableAsync().catch(() => new Map())
+		]);
+		const volumeOnlineCache = new Map<string, boolean>();
+		const isVolumeOnline = (volName: string): boolean => {
+			const cached = volumeOnlineCache.get(volName);
+			if (cached !== undefined) return cached;
+			const mounted = Boolean(findMountForPath(`/Volumes/${volName}`, mountTable));
+			volumeOnlineCache.set(volName, mounted);
+			return mounted;
+		};
+		const offlineVolumesSet = new Set<string>();
+		let offlineCount = 0;
 		const historyByEquiv = new Map<string, any>();
 		for (const [rawDid, stat] of Object.entries(history?.byContentDid ?? {})) {
 			historyByEquiv.set(rawDid, stat);
 			const eqKey = didEquivalenceKey(rawDid);
 			if (eqKey && !historyByEquiv.has(eqKey)) historyByEquiv.set(eqKey, stat);
 		}
-		const enrichedItems = await Promise.all(
-			(base.items ?? []).map(async (item: any) => {
+		const statWithTimeout = (filePath: string): Promise<boolean> =>
+			new Promise((resolveStat) => {
+				let settled = false;
+				const timer = setTimeout(() => {
+					if (!settled) {
+						settled = true;
+						resolveStat(false);
+					}
+				}, 2_000);
+				timer.unref?.();
+				stat(filePath)
+					.then((s) => {
+						if (!settled) {
+							settled = true;
+							clearTimeout(timer);
+							resolveStat(s.isFile() && s.size > 0);
+						}
+					})
+					.catch(() => {
+						if (!settled) {
+							settled = true;
+							clearTimeout(timer);
+							resolveStat(false);
+						}
+					});
+			});
+		const baseItems: any[] = base.items ?? [];
+		const enrichedItems: any[] = new Array(baseItems.length);
+		const STAT_CONCURRENCY = 12;
+		let nextIdx = 0;
+		const runEnrichWorker = async () => {
+			while (nextIdx < baseItems.length) {
+				const idx = nextIdx++;
+				const item = baseItems[idx];
+				const rawPath = typeof item.path === 'string' ? item.path : '';
+				const volMatch = /^\/Volumes\/([^/]+)/u.exec(rawPath);
+				const cloudBacked = isCloudBackedCatalogItem(item);
+				let localAvailable = false;
+				if (rawPath) {
+					if (volMatch && !isVolumeOnline(volMatch[1])) {
+						localAvailable = false;
+					} else {
+						localAvailable = await statWithTimeout(rawPath);
+					}
+				}
+				const playable =
+					Number.isFinite(item.durationSeconds) &&
+					item.durationSeconds > 0 &&
+					(localAvailable || cloudBacked);
+				let availability: 'local' | 'cloud' | 'offline_drive' | 'offline_missing';
+				let offlineVolume: string | null = null;
+				if (localAvailable) {
+					availability = 'local';
+				} else if (cloudBacked) {
+					availability = 'cloud';
+				} else if (volMatch || String(item.id ?? '').startsWith('drive-')) {
+					availability = 'offline_drive';
+					const driveTag = Array.isArray(item.tags)
+						? (item.tags.find((t: unknown) => typeof t === 'string' && t.startsWith('drive:')) as
+								| string
+								| undefined)
+						: undefined;
+					offlineVolume = volMatch?.[1] ?? (driveTag ? driveTag.slice('drive:'.length) : 'External Drive');
+					offlineVolumesSet.add(offlineVolume);
+					offlineCount += 1;
+				} else {
+					availability = 'offline_missing';
+					offlineCount += 1;
+				}
 				const eqKey = item.contentDid ? didEquivalenceKey(item.contentDid) : '';
 				const hist = item.contentDid
 					? (historyByEquiv.get(item.contentDid) ?? (eqKey ? historyByEquiv.get(eqKey) : undefined))
@@ -2709,8 +2855,14 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 				].sort();
 				const moods = [...new Set([...(intel?.moods ?? []), ...textFacets.moods])].sort();
 				const themes = [...new Set([...(intel?.themes ?? []), ...textFacets.themes])].sort();
-				return {
+				enrichedItems[idx] = {
 					...item,
+					localAvailable,
+					playableOnDisk: localAvailable,
+					cloudBacked,
+					playable,
+					availability,
+					...(offlineVolume ? { offlineVolume } : {}),
 					...(intel?.integratedLufs !== null && intel?.integratedLufs !== undefined
 						? { integratedLufs: intel.integratedLufs }
 						: {}),
@@ -2764,12 +2916,25 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 							}
 						: {})
 				};
-			})
+			}
+		};
+		await Promise.all(
+			Array.from({ length: Math.min(STAT_CONCURRENCY, baseItems.length) }, () => runEnrichWorker())
 		);
-		return { base, enrichedItems, history };
+		return {
+			base,
+			enrichedItems,
+			history,
+			offlineCount,
+			offlineVolumes: [...offlineVolumesSet].sort()
+		};
 	}
 
-	async function handle(request: Request, rawSubPath: string): Promise<Response> {
+	async function handle(
+		request: Request,
+		rawSubPath: string,
+		runtime?: Record<string, unknown>
+	): Promise<Response> {
 		await ensureRecovered();
 		const url = new URL(request.url);
 		const method = request.method || 'GET';
@@ -2995,9 +3160,11 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 
 			if (normalized === '/sync-local' && method === 'POST') {
 				let syncResult = { synced: 0, total: 0 };
+				const remainingLegacyDids: string[] = [];
 				const syncOp = catalogWrite
 					.catch(() => undefined)
-					.then(async () => {
+					.then(() =>
+						withCatalogFileLock(OUT, async () => {
 						await mkdir(OUT, { recursive: true });
 						const now = new Date().toISOString();
 						const writeAtomicJson = async (targetPath: string, payload: unknown) => {
@@ -3051,47 +3218,92 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 								}
 							}
 
-							// Build creatorDid lookup tables from (1) local scanned sidecars,
-							// (2) cached Showrunner library index, and (3) connected Showrunner assignments
-							// so synced tracks have complete broadcast custody metadata without false gaps.
+							// Build canonical SCID + creatorDid lookup tables from (1) existing catalog,
+							// (2) cached Showrunner library index, (3) local scanned sidecars, and
+							// (4) connected Showrunner assignments so sync-local NEVER regresses
+							// canonical SCID DIDs back to legacy prod.ocmeregistry.com filename DIDs.
+							const canonicalDidByKey = new Map<string, string>();
+							const canonicalMediaByContentKey = new Map<string, string>();
 							const creatorDidByContentDid = new Map<string, string>();
 							const creatorDidByName = new Map<string, string>();
+							const recordCanonicalDid = (didValue?: unknown) => {
+								if (typeof didValue !== 'string' || !didValue.startsWith('did:')) return;
+								const trimmed = didValue.trim();
+								const eq = didEquivalenceKey(trimmed);
+								if (!eq) return;
+								const prev = canonicalDidByKey.get(eq);
+								const best = preferScidDid(prev, trimmed, true);
+								if (best) canonicalDidByKey.set(eq, best);
+							};
+							const recordMediaForContent = (contentDid?: unknown, mediaDid?: unknown) => {
+								if (typeof contentDid !== 'string' || !contentDid.startsWith('did:')) return;
+								if (typeof mediaDid !== 'string' || !mediaDid.startsWith('did:')) return;
+								const cEq = didEquivalenceKey(contentDid.trim());
+								const mTrim = mediaDid.trim();
+								recordCanonicalDid(mTrim);
+								if (!cEq) return;
+								const prev = canonicalMediaByContentKey.get(cEq);
+								if (!prev || (isCanonicalScidDid(mTrim) && !isCanonicalScidDid(prev)) || isLegacyProdDid(prev)) {
+									canonicalMediaByContentKey.set(cEq, mTrim);
+								}
+							};
 							const recordDidMapping = (contentDid?: unknown, creatorName?: unknown, creatorDid?: unknown) => {
+								recordCanonicalDid(contentDid);
 								const did = typeof creatorDid === 'string' && creatorDid.startsWith('did:') ? creatorDid.trim() : '';
 								if (!did) return;
+								recordCanonicalDid(did);
 								if (typeof contentDid === 'string' && contentDid.startsWith('did:')) {
-									creatorDidByContentDid.set(contentDid.trim(), did);
+									const raw = contentDid.trim();
+									const prevRaw = creatorDidByContentDid.get(raw);
+									const bestRaw = preferScidDid(prevRaw, did, true) ?? did;
+									creatorDidByContentDid.set(raw, bestRaw);
+									const cEq = didEquivalenceKey(raw);
+									if (cEq) {
+										const prevEq = creatorDidByContentDid.get(cEq);
+										const bestEq = preferScidDid(prevEq, did, true) ?? did;
+										creatorDidByContentDid.set(cEq, bestEq);
+									}
 								}
 								if (typeof creatorName === 'string' && creatorName.trim()) {
 									const key = creatorName.trim().toLowerCase();
-									if (!creatorDidByName.has(key)) creatorDidByName.set(key, did);
+									const prevName = creatorDidByName.get(key);
+									const bestName = preferScidDid(prevName, did, true) ?? did;
+									creatorDidByName.set(key, bestName);
 								}
 							};
-							for (const sItem of scanned.items) {
-								recordDidMapping(sItem.contentDid, sItem.label?.artist, sItem.creatorDid);
-							}
+							// Populate canonical sources FIRST (existing catalog & library-index) before sidecars
 							for (const prev of existingItems) {
 								recordDidMapping(prev.contentDid, prev.creatorName ?? prev.artist, prev.creatorDid);
+								recordMediaForContent(prev.contentDid, prev.mediaDid);
 							}
 							const cachedLibraryIndex = join(OUT, 'showrunner-cache', 'library-index.json');
 							if (existsSync(cachedLibraryIndex)) {
 								try {
 									const idxRaw = JSON.parse(readFileSync(cachedLibraryIndex, 'utf8')) as {
-										items?: Array<{ contentDid?: string; creatorName?: string; creatorDid?: string }>;
+										items?: Array<{ contentDid?: string; mediaDid?: string; creatorName?: string; creatorDid?: string }>;
 									};
 									for (const entry of idxRaw.items ?? []) {
 										recordDidMapping(entry.contentDid, entry.creatorName, entry.creatorDid);
+										recordMediaForContent(entry.contentDid, entry.mediaDid);
 									}
 								} catch {
 									// non-fatal cache parse error
 								}
 							}
+							for (const sItem of scanned.items) {
+								recordDidMapping(sItem.contentDid, sItem.label?.artist, sItem.creatorDid);
+							}
 							const uploadedAtByContentDid = new Map<string, string>();
 							const recordUploadedAt = (contentDid: unknown, timestamp: unknown) => {
 								if (typeof contentDid !== 'string' || !contentDid.startsWith('did:')) return;
 								if (typeof timestamp !== 'string' || !Number.isFinite(Date.parse(timestamp))) return;
+								const iso = new Date(Date.parse(timestamp)).toISOString();
 								if (!uploadedAtByContentDid.has(contentDid)) {
-									uploadedAtByContentDid.set(contentDid, new Date(Date.parse(timestamp)).toISOString());
+									uploadedAtByContentDid.set(contentDid, iso);
+								}
+								const cEq = didEquivalenceKey(contentDid);
+								if (cEq && !uploadedAtByContentDid.has(cEq)) {
+									uploadedAtByContentDid.set(cEq, iso);
 								}
 							};
 							for (const existing of existingItems) {
@@ -3259,13 +3471,62 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 									effectiveTemplate === 'bumper' ||
 									/^(bumper|ident|drop|intro|outro)$/iu.test((item.genre ?? '').trim()) ||
 									effectiveDuration < 45;
-								const resolvedCreatorDid =
-									item.creatorDid ||
-									(item.contentDid ? creatorDidByContentDid.get(item.contentDid) : undefined) ||
-									(artist ? creatorDidByName.get(artist.trim().toLowerCase()) : undefined) ||
-									(typeof existingEntry?.creatorDid === 'string' ? existingEntry.creatorDid : undefined);
+								const existingContentDid =
+									typeof existingEntry?.contentDid === 'string' && existingEntry.contentDid.startsWith('did:')
+										? existingEntry.contentDid.trim()
+										: undefined;
+								let resolvedContentDid: string | undefined;
+								// Preserve an already-repaired canonical SCID contentDid on the same sourceSha256
+								// even if the legacy intake sidecar still carries a prod.ocmeregistry.com filename DID.
+								if (
+									existingContentDid &&
+									isCanonicalScidDid(existingContentDid) &&
+									(!item.contentDid || isLegacyProdDid(item.contentDid))
+								) {
+									resolvedContentDid = existingContentDid;
+								} else {
+									resolvedContentDid = preferScidDid(item.contentDid, existingContentDid, true) ?? item.contentDid ?? existingContentDid;
+								}
+								if (resolvedContentDid) {
+									const cEq = didEquivalenceKey(resolvedContentDid);
+									const canonicalFromMap = cEq ? canonicalDidByKey.get(cEq) : undefined;
+									if (canonicalFromMap) {
+										resolvedContentDid = preferScidDid(resolvedContentDid, canonicalFromMap, true) ?? resolvedContentDid;
+									}
+									if (isLegacyProdDid(resolvedContentDid)) {
+										remainingLegacyDids.push(resolvedContentDid);
+									}
+								}
+								const resolvedContentEq = resolvedContentDid ? didEquivalenceKey(resolvedContentDid) : '';
+								const existingMediaDid =
+									typeof existingEntry?.mediaDid === 'string' && existingEntry.mediaDid.startsWith('did:')
+										? existingEntry.mediaDid.trim()
+										: undefined;
+								const mappedMediaDid = resolvedContentEq
+									? canonicalMediaByContentKey.get(resolvedContentEq)
+									: undefined;
+								const resolvedMediaDid =
+									preferScidDid(existingMediaDid, mappedMediaDid, true) ??
+									(mappedMediaDid && isCanonicalScidDid(mappedMediaDid) ? mappedMediaDid : existingMediaDid ?? mappedMediaDid);
+
+								const candidateCreatorDids = [
+									typeof existingEntry?.creatorDid === 'string' ? existingEntry.creatorDid : undefined,
+									resolvedContentDid ? creatorDidByContentDid.get(resolvedContentDid) : undefined,
+									resolvedContentEq ? creatorDidByContentDid.get(resolvedContentEq) : undefined,
+									item.creatorDid,
+									artist ? creatorDidByName.get(artist.trim().toLowerCase()) : undefined
+								];
+								let resolvedCreatorDid: string | undefined;
+								for (const cand of candidateCreatorDids) {
+									if (!cand || !cand.startsWith('did:')) continue;
+									const crEq = didEquivalenceKey(cand);
+									const upgraded = (crEq ? canonicalDidByKey.get(crEq) : undefined) ?? cand;
+									resolvedCreatorDid = preferScidDid(resolvedCreatorDid, upgraded, true) ?? resolvedCreatorDid ?? upgraded;
+								}
 
 								const resolvedUploadedAt =
+									(resolvedContentDid ? uploadedAtByContentDid.get(resolvedContentDid) : undefined) ||
+									(resolvedContentEq ? uploadedAtByContentDid.get(resolvedContentEq) : undefined) ||
 									(item.contentDid ? uploadedAtByContentDid.get(item.contentDid) : undefined) ||
 									(typeof existingEntry?.uploadedAt === 'string' ? existingEntry.uploadedAt : undefined) ||
 									item.modifiedAt ||
@@ -3296,7 +3557,8 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 									artist,
 									creatorName: artist,
 									creatorDid: resolvedCreatorDid ?? undefined,
-									contentDid: item.contentDid ?? undefined,
+									contentDid: resolvedContentDid ?? undefined,
+									...(resolvedMediaDid ? { mediaDid: resolvedMediaDid } : {}),
 									genre: item.genre ?? (isBumper ? 'bumper' : 'AI Music Video'),
 									...(contentTags.includes('short_film') || contentTags.includes('episodic_short')
 										? { format: 'short_film' }
@@ -3480,19 +3742,30 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 							items: mergedItems
 						});
 						jsonCache.delete(CATALOG_FILE);
+						catalogCache.signature = '';
 						syncResult = { synced, total: mergedItems.length };
-					});
+					})
+					);
 				catalogWrite = syncOp;
 				await syncOp;
-				const postSyncHealth = inspectCatalogHealth(OUT);
+				const postSyncHealth = inspectCatalogHealth(OUT, { checkDiskExistence: false });
 				if (postSyncHealth.needsRepair) {
-					const localRepair = await repairCanonicalDids({ outDir: OUT, localOnly: true }).catch(() => null);
+					const uniqueTargets = [...new Set(remainingLegacyDids)];
+					const localRepair = await repairCanonicalDids({
+						outDir: OUT,
+						localOnly: true,
+						...(uniqueTargets.length > 0 ? { targetContentDids: uniqueTargets } : {})
+					}).catch(() => null);
 					if (localRepair && localRepair.catalogUpgraded > 0) {
 						catalogCache.signature = '';
 						jsonCache.delete(CATALOG_FILE);
 					}
 					if (readStoredDesktopSession()?.showrunnerBaseUrl && (localRepair?.after.needsRepair ?? true)) {
-						void repairCanonicalDids({ outDir: OUT, fetchFn: options.fetchFn ?? fetch })
+						void repairCanonicalDids({
+							outDir: OUT,
+							fetchFn: options.fetchFn ?? fetch,
+							...(uniqueTargets.length > 0 ? { targetContentDids: uniqueTargets } : {})
+						})
 							.then((res) => {
 								if (res.catalogUpgraded > 0) {
 									catalogCache.signature = '';
@@ -3510,12 +3783,580 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 				});
 			}
 
+			if (normalized === '/catalog/prune-offline' && method === 'POST') {
+				let body: { volume?: string; ids?: string[] } = {};
+				try {
+					const raw = await readBoundedText(request);
+					if (raw.trim()) body = JSON.parse(raw);
+				} catch {
+					return jsonResponse(400, { ok: false, error: 'invalid_json' });
+				}
+				let pruneResult = {
+					prunedCount: 0,
+					prunedIds: [] as string[],
+					skippedReferencedCount: 0,
+					skippedReferencedIds: [] as string[],
+					remainingCount: 0,
+					total: 0
+				};
+				const mountTable = await readMountTableAsync().catch(() => new Map());
+				const pruneOp = catalogWrite
+					.catch(() => undefined)
+					.then(() =>
+						withCatalogFileLock(OUT, async () => {
+							const state = (await readJson(STATE_FILE)) as {
+								comps?: Array<{
+									items?: Array<{ id?: string }>;
+									clipIds?: string[];
+									bookends?: Record<string, string | null | undefined>;
+								}>;
+							} | null;
+							const referencedIds = new Set<string>();
+							for (const comp of state?.comps ?? []) {
+								for (const cue of comp.items ?? []) if (cue?.id) referencedIds.add(cue.id);
+								for (const cid of comp.clipIds ?? []) if (cid) referencedIds.add(cid);
+								for (const bid of Object.values(comp.bookends ?? {})) {
+									if (typeof bid === 'string' && bid) referencedIds.add(bid);
+								}
+							}
+							const existingCatalog = ((await readJson(CATALOG_FILE)) ?? {
+								schema: 'aimvs-dj-sets-catalog/v2',
+								items: []
+							}) as {
+								schema?: string;
+								items?: Array<Record<string, unknown>>;
+								[key: string]: unknown;
+							};
+							const items = Array.isArray(existingCatalog.items) ? existingCatalog.items : [];
+							const requestedIds = Array.isArray(body.ids) ? new Set(body.ids) : null;
+							const targetVolume = typeof body.volume === 'string' ? body.volume.trim() : '';
+							const kept: Array<Record<string, unknown>> = [];
+							const prunedIds: string[] = [];
+							const skippedReferencedIds: string[] = [];
+							for (const entry of items) {
+								const id = String(entry?.id ?? '');
+								const rawPath = typeof entry?.path === 'string' ? entry.path : '';
+								const cloud = isCloudBackedCatalogItem(entry);
+								const volMatch = /^\/Volumes\/([^/]+)/u.exec(rawPath);
+								const isExternalDrive = Boolean(volMatch || id.startsWith('drive-'));
+								const isOnline =
+									rawPath &&
+									(!volMatch || Boolean(findMountForPath(`/Volumes/${volMatch[1]}`, mountTable))) &&
+									realFile(rawPath);
+								const candidateOffline = !isOnline && !cloud && isExternalDrive;
+								const matchesFilter =
+									candidateOffline &&
+									(!requestedIds || requestedIds.has(id)) &&
+									(!targetVolume || volMatch?.[1] === targetVolume);
+								if (matchesFilter) {
+									if (referencedIds.has(id)) {
+										skippedReferencedIds.push(id);
+										kept.push(entry);
+									} else {
+										prunedIds.push(id);
+									}
+								} else {
+									kept.push(entry);
+								}
+							}
+							if (prunedIds.length > 0) {
+								await writeJsonAtomic(CATALOG_FILE, {
+									...existingCatalog,
+									generatedAt: new Date().toISOString(),
+									items: kept
+								});
+								jsonCache.delete(CATALOG_FILE);
+								catalogCache.signature = '';
+							}
+							pruneResult = {
+								prunedCount: prunedIds.length,
+								prunedIds,
+								skippedReferencedCount: skippedReferencedIds.length,
+								skippedReferencedIds,
+								remainingCount: kept.length,
+								total: kept.length
+							};
+						})
+					);
+				catalogWrite = pruneOp;
+				await pruneOp;
+				return jsonResponse(200, { ok: true, ...pruneResult });
+			}
+
+			if (normalized === '/station-assets/admit' && method === 'POST') {
+				let body: {
+					sourcePath?: string;
+					sourceSha256?: string;
+					title?: string;
+					artist?: string;
+					contentDid?: string;
+					creatorDid?: string;
+					isPremiere?: boolean;
+				};
+				try {
+					body = JSON.parse(await readBoundedText(request));
+				} catch {
+					return jsonResponse(400, { ok: false, error: 'invalid_json' });
+				}
+				const sourcePath = typeof body.sourcePath === 'string' ? body.sourcePath.trim() : '';
+				const sourceSha256 = typeof body.sourceSha256 === 'string' ? body.sourceSha256.trim().toLowerCase() : '';
+				const title = cleanTitle(body.title);
+				if (!sourcePath || !/^[a-f0-9]{64}$/u.test(sourceSha256) || !title) {
+					return jsonResponse(400, {
+						ok: false,
+						error: 'station_asset_invalid',
+						message: 'sourcePath, sourceSha256, and title are required.'
+					});
+				}
+				let mediaRoots: ReturnType<typeof resolveMediaRoots>;
+				try {
+					mediaRoots = resolveMediaRoots(runtime ?? (process.env as Record<string, unknown>));
+				} catch (err) {
+					return jsonResponse(400, {
+						ok: false,
+						error: 'station_asset_media_roots_invalid',
+						message: err instanceof Error ? err.message : 'Configured media roots are invalid.'
+					});
+				}
+				const allowedRoots = [...mediaRoots.roots, OUT];
+				if (!isAbsolute(sourcePath) || !isPathWithinMediaBoundary(sourcePath, allowedRoots)) {
+					return jsonResponse(403, {
+						ok: false,
+						error: 'station_asset_outside_media_roots',
+						message: 'Source file is outside the configured media boundary.'
+					});
+				}
+				const containment = checkContainment(sourcePath, allowedRoots);
+				if (!containment.allowed) {
+					if (containment.reason === 'file_not_found') {
+						return jsonResponse(404, { ok: false, error: 'station_asset_source_missing' });
+					}
+					return jsonResponse(403, {
+						ok: false,
+						error: 'station_asset_outside_media_roots',
+						message: 'Source file is outside the configured media boundary.'
+					});
+				}
+				const canonicalSourcePath = containment.canonical;
+				const ALLOWED_STATION_ASSET_EXTS = new Set(['.mp4', '.mov', '.m4v', '.mkv', '.webm']);
+				const ext = extname(canonicalSourcePath).toLowerCase();
+				if (!ALLOWED_STATION_ASSET_EXTS.has(ext)) {
+					return jsonResponse(422, {
+						ok: false,
+						error: 'station_asset_unsupported_type',
+						message: 'Only video files (.mp4, .mov, .m4v, .mkv, .webm) can be admitted as station assets.'
+					});
+				}
+				if (!realFile(canonicalSourcePath)) {
+					return jsonResponse(404, { ok: false, error: 'station_asset_source_missing' });
+				}
+				const actualSha = await inventoryFileSha256(canonicalSourcePath);
+				if (actualSha !== sourceSha256) {
+					return jsonResponse(422, {
+						ok: false,
+						error: 'station_asset_digest_mismatch',
+						message: 'Source file digest does not match expected SHA-256.'
+					});
+				}
+				const probed = probeLocalVideo(canonicalSourcePath);
+				if (!probed || !Number.isFinite(probed.durationSeconds) || probed.durationSeconds <= 0) {
+					return jsonResponse(422, {
+						ok: false,
+						error: 'station_asset_unreadable',
+						message: 'Source video could not be probed by ffprobe.'
+					});
+				}
+				const assetsDir = join(OUT, 'showrunner-assets');
+				await mkdir(assetsDir, { recursive: true });
+				const slug = title
+					.replace(/[^a-zA-Z0-9._-]+/gu, '_')
+					.replace(/^_+|_+$/gu, '')
+					.slice(0, 80) || 'Station_Asset';
+				const fileName = `station-${sourceSha256.slice(0, 12)}__${slug}${ext}`;
+				const destPath = join(assetsDir, fileName);
+				const tmpDest = join(assetsDir, `.tmp-${randomUUID()}${ext}`);
+				try {
+					await copyFile(canonicalSourcePath, tmpDest);
+					await rename(tmpDest, destPath);
+				} catch (err) {
+					await rm(tmpDest, { force: true }).catch(() => {});
+					return jsonResponse(500, {
+						ok: false,
+						error: 'station_asset_copy_failed',
+						message: err instanceof Error ? err.message : 'Failed to copy station asset.'
+					});
+				}
+				const artist = cleanTitle(body.artist) || 'Station Asset';
+				const assetId = `station-${sourceSha256.slice(0, 16)}`;
+				const now = new Date().toISOString();
+				const tags = [
+					...new Set([
+						'showrunner-asset',
+						'bumper',
+						'safety:clear',
+						...(body.isPremiere ? ['premiere'] : [])
+					])
+				];
+				const assetEntry: Record<string, unknown> = {
+					id: assetId,
+					path: destPath,
+					originalPath: canonicalSourcePath,
+					originalSha256: sourceSha256,
+					name: title,
+					title,
+					artist,
+					creatorName: artist,
+					...(typeof body.creatorDid === 'string' && body.creatorDid.startsWith('did:')
+						? { creatorDid: body.creatorDid.trim() }
+						: {}),
+					...(typeof body.contentDid === 'string' && body.contentDid.startsWith('did:')
+						? { contentDid: body.contentDid.trim() }
+						: {}),
+					genre: 'bumper',
+					kind: 'bumper',
+					isPremiere: Boolean(body.isPremiere),
+					durationSeconds: probed.durationSeconds,
+					sha256: sourceSha256,
+					width: probed.width ?? undefined,
+					height: probed.height ?? undefined,
+					videoCodec: probed.codec ?? undefined,
+					audioCodec: probed.audioCodec ?? undefined,
+					hasAudio: Boolean(probed.audioCodec),
+					safetyStatus: 'clear',
+					uploadedAt: now,
+					tags
+				};
+				let total = 0;
+				let removedBrandedDuplicates = 0;
+				let migratedCompilationReferences = 0;
+				let preservedReferencedDuplicates = 0;
+				await queueStateWrite(async () => {
+					const admitOp = catalogWrite
+						.catch(() => undefined)
+						.then(() =>
+							withCatalogFileLock(OUT, async () => {
+								const existingCatalog = ((await readJson(CATALOG_FILE)) ?? {
+									schema: 'aimvs-dj-sets-catalog/v2',
+									items: []
+								}) as {
+									schema?: string;
+									items?: Array<Record<string, unknown>>;
+									programmeMedia?: {
+										bookends?: Record<string, { intro?: string; end?: string; allowIntroCut?: boolean }>;
+										premiereIds?: string[];
+									};
+									[key: string]: unknown;
+								};
+								const existingItems = Array.isArray(existingCatalog.items) ? existingCatalog.items : [];
+								const duplicateLocalIds = new Set<string>();
+								for (const it of existingItems) {
+									if (typeof it?.id !== 'string' || !it.id) continue;
+									if (
+										it.id.startsWith('local-') &&
+										(it.id === `local-${sourceSha256.slice(0, 16)}` ||
+											String(it.originalSha256 ?? '').toLowerCase() === sourceSha256 ||
+											String(it.sha256 ?? '').toLowerCase() === sourceSha256)
+									) {
+										duplicateLocalIds.add(it.id);
+									}
+								}
+
+								const unmigratableIds = new Set<string>();
+								let nextState: Record<string, unknown> | null = null;
+								let stateChanged = false;
+
+								if (duplicateLocalIds.size > 0 && existsSync(STATE_FILE)) {
+									const rawState = (await readJson(STATE_FILE)) as {
+										revision?: number;
+										comps?: Array<Record<string, unknown>>;
+										[key: string]: unknown;
+									} | null;
+									if (rawState && Array.isArray(rawState.comps)) {
+										// Preserve any duplicate ID used as a clip on an implicit rotateBumpers
+										// compilation (where compileProgram ignores items and requires clipIds to be kind==='clip').
+										for (const comp of rawState.comps) {
+											if (comp?.rotateBumpers === true && comp?.explicitStationCues !== true) {
+												if (Array.isArray(comp?.clipIds)) {
+													for (const cid of comp.clipIds) {
+														if (typeof cid === 'string' && duplicateLocalIds.has(cid)) {
+															unmigratableIds.add(cid);
+														}
+													}
+												}
+												if (Array.isArray(comp?.items)) {
+													for (const cue of comp.items as Array<Record<string, unknown>>) {
+														if (
+															cue &&
+															cue.kind === 'clip' &&
+															typeof cue.id === 'string' &&
+															duplicateLocalIds.has(cue.id)
+														) {
+															unmigratableIds.add(cue.id);
+														}
+													}
+												}
+											}
+										}
+										const migratableIds = new Set(
+											[...duplicateLocalIds].filter((id) => !unmigratableIds.has(id))
+										);
+										if (migratableIds.size > 0) {
+											const nextComps = rawState.comps.map((comp) => {
+												if (!comp || typeof comp !== 'object') return comp;
+												let compChanged = false;
+												const nextComp: Record<string, unknown> = { ...comp };
+
+												if (Array.isArray(comp.items)) {
+													let itemsChanged = false;
+													const nextItems = (comp.items as Array<Record<string, unknown>>).map((cue) => {
+														if (cue && typeof cue.id === 'string' && migratableIds.has(cue.id)) {
+															itemsChanged = true;
+															migratedCompilationReferences += 1;
+															return { ...cue, id: assetId, kind: 'bumper' };
+														}
+														return cue;
+													});
+													if (itemsChanged) {
+														compChanged = true;
+														nextComp.items = nextItems;
+														nextComp.clipIds = nextItems
+															.filter((c) => c?.kind === 'clip' && typeof c?.id === 'string')
+															.map((c) => String(c.id));
+													}
+												} else if (
+													Array.isArray(comp.clipIds) &&
+													(comp.clipIds as unknown[]).some(
+														(cid) => typeof cid === 'string' && migratableIds.has(cid)
+													)
+												) {
+													const nextItems = (comp.clipIds as unknown[])
+														.filter((cid): cid is string => typeof cid === 'string' && cid.length > 0)
+														.map((cid) => {
+															if (migratableIds.has(cid)) {
+																migratedCompilationReferences += 1;
+																return { id: assetId, kind: 'bumper' as const };
+															}
+															return { id: cid, kind: 'clip' as const };
+														});
+													compChanged = true;
+													nextComp.items = nextItems;
+													nextComp.clipIds = nextItems
+														.filter((c) => c.kind === 'clip')
+														.map((c) => c.id);
+												}
+
+												if (
+													!compChanged &&
+													Array.isArray(comp.clipIds) &&
+													(comp.clipIds as unknown[]).some(
+														(cid) => typeof cid === 'string' && migratableIds.has(cid)
+													)
+												) {
+													compChanged = true;
+													nextComp.clipIds = (comp.clipIds as unknown[]).filter(
+														(cid) => !(typeof cid === 'string' && migratableIds.has(cid))
+													);
+													migratedCompilationReferences += 1;
+												}
+
+												if (comp.bookends && typeof comp.bookends === 'object' && !Array.isArray(comp.bookends)) {
+													const bookends = { ...(comp.bookends as Record<string, unknown>) };
+													let bookendsChanged = false;
+													for (const [role, refId] of Object.entries(bookends)) {
+														if (typeof refId === 'string' && migratableIds.has(refId)) {
+															bookends[role] = assetId;
+															bookendsChanged = true;
+															migratedCompilationReferences += 1;
+														}
+													}
+													if (bookendsChanged) {
+														compChanged = true;
+														nextComp.bookends = bookends;
+													}
+												}
+
+												if (
+													comp.premiereChoices &&
+													typeof comp.premiereChoices === 'object' &&
+													!Array.isArray(comp.premiereChoices)
+												) {
+													const nextChoices: Record<string, string> = {};
+													let choicesChanged = false;
+													for (const [clipId, bumperId] of Object.entries(
+														comp.premiereChoices as Record<string, unknown>
+													)) {
+														if (migratableIds.has(clipId)) {
+															choicesChanged = true;
+															migratedCompilationReferences += 1;
+															continue;
+														}
+														if (typeof bumperId === 'string' && migratableIds.has(bumperId)) {
+															nextChoices[clipId] = assetId;
+															choicesChanged = true;
+															migratedCompilationReferences += 1;
+														} else if (typeof bumperId === 'string') {
+															nextChoices[clipId] = bumperId;
+														}
+													}
+													if (choicesChanged) {
+														compChanged = true;
+														if (Object.keys(nextChoices).length > 0) {
+															nextComp.premiereChoices = nextChoices;
+														} else {
+															delete nextComp.premiereChoices;
+														}
+													}
+												}
+
+												if (compChanged) stateChanged = true;
+												return compChanged ? nextComp : comp;
+											});
+											if (stateChanged) {
+												nextState = {
+													...rawState,
+													revision: Number(rawState.revision ?? 0) + 1,
+													updatedAt: now,
+													comps: nextComps
+												};
+											}
+										}
+									}
+								}
+
+								const migratableIds = new Set(
+									[...duplicateLocalIds].filter((id) => !unmigratableIds.has(id))
+								);
+								preservedReferencedDuplicates = unmigratableIds.size;
+
+								// Migrate catalog-level programmeMedia bookends and premiereIds if they reference removed local-* IDs
+								let nextProgrammeMedia = existingCatalog.programmeMedia;
+								if (migratableIds.size > 0 && existingCatalog.programmeMedia) {
+									const pm = existingCatalog.programmeMedia;
+									let pmChanged = false;
+									let nextBookends = pm.bookends;
+									if (pm.bookends && typeof pm.bookends === 'object') {
+										const copiedBookends: Record<
+											string,
+											{ intro?: string; end?: string; allowIntroCut?: boolean }
+										> = {};
+										for (const [compKey, entry] of Object.entries(pm.bookends)) {
+											if (!entry || typeof entry !== 'object') {
+												copiedBookends[compKey] = entry;
+												continue;
+											}
+											const updated = { ...entry };
+											if (typeof updated.intro === 'string' && migratableIds.has(updated.intro)) {
+												updated.intro = assetId;
+												pmChanged = true;
+												migratedCompilationReferences += 1;
+											}
+											if (typeof updated.end === 'string' && migratableIds.has(updated.end)) {
+												updated.end = assetId;
+												pmChanged = true;
+												migratedCompilationReferences += 1;
+											}
+											copiedBookends[compKey] = updated;
+										}
+										nextBookends = copiedBookends;
+									}
+									let nextPremiereIds = pm.premiereIds;
+									if (Array.isArray(pm.premiereIds)) {
+										const mapped = pm.premiereIds.map((pid) => {
+											if (migratableIds.has(pid)) {
+												pmChanged = true;
+												migratedCompilationReferences += 1;
+												return assetId;
+											}
+											return pid;
+										});
+										if (pmChanged) {
+											nextPremiereIds = [...new Set(mapped)];
+										}
+									}
+									if (pmChanged) {
+										nextProgrammeMedia = {
+											...pm,
+											...(nextBookends ? { bookends: nextBookends } : {}),
+											...(nextPremiereIds ? { premiereIds: nextPremiereIds } : {})
+										};
+									}
+								}
+
+								// Two-phase crash-safe update when state references are migrated:
+								// 1) Add station-* to catalog while retaining old local-* IDs
+								// 2) Atomically persist migrated state-v2.json pointing to station-*
+								// 3) Atomically persist final catalog-v2.json removing migrated local-* IDs
+								if (stateChanged && nextState) {
+									const stageMap = new Map<string, Record<string, unknown>>();
+									for (const it of existingItems) {
+										if (typeof it?.id === 'string' && it.id) stageMap.set(it.id, it);
+									}
+									stageMap.set(assetId, assetEntry);
+									await writeJsonAtomic(CATALOG_FILE, {
+										...existingCatalog,
+										generatedAt: now,
+										items: [...stageMap.values()]
+									});
+									await writeJsonAtomic(STATE_FILE, nextState);
+									jsonCache.delete(STATE_FILE);
+								}
+
+								const byKey = new Map<string, Record<string, unknown>>();
+								for (const it of existingItems) {
+									if (typeof it?.id !== 'string' || !it.id) continue;
+									if (migratableIds.has(it.id)) {
+										removedBrandedDuplicates += 1;
+										continue;
+									}
+									byKey.set(it.id, it);
+								}
+								byKey.set(assetId, assetEntry);
+								const items = [...byKey.values()];
+								await writeJsonAtomic(CATALOG_FILE, {
+									...existingCatalog,
+									...(nextProgrammeMedia ? { programmeMedia: nextProgrammeMedia } : {}),
+									generatedAt: now,
+									items
+								});
+								jsonCache.delete(CATALOG_FILE);
+								catalogCache.signature = '';
+								total = items.length;
+							})
+						);
+					catalogWrite = admitOp.catch(() => undefined);
+					await admitOp;
+				});
+				const admittedSummary = {
+					id: assetId,
+					fileName,
+					path: destPath,
+					title,
+					artist,
+					kind: 'bumper',
+					durationSeconds: probed.durationSeconds,
+					sha256: sourceSha256,
+					tags
+				};
+				return jsonResponse(200, {
+					ok: true,
+					item: admittedSummary,
+					asset: admittedSummary,
+					removedBrandedDuplicates,
+					migratedCompilationReferences,
+					preservedReferencedDuplicates,
+					total
+				});
+			}
+
 			if (normalized === '/catalog' && method === 'GET') {
 				await ensureInitialized();
-				const { base, enrichedItems, history } = await loadEnrichedCatalog(await programmingInputs());
+				const { base, enrichedItems, history, offlineCount, offlineVolumes } =
+					await loadEnrichedCatalog(await programmingInputs());
 				return jsonResponse(200, {
 					...base,
 					items: enrichedItems,
+					offlineCount,
+					offlineVolumes,
 					broadcastHistorySyncedAt: history?.fetchedAt ?? null,
 					transitionTemplates: BROADCAST_TRANSITION_TEMPLATES
 				});
@@ -4958,8 +5799,10 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 			if (normalized === '/broadcast/status' && method === 'GET') {
 				const compId = url.searchParams.get('compId') ?? undefined;
 				const poll = url.searchParams.get('poll') === '1' || url.searchParams.get('poll') === 'true';
-				const records = await getShowrunnerWheelPublishManager().getStatus(OUT, compId, {
+				const manager = getShowrunnerWheelPublishManager();
+				const records = await manager.getStatus(OUT, compId, {
 					pollRemoteHls: poll,
+					nonBlockingPoll: poll && manager.hasActiveUpload(OUT),
 					fetchFn: options.fetchFn
 				});
 				return jsonResponse(200, { ok: true, records });
@@ -5714,6 +6557,9 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 					for (const compId of selectedWork) {
 						if (activeRenders.get(compId) === reservation) activeRenders.delete(compId);
 					}
+					if (activeRenders.size === 0) {
+						notifyRenderSettled(OUT, selectedWork);
+					}
 				};
 				try {
 					const compsNeedingRender = jobs
@@ -5969,10 +6815,33 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 		}
 	}
 
-	return { out: OUT, handle, canSweep: () => recoveredRenders && activeRenders.size === 0 };
+	return {
+		out: OUT,
+		handle,
+		canSweep: () => recoveredRenders && activeRenders.size === 0,
+		getActiveRenders: () =>
+			[...activeRenders.entries()].map(([compId, info]) => ({
+				compId,
+				log: info.log ?? null
+			}))
+	};
 }
 
 const engines = new Map<string, ShowCompilerEngine>();
+
+export function getActiveShowCompilerRenders(
+	out?: string
+): Array<{ out: string; compId: string; log: string | null }> {
+	const targetRoot = out ? resolve(out) : null;
+	const active: Array<{ out: string; compId: string; log: string | null }> = [];
+	for (const engine of engines.values()) {
+		if (targetRoot && engine.out !== targetRoot) continue;
+		for (const item of engine.getActiveRenders()) {
+			active.push({ out: engine.out, ...item });
+		}
+	}
+	return active;
+}
 
 /** Do not trigger recovery or start watchers to answer a cleanup check. */
 export function canSweepCompilerOutput(out: string): boolean {
