@@ -30,6 +30,16 @@ type Job = {
 	received: number; bytes: number | null; item?: CachedItem; error?: string; message?: string;
 };
 
+const ISO_INSTANT_TZ = /(?:Z|[+-]\d{2}:?\d{2})$/iu;
+
+function sameApprovalRevision(approvalUpdatedAt: string | undefined, publishedAt: string): boolean {
+	if (typeof approvalUpdatedAt !== 'string' || typeof publishedAt !== 'string') return false;
+	if (!ISO_INSTANT_TZ.test(approvalUpdatedAt) || !ISO_INSTANT_TZ.test(publishedAt)) return false;
+	const expectedMs = Date.parse(publishedAt);
+	const actualMs = Date.parse(approvalUpdatedAt);
+	return Number.isFinite(expectedMs) && Number.isFinite(actualMs) && actualMs === expectedMs;
+}
+
 export class ShowrunnerLibraryError extends Error {
 	constructor(readonly code: string, readonly status: number, message: string) { super(message); }
 }
@@ -196,8 +206,11 @@ export function createShowrunnerLibrary({ out, catalog, admit, fetchFn = fetch }
 		} catch {
 			throw new ShowrunnerLibraryError('showrunner_published_unreachable', 502, 'The published Showrunner gallery could not be reached.');
 		}
-		if (!response.ok) throw new ShowrunnerLibraryError('showrunner_published_refused', response.status,
-			`The published Showrunner gallery returned HTTP ${response.status}.`);
+		if (!response.ok) {
+			await response.body?.cancel().catch(() => {});
+			throw new ShowrunnerLibraryError('showrunner_published_refused', response.status,
+				`The published Showrunner gallery returned HTTP ${response.status}.`);
+		}
 		return response;
 	}
 
@@ -236,7 +249,7 @@ export function createShowrunnerLibrary({ out, catalog, admit, fetchFn = fetch }
 	async function cachedSource(entry: Entry, items: CachedItem[]) {
 		const existing = items.find((item) => item.cloudKey === entry.key ||
 			('publishedAt' in entry && item.contentDid === entry.contentDid &&
-				item.approvalUpdatedAt === entry.publishedAt && item.expectedSha256 &&
+				sameApprovalRevision(item.approvalUpdatedAt, entry.publishedAt) && item.expectedSha256 &&
 				item.expectedSha256 === item.sha256));
 		if (!existing || (entry.expectedSha256 && entry.expectedSha256 !== existing.sha256)) return null;
 		const file = await stat(existing.path).catch(() => null);
@@ -314,7 +327,7 @@ export function createShowrunnerLibrary({ out, catalog, admit, fetchFn = fetch }
 		}
 	}
 
-	async function resolvePrivateFallback(entry: PublishedEntry & { key: string }): Promise<{
+	async function resolvePrivateFallback(entry: PublishedEntry & { key: string }, activeOrigin: string): Promise<{
 		api: ReturnType<typeof createShowrunnerBrandedClient>;
 		resolved: DesktopBrandedLibraryEntry;
 	} | null> {
@@ -324,18 +337,21 @@ export function createShowrunnerLibrary({ out, catalog, admit, fetchFn = fetch }
 		} catch {
 			return null;
 		}
+		if (connected.origin !== new URL(activeOrigin).origin) return null;
 		const targetEq = didEquivalenceKey(entry.contentDid);
 		const matchesContentDid = (candidateDid: string) =>
 			candidateDid === entry.contentDid || (Boolean(targetEq) && didEquivalenceKey(candidateDid) === targetEq);
+		const matchesRevision = (candidate: Pick<DesktopBrandedLibraryEntry, 'contentDid' | 'approvalUpdatedAt'>) =>
+			matchesContentDid(candidate.contentDid) && sameApprovalRevision(candidate.approvalUpdatedAt, entry.publishedAt);
 		const local = await readIndex(connected.origin);
 		for (const candidate of local.values()) {
-			if (!('publishedAt' in candidate) && candidate.mediaDid && matchesContentDid(candidate.contentDid)) {
+			if (!('publishedAt' in candidate) && candidate.mediaDid && matchesRevision(candidate)) {
 				return { api: connected.api, resolved: candidate };
 			}
 		}
 		try {
 			const page = await connected.api.list({ q: entry.title.slice(0, 120), kind: '', offset: 0 });
-			const match = page.items.find((item) => matchesContentDid(item.contentDid));
+			const match = page.items.find(matchesRevision);
 			if (match) return { api: connected.api, resolved: match };
 		} catch {
 			return null;
@@ -343,7 +359,7 @@ export function createShowrunnerLibrary({ out, catalog, admit, fetchFn = fetch }
 		return null;
 	}
 
-	async function download(entry: Entry, job: Job) {
+	async function download(entry: Entry, job: Job, expectedOrigin: string | null) {
 		const existing = await cachedSource(entry, (await catalog()).items);
 		if (existing) {
 			// A private search can pin the approval revision for a download cached by an older Studio.
@@ -372,16 +388,20 @@ export function createShowrunnerLibrary({ out, catalog, admit, fetchFn = fetch }
 		let effectiveEntry: Entry = entry;
 		let response: Response;
 		if ('publishedAt' in entry) {
+			const activeOrigin = requireActiveOrigin();
+			if (expectedOrigin && new URL(activeOrigin).origin !== new URL(expectedOrigin).origin) {
+				throw new ShowrunnerLibraryError('showrunner_session_changed', 401, 'The Showrunner session changed. Search the library again.');
+			}
 			try {
 				response = await publishedRequest(
-					requireActiveOrigin(),
+					activeOrigin,
 					'/api/public/branded/stream',
 					new URLSearchParams({ contentDid: entry.contentDid }),
 					30 * 60_000
 				);
 			} catch (cause) {
 				if (!(cause instanceof ShowrunnerLibraryError) || cause.status !== 404) throw cause;
-				const fallback = await resolvePrivateFallback(entry);
+				const fallback = await resolvePrivateFallback(entry, activeOrigin);
 				if (!fallback) throw cause;
 				effectiveEntry = { ...fallback.resolved, key: entry.key };
 				response = await fallback.api.downloadDesktop(fallback.resolved);
@@ -492,7 +512,8 @@ export function createShowrunnerLibrary({ out, catalog, admit, fetchFn = fetch }
 		list,
 		getJob: (key: string) => jobs.get(key) ?? null,
 		async start(key: string) {
-			const entry = (await readIndex()).get(key);
+			const expectedOrigin = resolveActiveOrigin();
+			const entry = (await readIndex(expectedOrigin)).get(key);
 			const prior = jobs.get(key);
 			if (prior && ['queued', 'downloading', 'verifying', 'preparing-preview'].includes(prior.phase)) return prior;
 			if (!entry) throw new ShowrunnerLibraryError('showrunner_library_item_missing', 404, 'Search Showrunner again before downloading this item.');
@@ -504,7 +525,7 @@ export function createShowrunnerLibrary({ out, catalog, admit, fetchFn = fetch }
 			jobs.set(key, job);
 			downloads = downloads.then(async () => {
 				try {
-					job.item = await download(entry, job);
+					job.item = await download(entry, job, expectedOrigin);
 					job.phase = 'complete';
 				} catch (error) {
 					job.phase = 'failed';

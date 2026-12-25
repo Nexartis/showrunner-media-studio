@@ -1,19 +1,108 @@
 // SPDX-License-Identifier: MIT
-import { mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
+import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, expect, it, vi } from 'vitest';
+import { promisify } from 'node:util';
+import { stringify } from 'devalue';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createShowrunnerLibrary, ShowrunnerLibraryError } from '../../scripts/dj-sets-showrunner-library.mts';
 import { writeStoredDesktopSession } from '../../src/lib/server/local-showrunner-session';
 
+const execFileAsync = promisify(execFile);
+
+function writeFixtureSession(sessionPath: string, showrunnerBaseUrl = 'https://myshow.tv') {
+	writeStoredDesktopSession({
+		schemaVersion: 1,
+		plane: 'prod',
+		email: 'producer@myshow.tv',
+		accessToken: 'fixture-access',
+		refreshToken: 'fixture-refresh',
+		showrunnerDid: 'did:webvh:showrunner:myshow',
+		showrunnerSlug: 'myshow',
+		showrunnerName: 'MyShow TV',
+		siteSlug: 'myshow',
+		siteLabel: 'myshow.tv',
+		showrunnerBaseUrl,
+		role: 'producer',
+		connectedAt: '2026-12-01T00:00:00.000Z',
+		updatedAt: '2026-12-01T00:00:00.000Z'
+	}, sessionPath);
+}
+
+function privateLibraryPageResponse(rows: Array<{
+	contentDid: string;
+	title: string;
+	creatorName: string;
+	creatorDid: string;
+	durationSeconds: number;
+	mediaDid?: string;
+	updatedAt?: string;
+	brandedFileHash?: string;
+}>) {
+	const brandedContent = rows.map((row) => ({
+		content: {
+			did: row.contentDid,
+			title: row.title,
+			creatorName: row.creatorName,
+			creatorDid: row.creatorDid,
+			durationSeconds: row.durationSeconds
+		},
+		assignment: {
+			...(row.mediaDid ? { brandedMediaDid: row.mediaDid } : {}),
+			brandedTitle: row.title,
+			brandedCreatorName: row.creatorName,
+			...(row.brandedFileHash ? { brandedFileHash: row.brandedFileHash } : {}),
+			...(row.updatedAt ? { updatedAt: row.updatedAt } : {}),
+			status: 'branded_approved'
+		},
+		creator: {
+			did: row.creatorDid,
+			displayName: row.creatorName
+		}
+	}));
+	const data = JSON.parse(stringify({ brandedContent, total: rows.length, totalPages: 1 }));
+	return Response.json({
+		type: 'data',
+		nodes: [{ type: 'data', data }]
+	});
+}
+
+async function createTinyMp4Bytes(dir: string, filename = 'fixture.mp4'): Promise<{ bytes: Buffer; sha256: string }> {
+	const filePath = join(dir, filename);
+	await execFileAsync('ffmpeg', [
+		'-nostdin', '-v', 'error', '-y',
+		'-f', 'lavfi', '-i', 'color=c=black:s=64x64:d=0.2:r=10',
+		'-f', 'lavfi', '-i', 'anullsrc=r=44100:cl=stereo',
+		'-shortest',
+		'-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac',
+		'-movflags', '+faststart',
+		filePath
+	], { timeout: 15_000 });
+	const bytes = await readFile(filePath);
+	return { bytes, sha256: createHash('sha256').update(bytes).digest('hex') };
+}
+
 const originalBaseUrl = process.env.SHOWRUNNER_BASE_URL;
 const originalSessionPath = process.env.MEDIA_STUDIO_SHOWRUNNER_SESSION_PATH;
+const originalCookieHeader = process.env.SHOWRUNNER_COOKIE_HEADER;
+const originalStorageState = process.env.SHOWRUNNER_STORAGE_STATE;
+
+beforeEach(() => {
+	delete process.env.SHOWRUNNER_COOKIE_HEADER;
+	delete process.env.SHOWRUNNER_STORAGE_STATE;
+});
 
 afterEach(() => {
 	if (originalBaseUrl === undefined) delete process.env.SHOWRUNNER_BASE_URL;
 	else process.env.SHOWRUNNER_BASE_URL = originalBaseUrl;
 	if (originalSessionPath === undefined) delete process.env.MEDIA_STUDIO_SHOWRUNNER_SESSION_PATH;
 	else process.env.MEDIA_STUDIO_SHOWRUNNER_SESSION_PATH = originalSessionPath;
+	if (originalCookieHeader === undefined) delete process.env.SHOWRUNNER_COOKIE_HEADER;
+	else process.env.SHOWRUNNER_COOKIE_HEADER = originalCookieHeader;
+	if (originalStorageState === undefined) delete process.env.SHOWRUNNER_STORAGE_STATE;
+	else process.env.SHOWRUNNER_STORAGE_STATE = originalStorageState;
 });
 
 it('searches the public catalogue without credentials and keys each observed rendition separately', async () => {
@@ -254,6 +343,371 @@ it('falls back to the authenticated private media stream when /api/public/brande
 			error: 'showrunner_library_refused'
 		});
 		expect(fetchFn.mock.calls.some(([u]) => String(u).includes(`/api/media/${encodeURIComponent(mediaDid)}/stream`))).toBe(true);
+	} finally {
+		await rm(out, { recursive: true, force: true });
+	}
+});
+
+it('rejects a stale indexed private entry, refreshes the private lookup, and admits only the matching approval revision', async () => {
+	const out = await mkdtemp(join(tmpdir(), 'dj-sets-stale-private-fallback-'));
+	const sessionPath = join(out, 'showrunner-connection.json');
+	delete process.env.SHOWRUNNER_BASE_URL;
+	process.env.MEDIA_STUDIO_SHOWRUNNER_SESSION_PATH = sessionPath;
+	try {
+		writeFixtureSession(sessionPath);
+		const { bytes: freshVideoBytes, sha256: freshSha256 } = await createTinyMp4Bytes(out, 'fresh.mp4');
+		const contentDid = 'did:webvh:QmbYaazRHHik2eMzS4pZRQgr2j7TsziMqF2LCzBwiphxXo:did.ocmeregistry.com:content:upload-stale-refresh';
+		const staleMediaDid = 'did:webvh:QmfStaleMedia1111111111111111111111111111111111:did.ocmeregistry.com:media:upload-stale';
+		const freshMediaDid = 'did:webvh:QmfFreshMedia2222222222222222222222222222222222:did.ocmeregistry.com:media:upload-fresh';
+		const staleUpdatedAt = '2026-12-01T10:00:00.000Z';
+		const freshUpdatedAt = '2026-12-11T19:34:08.707Z';
+		let privateListCalls = 0;
+		const admitted: Array<Record<string, unknown>> = [];
+
+		const fetchFn = vi.fn<typeof fetch>(async (url) => {
+			const s = String(url);
+			if (s.includes('/showrunner/branded-library/__data.json')) {
+				privateListCalls += 1;
+				if (privateListCalls === 1) {
+					return privateLibraryPageResponse([{
+						contentDid,
+						title: 'The Road to Bethlehem',
+						creatorName: 'Cody M. Brooks',
+						creatorDid: 'did:webvh:creator:cody',
+						durationSeconds: 362,
+						mediaDid: staleMediaDid,
+						updatedAt: staleUpdatedAt,
+						brandedFileHash: '1'.repeat(64)
+					}]);
+				}
+				return privateLibraryPageResponse([
+					{
+						contentDid,
+						title: 'The Road to Bethlehem',
+						creatorName: 'Cody M. Brooks',
+						creatorDid: 'did:webvh:creator:cody',
+						durationSeconds: 362,
+						mediaDid: staleMediaDid,
+						updatedAt: staleUpdatedAt,
+						brandedFileHash: '1'.repeat(64)
+					},
+					{
+						contentDid,
+						title: 'The Road to Bethlehem',
+						creatorName: 'Cody M. Brooks',
+						creatorDid: 'did:webvh:creator:cody',
+						durationSeconds: 362,
+						mediaDid: freshMediaDid,
+						updatedAt: freshUpdatedAt,
+						brandedFileHash: freshSha256
+					}
+				]);
+			}
+			if (s.includes('/api/public/branded?')) {
+				return Response.json({
+					success: true,
+					items: [{
+						contentDid,
+						title: 'The Road to Bethlehem',
+						creatorName: 'Cody M. Brooks',
+						genre: null,
+						durationSeconds: 362,
+						updatedAt: freshUpdatedAt
+					}],
+					total: 1,
+					totalPages: 1
+				});
+			}
+			if (s.includes('/api/public/branded/stream?')) {
+				return new Response(null, { status: 404 });
+			}
+			if (s.includes(`/api/media/${encodeURIComponent(freshMediaDid)}/stream`)) {
+				return new Response(new Uint8Array(freshVideoBytes), {
+					status: 200,
+					headers: {
+						'content-type': 'video/mp4',
+						'content-length': String(freshVideoBytes.byteLength)
+					}
+				});
+			}
+			return new Response(null, { status: 404 });
+		});
+
+		const admit = vi.fn(async (item: Record<string, unknown>) => {
+			admitted.push(item);
+			return item;
+		});
+		const library = createShowrunnerLibrary({
+			out,
+			catalog: async () => ({ items: admitted as never[] }),
+			admit: admit as never,
+			fetchFn
+		});
+
+		// Seed library-index.json with the stale private revision first.
+		const seededPrivate = await library.list({ q: 'The Road to Bethlehem', kind: '', offset: 0, cacheOnly: false, published: false });
+		expect(seededPrivate.items).toHaveLength(1);
+		expect(seededPrivate.items[0]).toMatchObject({ mediaDid: staleMediaDid, approvalUpdatedAt: staleUpdatedAt });
+
+		// Browse the newer published revision and attempt download (public stream returns 404).
+		const pub = (await library.list({ q: 'The Road to Bethlehem', kind: '', offset: 0, cacheOnly: false, published: true })).items[0];
+		await library.start(pub.key);
+		await vi.waitFor(() => expect(library.getJob(pub.key)?.phase).toBe('complete'), { timeout: 10_000 });
+
+		expect(privateListCalls).toBe(2);
+		expect(fetchFn.mock.calls.some(([u]) => String(u).includes(encodeURIComponent(staleMediaDid)))).toBe(false);
+		expect(fetchFn.mock.calls.some(([u]) => String(u).includes(`/api/media/${encodeURIComponent(freshMediaDid)}/stream`))).toBe(true);
+		expect(admit).toHaveBeenCalledTimes(1);
+		expect(admitted[0]).toMatchObject({
+			contentDid,
+			mediaDid: freshMediaDid,
+			approvalUpdatedAt: freshUpdatedAt,
+			expectedSha256: freshSha256,
+			sha256: freshSha256,
+			cloudKey: pub.key
+		});
+
+		// Cached lookup now recognizes the admitted matching revision.
+		const reloaded = await library.list({ q: 'The Road to Bethlehem', kind: '', offset: 0, cacheOnly: false, published: true });
+		expect(reloaded.items[0]).toMatchObject({ cachedLocally: true });
+	} finally {
+		await rm(out, { recursive: true, force: true });
+	}
+}, 20_000);
+
+it('fails closed without leaking or admitting unauthorized media on a 403 private lookup or stream error', async () => {
+	const out = await mkdtemp(join(tmpdir(), 'dj-sets-403-private-fallback-'));
+	const sessionPath = join(out, 'showrunner-connection.json');
+	delete process.env.SHOWRUNNER_BASE_URL;
+	process.env.MEDIA_STUDIO_SHOWRUNNER_SESSION_PATH = sessionPath;
+	try {
+		writeFixtureSession(sessionPath);
+		const contentDid = 'did:webvh:QmbYaazRHHik2eMzS4pZRQgr2j7TsziMqF2LCzBwiphxXo:did.ocmeregistry.com:content:upload-forbidden';
+		const mediaDid = 'did:webvh:QmfForbiddenMedia333333333333333333333333333333:did.ocmeregistry.com:media:upload-forbidden';
+		const publishedAt = '2026-12-11T19:34:08.707Z';
+		let denyLookup = true;
+
+		const fetchFn = vi.fn<typeof fetch>(async (url) => {
+			const s = String(url);
+			if (s.includes('/api/public/branded?')) {
+				return Response.json({
+					success: true,
+					items: [{
+						contentDid,
+						title: 'Restricted Track',
+						creatorName: 'Scoped Artist',
+						genre: null,
+						durationSeconds: 210,
+						updatedAt: publishedAt
+					}],
+					total: 1,
+					totalPages: 1
+				});
+			}
+			if (s.includes('/api/public/branded/stream?')) {
+				return new Response(null, { status: 404 });
+			}
+			if (s.includes('/showrunner/branded-library/__data.json')) {
+				if (denyLookup) return new Response(null, { status: 403 });
+				return privateLibraryPageResponse([{
+					contentDid,
+					title: 'Restricted Track',
+					creatorName: 'Scoped Artist',
+					creatorDid: 'did:webvh:creator:scoped',
+					durationSeconds: 210,
+					mediaDid,
+					updatedAt: publishedAt
+				}]);
+			}
+			if (s.includes(`/api/media/${encodeURIComponent(mediaDid)}/stream`)) {
+				return new Response(null, { status: 403 });
+			}
+			return new Response(null, { status: 404 });
+		});
+
+		const admit = vi.fn(async (item) => item);
+		const library = createShowrunnerLibrary({
+			out, catalog: async () => ({ items: [] }), admit, fetchFn
+		});
+
+		// Case 1: 403 on private library lookup fails closed to original 404 without calling media stream or admit.
+		const pub = (await library.list({ q: 'Restricted Track', kind: '', offset: 0, cacheOnly: false, published: true })).items[0];
+		await library.start(pub.key);
+		await vi.waitFor(() => expect(library.getJob(pub.key)?.phase).toBe('failed'));
+		expect(library.getJob(pub.key)).toMatchObject({
+			phase: 'failed',
+			error: 'showrunner_published_refused'
+		});
+		expect(fetchFn.mock.calls.some(([u]) => String(u).includes('/api/media/'))).toBe(false);
+		expect(admit).not.toHaveBeenCalled();
+
+		// Case 2: 403 on private media stream fails closed and never admits unauthorized media.
+		denyLookup = false;
+		await library.start(pub.key);
+		await vi.waitFor(() => expect(library.getJob(pub.key)?.phase).toBe('failed'));
+		expect(library.getJob(pub.key)).toMatchObject({
+			phase: 'failed',
+			error: 'showrunner_library_refused'
+		});
+		expect(admit).not.toHaveBeenCalled();
+	} finally {
+		await rm(out, { recursive: true, force: true });
+	}
+});
+
+it('propagates the original public 404 cleanly when no authenticated private revision matches publishedAt', async () => {
+	const out = await mkdtemp(join(tmpdir(), 'dj-sets-no-matching-revision-'));
+	const sessionPath = join(out, 'showrunner-connection.json');
+	delete process.env.SHOWRUNNER_BASE_URL;
+	process.env.MEDIA_STUDIO_SHOWRUNNER_SESSION_PATH = sessionPath;
+	try {
+		writeFixtureSession(sessionPath);
+		const contentDid = 'did:webvh:QmbYaazRHHik2eMzS4pZRQgr2j7TsziMqF2LCzBwiphxXo:did.ocmeregistry.com:content:upload-mismatch';
+		const staleMediaDid = 'did:webvh:QmfOldOnlyMedia44444444444444444444444444444444:did.ocmeregistry.com:media:upload-old-only';
+		const undatedMediaDid = 'did:webvh:QmfUndatedMedia55555555555555555555555555555555:did.ocmeregistry.com:media:upload-undated';
+		const staleUpdatedAt = '2026-12-01T10:00:00.000Z';
+		const publishedAt = '2026-12-11T19:34:08.707Z';
+
+		const fetchFn = vi.fn<typeof fetch>(async (url) => {
+			const s = String(url);
+			if (s.includes('/showrunner/branded-library/__data.json')) {
+				return privateLibraryPageResponse([
+					{
+						contentDid,
+						title: 'Unpublished Revision',
+						creatorName: 'Fixture Artist',
+						creatorDid: 'did:webvh:creator:fixture',
+						durationSeconds: 180,
+						mediaDid: staleMediaDid,
+						updatedAt: staleUpdatedAt
+					},
+					{
+						contentDid,
+						title: 'Unpublished Revision',
+						creatorName: 'Fixture Artist',
+						creatorDid: 'did:webvh:creator:fixture',
+						durationSeconds: 180,
+						mediaDid: undatedMediaDid
+					}
+				]);
+			}
+			if (s.includes('/api/public/branded?')) {
+				return Response.json({
+					success: true,
+					items: [{
+						contentDid,
+						title: 'Unpublished Revision',
+						creatorName: 'Fixture Artist',
+						genre: null,
+						durationSeconds: 180,
+						updatedAt: publishedAt
+					}],
+					total: 1,
+					totalPages: 1
+				});
+			}
+			if (s.includes('/api/public/branded/stream?')) {
+				return new Response(null, { status: 404 });
+			}
+			return new Response(null, { status: 404 });
+		});
+
+		const admit = vi.fn(async (item) => item);
+		const library = createShowrunnerLibrary({
+			out, catalog: async () => ({ items: [] }), admit, fetchFn
+		});
+
+		// Seed library-index.json with both a stale revision and an entry lacking approvalUpdatedAt.
+		await library.list({ q: 'Unpublished Revision', kind: '', offset: 0, cacheOnly: false, published: false });
+		const pub = (await library.list({ q: 'Unpublished Revision', kind: '', offset: 0, cacheOnly: false, published: true })).items[0];
+		await library.start(pub.key);
+		await vi.waitFor(() => expect(library.getJob(pub.key)?.phase).toBe('failed'));
+
+		expect(library.getJob(pub.key)).toMatchObject({
+			phase: 'failed',
+			error: 'showrunner_published_refused',
+			message: expect.stringContaining('404')
+		});
+		expect(fetchFn.mock.calls.some(([u]) => String(u).includes('/api/media/'))).toBe(false);
+		expect(admit).not.toHaveBeenCalled();
+	} finally {
+		await rm(out, { recursive: true, force: true });
+	}
+});
+
+it('rejects private fallback on non-404 public stream errors and enforces SHA-256 verification on fallback downloads', async () => {
+	const out = await mkdtemp(join(tmpdir(), 'dj-sets-fallback-integrity-'));
+	const sessionPath = join(out, 'showrunner-connection.json');
+	delete process.env.SHOWRUNNER_BASE_URL;
+	process.env.MEDIA_STUDIO_SHOWRUNNER_SESSION_PATH = sessionPath;
+	try {
+		writeFixtureSession(sessionPath);
+		const contentDid = 'did:webvh:QmbYaazRHHik2eMzS4pZRQgr2j7TsziMqF2LCzBwiphxXo:did.ocmeregistry.com:content:upload-integrity';
+		const mediaDid = 'did:webvh:QmfIntegrityMedia6666666666666666666666666666666:did.ocmeregistry.com:media:upload-integrity';
+		const publishedAt = '2026-12-11T19:34:08.707Z';
+		let publicStreamStatus = 500;
+
+		const fetchFn = vi.fn<typeof fetch>(async (url) => {
+			const s = String(url);
+			if (s.includes('/api/public/branded?')) {
+				return Response.json({
+					success: true,
+					items: [{
+						contentDid,
+						title: 'Integrity Track',
+						creatorName: 'Fixture Artist',
+						genre: null,
+						durationSeconds: 180,
+						updatedAt: publishedAt
+					}],
+					total: 1,
+					totalPages: 1
+				});
+			}
+			if (s.includes('/api/public/branded/stream?')) {
+				return new Response('error', { status: publicStreamStatus });
+			}
+			if (s.includes('/showrunner/branded-library/__data.json')) {
+				return privateLibraryPageResponse([{
+					contentDid,
+					title: 'Integrity Track',
+					creatorName: 'Fixture Artist',
+					creatorDid: 'did:webvh:creator:fixture',
+					durationSeconds: 180,
+					mediaDid,
+					updatedAt: publishedAt,
+					brandedFileHash: 'f'.repeat(64)
+				}]);
+			}
+			if (s.includes(`/api/media/${encodeURIComponent(mediaDid)}/stream`)) {
+				const tampered = Buffer.from('not the expected bytes');
+				return new Response(tampered, {
+					status: 200,
+					headers: { 'content-type': 'video/mp4', 'content-length': String(tampered.byteLength) }
+				});
+			}
+			return new Response(null, { status: 404 });
+		});
+
+		const admit = vi.fn(async (item) => item);
+		const library = createShowrunnerLibrary({
+			out, catalog: async () => ({ items: [] }), admit, fetchFn
+		});
+		const pub = (await library.list({ q: 'Integrity Track', kind: '', offset: 0, cacheOnly: false, published: true })).items[0];
+
+		// 500 on public stream must NOT fall back to private library.
+		await library.start(pub.key);
+		await vi.waitFor(() => expect(library.getJob(pub.key)?.phase).toBe('failed'));
+		expect(library.getJob(pub.key)).toMatchObject({ phase: 'failed', error: 'showrunner_published_refused' });
+		expect(fetchFn.mock.calls.some(([u]) => String(u).includes('/showrunner/branded-library/'))).toBe(false);
+		expect(admit).not.toHaveBeenCalled();
+
+		// 404 fallback still enforces SHA-256 verification and fails closed on mismatch.
+		publicStreamStatus = 404;
+		await library.start(pub.key);
+		await vi.waitFor(() => expect(library.getJob(pub.key)?.phase).toBe('failed'));
+		expect(library.getJob(pub.key)).toMatchObject({ phase: 'failed', error: 'showrunner_file_digest_mismatch' });
+		expect(admit).not.toHaveBeenCalled();
 	} finally {
 		await rm(out, { recursive: true, force: true });
 	}
