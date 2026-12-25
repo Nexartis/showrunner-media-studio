@@ -96,7 +96,9 @@ async function installRoutes(page: Page) {
 		)
 	];
 	let jobStatus = 'running';
+	let putCounter = 0;
 	const validationRequests: Array<Record<string, unknown>> = [];
+	const putRequests: Array<Record<string, unknown>> = [];
 
 	await page.route('**/api/branding/review', async (route) => {
 		if (route.request().method() === 'GET') {
@@ -112,29 +114,53 @@ async function installRoutes(page: Page) {
 			return;
 		}
 		const body = (await route.request().postDataJSON()) as Record<string, unknown>;
-		items = items.map((row) =>
-			row.sourceSha256 === body.sourceSha256
-				? {
-						...row,
-						label: {
-							title: body.title,
-							artist: body.artist,
-							handle: body.handle,
-							platform: body.platform,
-							template: body.template
-						},
-						decision: body.decision,
-						note: body.note,
-						reviewerName: body.reviewerName,
-						saved: true,
-						updatedAt: '2026-11-12T20:05:00.000Z'
-					}
-				: row
-		);
+		putRequests.push(body);
+		putCounter += 1;
+		const updatedAt = `2026-11-12T20:05:${String(putCounter).padStart(2, '0')}.000Z`;
+		let matchedRow: Record<string, unknown> | undefined;
+		items = items.map((row) => {
+			if (row.sourceSha256 !== body.sourceSha256) return row;
+			matchedRow = {
+				...row,
+				label: {
+					title: body.title,
+					artist: body.artist,
+					handle: body.handle ?? '',
+					platform: body.platform ?? 'X',
+					template: body.template ?? 'aimvs-music-video-v1'
+				},
+				decision: body.decision ?? row.decision,
+				note: body.note ?? '',
+				reviewerName: body.reviewerName ?? 'Curator',
+				isPremiere: Boolean(body.isPremiere),
+				contentTags: Array.isArray(body.contentTags) ? body.contentTags : [],
+				dismissedFlags: Array.isArray(body.dismissedFlags) ? body.dismissedFlags : [],
+				saved: true,
+				updatedAt
+			};
+			return matchedRow;
+		});
 		await route.fulfill({
 			json: {
 				ok: true,
-				saved: items.find((row) => row.sourceSha256 === body.sourceSha256)
+				saved: {
+					sourceSha256: body.sourceSha256,
+					sourcePath: body.sourcePath ?? matchedRow?.filePath ?? '/intake/One.mp4',
+					title: body.title,
+					artist: body.artist,
+					handle: body.handle ?? '',
+					platform: body.platform ?? 'X',
+					template: body.template ?? 'aimvs-music-video-v1',
+					decision: body.decision ?? 'pending',
+					note: body.note ?? '',
+					reviewerName: body.reviewerName ?? 'Curator',
+					researchStatus: matchedRow?.researchStatus ?? 'pending',
+					research: matchedRow?.research ?? {},
+					isPremiere: Boolean(body.isPremiere),
+					contentTags: Array.isArray(body.contentTags) ? body.contentTags : [],
+					dismissedFlags: Array.isArray(body.dismissedFlags) ? body.dismissedFlags : [],
+					updatedAt
+				}
 			}
 		});
 	});
@@ -209,7 +235,7 @@ async function installRoutes(page: Page) {
 		});
 	});
 
-	return { validationRequests };
+	return { validationRequests, putRequests };
 }
 
 test('curator validates, corrects and rebrands incoming labels', async ({ page }) => {
@@ -276,6 +302,179 @@ test('filters distinguish open corrections, missing renders and excluded media',
 	await filters.getByRole('button', { name: /Awaiting render/ }).click();
 	await expect(page.getByLabel('Two.mp4 title')).toHaveValue('In The Hours Between');
 	await expect(page.getByText('Showing 1 of 2')).toBeVisible();
+});
+
+test('promoteToStationAsset preserves unsaved edits on other rows and unsaved handle on promoted row', async ({
+	page
+}) => {
+	const { putRequests } = await installRoutes(page);
+	const promoteUpdatedAt = '2026-11-12T20:10:00.000Z';
+
+	await page.route('**/api/branding/promote-station-asset', async (route) => {
+		const body = (await route.request().postDataJSON()) as Record<string, unknown>;
+		await route.fulfill({
+			json: {
+				ok: true,
+				stationAsset: {
+					id: 'station-asset-001',
+					title: body.title,
+					removedBrandedDuplicates: 0
+				},
+				saved: {
+					sourceSha256: body.sourceSha256,
+					sourcePath: body.sourcePath,
+					title: body.title,
+					artist: body.artist,
+					handle: 'X: @blakebrody',
+					platform: 'X',
+					template: 'bumper',
+					decision: 'held',
+					note: 'Moved to unbranded Station Assets',
+					reviewerName: body.reviewerName ?? 'Curator',
+					isPremiere: false,
+					contentTags: ['bumper'],
+					dismissedFlags: [],
+					updatedAt: promoteUpdatedAt
+				}
+			}
+		});
+	});
+
+	await page.goto('/?station=branding');
+	await expect(page.getByLabel('One.mp4 title')).toHaveValue('Gold Hour');
+
+	// Select row 2 and enter an unsaved title edit (hold PUT in-flight? no, block autosave flush on row 2 by editing while active, then verify row 2 stays dirty if PUT fails or before flush).
+	// Wait: selecting row 1 flushes pending autosave on row 2, so instead make row 1 active, edit row 2 via rapid edit or simulate another dirty row:
+	// First edit row 2 title and cancel its autosave by rejecting PUT for shaTwo once so row 2 stays explicitly dirty.
+	let blockRowTwoPut = true;
+	await page.route('**/api/branding/review', async (route) => {
+		if (route.request().method() === 'PUT') {
+			const body = (await route.request().postDataJSON()) as Record<string, unknown>;
+			if (body.sourceSha256 === shaTwo && blockRowTwoPut) {
+				await route.fulfill({
+					status: 409,
+					json: { ok: false, message: 'Simulated conflict keeping row 2 dirty' }
+				});
+				return;
+			}
+		}
+		await route.fallback();
+	});
+
+	const queueRail = page.getByRole('complementary', { name: 'Incoming videos queue' });
+	await queueRail.getByRole('button', { name: /In The Hours Between/i }).click();
+	await expect(page.getByLabel('Two.mp4 title')).toHaveValue('In The Hours Between');
+	await page.getByLabel('Two.mp4 title').fill('In The Hours Between (Unsaved Draft)');
+
+	// Switch back to row 1 (attempts flush on row 2 which fails with 409, leaving row 2 dirty)
+	const rowTwo409 = page.waitForResponse(
+		(res) => res.url().includes('/api/branding/review') && res.status() === 409
+	);
+	await queueRail.getByRole('button', { name: /Gold Hour/i }).click();
+	await rowTwo409;
+	await expect(page.getByLabel('One.mp4 title')).toHaveValue('Gold Hour');
+
+	// Edit handle on row 1 right before promoting (non-promoted field)
+	await page.getByLabel('One.mp4 handle').fill('X: @blakebrody_new');
+	await page.getByRole('button', { name: /QC & SIGNAL details/i }).click();
+	await page.getByRole('button', { name: 'Move to Unbranded Asset' }).first().click();
+
+	// Wait for promote toast
+	await expect(page.getByText(/Moved "Gold Hour" to unbranded Station Assets/)).toBeVisible();
+
+	// Promoted row preserves the unsaved client handle and schedules autosave against the new updatedAt
+	await expect
+		.poll(() =>
+			putRequests.find(
+				(req) =>
+					req.sourceSha256 === shaOne &&
+					req.handle === 'X: @blakebrody_new' &&
+					req.expectedUpdatedAt === promoteUpdatedAt
+			)
+		)
+		.toBeTruthy();
+
+	// Switch to row 2 and verify its unsaved edit was NOT wiped by promoteToStationAsset
+	blockRowTwoPut = false;
+	await queueRail.getByRole('button', { name: /In The Hours Between \(Unsaved Draft\)/i }).click();
+	await expect(page.getByLabel('Two.mp4 title')).toHaveValue('In The Hours Between (Unsaved Draft)');
+});
+
+test('analyzeVideos preserves dirty rows and baselines newly discovered clean rows', async ({
+	page
+}) => {
+	const shaThree = 'c'.repeat(64);
+	await installRoutes(page);
+
+	// Block automatic PUT for row 1 while we trigger Analyze QC so row 1 stays dirty
+	await page.route('**/api/branding/review', async (route) => {
+		if (route.request().method() === 'PUT') {
+			await route.fulfill({ status: 409, json: { ok: false, message: 'Keep dirty for test' } });
+			return;
+		}
+		await route.fallback();
+	});
+
+	await page.route('**/api/branding/analyze', async (route) => {
+		const analyzedRows = [
+			item(
+				{
+					sourceSha256: shaOne,
+					analysis: {
+						safetyStatus: 'safe',
+						safetyReasons: ['Verified visual QC frame sweep']
+					}
+				},
+				0
+			),
+			item({ sourceSha256: shaTwo }, 1),
+			item(
+				{
+					sourceSha256: shaThree,
+					fileName: 'Three.mp4',
+					filePath: '/intake/Three.mp4',
+					label: {
+						title: 'Midnight Pulse',
+						artist: 'Nova Echo',
+						handle: 'X: @novaecho',
+						platform: 'X',
+						template: 'aimvs-music-video-v1'
+					}
+				},
+				1
+			)
+		];
+		await route.fulfill({
+			json: {
+				ok: true,
+				analyzedCount: 3,
+				cachedCount: 0,
+				warnings: [],
+				items: analyzedRows,
+				summary: summary(analyzedRows)
+			}
+		});
+	});
+
+	await page.goto('/?station=branding');
+	await expect(page.getByLabel('One.mp4 title')).toHaveValue('Gold Hour');
+	await page.getByLabel('One.mp4 title').fill('Gold Hour (Edited Title)');
+
+	await page.getByTestId('branding-more-menu-btn').click();
+	await page.getByRole('menuitem', { name: /Analyze QC/i }).click();
+	await expect(page.getByText(/QC complete \(3 fresh, 0 cached\)/)).toBeVisible();
+
+	// Row 1 retains its unsaved title edit while receiving updated QC evidence
+	await expect(page.getByLabel('One.mp4 title')).toHaveValue('Gold Hour (Edited Title)');
+	await page.getByRole('button', { name: /QC & SIGNAL details/i }).click();
+	await expect(page.getByText(/Verified visual QC frame sweep/)).toBeVisible();
+
+	// Newly discovered row 3 appears cleanly in the queue
+	await expect(
+		page
+			.getByRole('complementary', { name: 'Incoming videos queue' })
+			.getByRole('button', { name: /Midnight Pulse/i })
+	).toBeVisible();
 });
 
 test('invalid render selectors cannot expand to the whole approved library', async ({

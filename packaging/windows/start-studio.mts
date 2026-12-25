@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Run before adapter-node snapshots its environment. Keep writable state outside Program Files.
-import { mkdirSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
@@ -40,7 +40,9 @@ Object.assign(process.env, {
 	MEDIA_STUDIO_BRANDING_JOBS_ROOT: join(data, 'branding-jobs'),
 	MEDIA_STUDIO_BRANDING_HASH_CACHE: join(data, 'branding-hashes.json'),
 	MEDIA_STUDIO_STORAGE_CONFIG_PATH: join(data, 'storage-locations.json'),
-	MEDIA_STUDIO_FONT_DIR: join(runtime, 'static', 'fonts'),
+	MEDIA_STUDIO_FONT_DIR: existsSync(join(runtime, 'build', 'client', 'fonts'))
+		? join(runtime, 'build', 'client', 'fonts')
+		: join(runtime, 'static', 'fonts'),
 	MEDIA_STUDIO_INTAKE_ROOT: intake,
 	MEDIA_STUDIO_INCOMING_ROOT: intake,
 	MEDIA_STUDIO_ARTIFACT_ROOT: artifacts,

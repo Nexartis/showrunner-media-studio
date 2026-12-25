@@ -87,7 +87,9 @@ test('compact Studio keeps running order, library, display and Co-Drive controls
 		[320, 568],
 		[390, 844],
 		[768, 1024],
-		[1024, 768]
+		[1024, 768],
+		[1440, 900],
+		[460, 380]
 	]) {
 		await test.step(`${width} × ${height}`, async () => {
 			await page.setViewportSize({ width, height });
@@ -98,6 +100,10 @@ test('compact Studio keeps running order, library, display and Co-Drive controls
 					await reachable(item);
 				}
 			}
+			const overflow = await page.evaluate(
+				() => document.documentElement.scrollWidth - window.innerWidth
+			);
+			expect(overflow).toBeLessThanOrEqual(1);
 		});
 	}
 
@@ -119,4 +125,66 @@ test('compact Studio keeps running order, library, display and Co-Drive controls
 	await reachable(rail.getByRole('textbox', { name: 'Send Co-Drive signal or instruction' }));
 	await rail.getByRole('button', { name: 'Close Co-Drive' }).tap();
 	await expect(rail).toHaveCount(0);
+
+	// 4-viewport proof matrix across primary stations + 460x380 Omarchy quarter-tile overlay checks
+	const proofViewports: Array<[number, number]> = [
+		[390, 844],
+		[768, 1024],
+		[1440, 900],
+		[460, 380]
+	];
+	const primaryStations = ['home', 'inbox', 'branding', 'compiler', 'master', 'settings'] as const;
+	for (const station of primaryStations) {
+		await page.goto(`/?station=${station}`);
+		await expect(page.locator('#studio-boot')).toHaveCount(0);
+		for (const [width, height] of proofViewports) {
+			await test.step(`station=${station} @ ${width}×${height}`, async () => {
+				await page.setViewportSize({ width, height });
+				const overflow = await page.evaluate(
+					() => document.documentElement.scrollWidth - window.innerWidth
+				);
+				expect(overflow).toBeLessThanOrEqual(1);
+			});
+		}
+	}
+
+	// Verify CommandPalette and AgentCoDriveRail fit inside the 460x380 Omarchy quarter-tile
+	await page.setViewportSize({ width: 460, height: 380 });
+	await page.goto('/?station=compiler');
+	await expect(page.locator('#studio-boot')).toHaveCount(0);
+
+	const paletteTrigger = page.getByTestId('sidebar-palette-button');
+	await reachable(paletteTrigger);
+	await paletteTrigger.tap();
+	const paletteDialog = page.locator('dialog.command-palette[open]');
+	await expect(paletteDialog).toBeVisible();
+	const paletteBox = await paletteDialog.boundingBox();
+	expect(paletteBox).not.toBeNull();
+	expect(paletteBox!.x).toBeGreaterThanOrEqual(0);
+	expect(paletteBox!.y).toBeGreaterThanOrEqual(0);
+	expect(paletteBox!.x + paletteBox!.width).toBeLessThanOrEqual(460);
+	expect(paletteBox!.y + paletteBox!.height).toBeLessThanOrEqual(380);
+	expect(
+		await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)
+	).toBeLessThanOrEqual(1);
+	await page.keyboard.press('Escape');
+	await expect(paletteDialog).toHaveCount(0);
+
+	const quarterLauncher = page.getByTestId('dock-codrive-button');
+	await reachable(quarterLauncher);
+	await quarterLauncher.tap();
+	const quarterRail = page.getByTestId('agent-codrive-rail');
+	await expect(quarterRail).toBeVisible();
+	const railBox = await quarterRail.boundingBox();
+	expect(railBox).not.toBeNull();
+	expect(railBox!.x).toBeGreaterThanOrEqual(0);
+	expect(railBox!.y).toBeGreaterThanOrEqual(0);
+	expect(railBox!.x + railBox!.width).toBeLessThanOrEqual(460);
+	expect(railBox!.y + railBox!.height).toBeLessThanOrEqual(380);
+	await reachable(quarterRail.getByRole('textbox', { name: 'Send Co-Drive signal or instruction' }));
+	expect(
+		await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)
+	).toBeLessThanOrEqual(1);
+	await quarterRail.getByRole('button', { name: 'Close Co-Drive' }).tap();
+	await expect(quarterRail).toHaveCount(0);
 });

@@ -237,10 +237,41 @@
 		}
 	}
 
+	function getFocusableControls(container: HTMLElement): HTMLElement[] {
+		return Array.from(
+			container.querySelectorAll<HTMLElement>(
+				'button:not(:disabled), a[href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])'
+			)
+		).filter((el) => el.getClientRects().length > 0);
+	}
+
 	function handleKeydown(ev: KeyboardEvent): void {
-		if (open && ev.key === 'Escape') {
+		if (!open) return;
+		if (ev.key === 'Escape') {
 			ev.stopPropagation();
 			onClose();
+			return;
+		}
+		if (ev.key === 'Tab' && modalPanelEl) {
+			const controls = getFocusableControls(modalPanelEl);
+			if (controls.length === 0) {
+				ev.preventDefault();
+				modalPanelEl.focus();
+				return;
+			}
+			const first = controls[0]!;
+			const last = controls[controls.length - 1]!;
+			const active = document.activeElement;
+			if (!active || !modalPanelEl.contains(active)) {
+				ev.preventDefault();
+				(ev.shiftKey ? last : first).focus();
+			} else if (ev.shiftKey && (active === first || active === modalPanelEl)) {
+				ev.preventDefault();
+				last.focus();
+			} else if (!ev.shiftKey && active === last) {
+				ev.preventDefault();
+				first.focus();
+			}
 		}
 	}
 

@@ -2,14 +2,22 @@
 // Copyright (c) 2026 Nexartis, LLC. All rights reserved.
 
 import { json } from '@sveltejs/kit';
+import { RequestBodyError, readBoundedJson } from '$lib/server/local-request-guard';
 import {
 	exportStudioProfileBundle,
 	importStudioProfileBundle,
 	StudioProfileBundleError
 } from '$lib/server/studio-profile-bundle';
+import { isResponse, requireLocalControlPlane } from '../../_control-plane';
 import type { RequestHandler } from './$types';
 
-export const GET: RequestHandler = async ({ url }) => {
+const MAX_PROFILE_BUNDLE_BYTES = 32 * 1024 * 1024;
+
+export const GET: RequestHandler = async (event) => {
+	const context = requireLocalControlPlane(event);
+	if (isResponse(context)) return context;
+
+	const { url } = event;
 	try {
 		const includeBranding = url.searchParams.get('includeBranding') !== '0';
 		const includeCatalogIntelligence = url.searchParams.get('includeCatalogIntelligence') !== '0';
@@ -54,19 +62,41 @@ export const GET: RequestHandler = async ({ url }) => {
 	}
 };
 
-export const POST: RequestHandler = async ({ request }) => {
-	try {
-		const body = (await request.json().catch(() => null)) as {
-			action?: 'export' | 'preview' | 'import';
-			mode?: 'merge' | 'replace';
-			includeBranding?: boolean;
-			includeCatalogIntelligence?: boolean;
-			includeSignal?: boolean;
-			uiPreferences?: Record<string, unknown>;
-			bundle?: unknown;
-		} | null;
+export const POST: RequestHandler = async (event) => {
+	const context = requireLocalControlPlane(event);
+	if (isResponse(context)) return context;
 
-		if (!body || typeof body !== 'object') {
+	try {
+		let parsed: unknown;
+		try {
+			parsed = await readBoundedJson(event.request, MAX_PROFILE_BUNDLE_BYTES);
+		} catch (err) {
+			if (err instanceof RequestBodyError) {
+				return json(
+					{ ok: false, error: err.errorClass, message: err.message },
+					{ status: err.status }
+				);
+			}
+			return json(
+				{ ok: false, error: 'invalid_json', message: 'Expected JSON request body.' },
+				{ status: 400 }
+			);
+		}
+
+		const body =
+			parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+				? (parsed as {
+						action?: 'export' | 'preview' | 'import';
+						mode?: 'merge' | 'replace';
+						includeBranding?: boolean;
+						includeCatalogIntelligence?: boolean;
+						includeSignal?: boolean;
+						uiPreferences?: Record<string, unknown>;
+						bundle?: unknown;
+					})
+				: null;
+
+		if (!body) {
 			return json({ ok: false, error: 'invalid_json', message: 'Expected JSON request body.' }, { status: 400 });
 		}
 

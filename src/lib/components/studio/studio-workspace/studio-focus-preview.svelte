@@ -28,18 +28,52 @@
 		completionPercent,
 		setPrompt
 	}: Props = $props();
+
+	let videoError = $state(false);
+	let videoRetry = $state(0);
+
+	$effect(() => {
+		void mediaUrl;
+		videoError = false;
+		videoRetry = 0;
+	});
 </script>
 
 <div class="focus-preview" aria-label="Clip preview">
 	{#if candidateReady && hasDelivery}
-		<video
-			use:releaseMediaOnDestroy
-			controls
-			muted
-			preload="metadata"
-			src={mediaUrl}
-			aria-label="Measured generation delivery candidate"
-		></video>
+		{#if videoError}
+			<div
+				class="video-fallback"
+				role="status"
+				aria-label="Measured generation delivery candidate"
+			>
+				<p>Delivery candidate video could not be loaded or decoded.</p>
+				<button
+					type="button"
+					class="video-retry-btn"
+					onclick={() => {
+						videoError = false;
+						videoRetry += 1;
+					}}
+				>
+					Retry preview
+				</button>
+			</div>
+		{:else}
+			{#key `${mediaUrl ?? ''}:${videoRetry}`}
+				<video
+					use:releaseMediaOnDestroy
+					controls
+					muted
+					preload="metadata"
+					src={mediaUrl}
+					aria-label="Measured generation delivery candidate"
+					onerror={() => {
+						videoError = true;
+					}}
+				></video>
+			{/key}
+		{/if}
 		<span>{qcPassed ? 'MEASURED DELIVERY · QC PASSED' : 'DELIVERY CANDIDATE · QC INCOMPLETE'}</span>
 	{:else}
 		<div class="preview-glow" aria-hidden="true"></div>
@@ -84,6 +118,32 @@
 		width: 100%;
 		height: 100%;
 		object-fit: contain;
+	}
+	.video-fallback {
+		display: flex;
+		flex-direction: column;
+		align-items: center;
+		justify-content: center;
+		gap: var(--space-3);
+		width: 100%;
+		height: 100%;
+		padding: var(--space-4);
+		text-align: center;
+		color: var(--color-text-secondary);
+		font-size: var(--text-xs);
+		background: var(--color-surface-bg);
+	}
+	.video-fallback p {
+		margin: 0;
+	}
+	.video-retry-btn {
+		padding: var(--space-1) var(--space-3);
+		border-radius: var(--radius-md);
+		border: 1px solid var(--color-border-strong);
+		background: var(--color-surface-raised);
+		color: var(--color-text-primary);
+		font-size: var(--text-xs);
+		cursor: pointer;
 	}
 	.focus-preview > span {
 		position: absolute;

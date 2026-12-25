@@ -12,7 +12,15 @@ import {
   releaseDesktopInstanceLock,
   updateDesktopInstanceLockPort,
 } from "../src/server.ts";
-import { BUNDLED_STUDIO_PORT, planBundledRuntime, resolveDesktopDataDir } from "../src/runtime.ts";
+import {
+  BUNDLED_STUDIO_PORT,
+  buildBundledRuntimeEnv,
+  isIsolatedRuntimeLaunch,
+  planBundledRuntime,
+  resolveDesktopDataDir,
+  resolveRuntimeFontDir,
+} from "../src/runtime.ts";
+import { isIsolatedDesktopLaunch } from "../main.ts";
 
 /**
  * Every handler call must carry a Host header, exactly as a real HTTP/1.x
@@ -745,9 +753,20 @@ Deno.test("planBundledRuntime resolves Linux / Omarchy portable bundle layout an
     assert(plan!.dataDir.includes("showrunner-mediastudio"));
 
     const xdgDir = resolveDesktopDataDir("linux", {
-      get: (k: string) => (k === "XDG_DATA_HOME" ? "/tmp/xdg-test" : "/tmp/home"),
+      get: (k: string) =>
+        k === "XDG_DATA_HOME" ? "/tmp/xdg-test" : k === "HOME" ? "/tmp/home" : undefined,
     });
     assertEquals(xdgDir, "/tmp/xdg-test/showrunner-mediastudio/data");
+
+    const explicitDir = resolveDesktopDataDir("linux", {
+      get: (k: string) =>
+        k === "MEDIA_STUDIO_DATA_DIR"
+          ? "/srv/studio-data"
+          : k === "XDG_DATA_HOME"
+          ? "/tmp/xdg-test"
+          : "/tmp/home",
+    });
+    assertEquals(explicitDir, "/srv/studio-data");
   } finally {
     await Deno.remove(temp, { recursive: true });
   }
@@ -929,4 +948,145 @@ Deno.test("desktop proxy streams a chunked source beyond its JSON buffer", async
   } finally {
     await upstream.shutdown();
   }
+});
+
+Deno.test("desktop refresh accepts allowlisted local Studio ports while still refusing unlisted ports and desktop port", async () => {
+  const studio = Deno.serve(
+    { hostname: "127.0.0.1", port: 0, onListen: () => {} },
+    (request) =>
+      new URL(request.url).pathname === "/api/health"
+        ? Response.json({
+          ok: true,
+          data: { service: "musicvideoshow-media-studio", status: "ok" },
+        })
+        : new Response("studio on allowlisted port"),
+  );
+  const dynamicPort = studio.addr.port;
+  try {
+    const candidateOrigin = `http://127.0.0.1:${dynamicPort}`;
+    const handler = createDesktopHandler({
+      studioOrigin: "http://127.0.0.1:5276",
+      desktopOrigin: "http://127.0.0.1:5180",
+      allowedStudioPorts: [5191, 5176, 5173, 5276, 4173, 4176, dynamicPort, 5180],
+      resolveStudioOrigin: () => candidateOrigin,
+    });
+
+    const okRes = await handler(
+      localRequest("http://127.0.0.1:5180/__desktop/studio-status"),
+    );
+    const okData = await okRes.json();
+    assertEquals(okData.ready, true);
+    assertEquals(okData.targetOrigin, `http://127.0.0.1:${dynamicPort}`);
+    assertEquals(okData.originRefusal, undefined);
+
+    // Unlisted port is still refused.
+    const refusedHandler = createDesktopHandler({
+      studioOrigin: "http://127.0.0.1:5276",
+      desktopOrigin: "http://127.0.0.1:5180",
+      allowedStudioPorts: [5191, 5176, 5173, 5276, 4173, 4176],
+      resolveStudioOrigin: () => "http://127.0.0.1:59997",
+    });
+    const badRes = await refusedHandler(
+      localRequest("http://127.0.0.1:5180/__desktop/studio-status"),
+    );
+    const badData = await badRes.json();
+    assertEquals(badData.targetOrigin, "http://127.0.0.1:5276");
+    assertEquals(badData.originRefusal.errorClass, "desktop_studio_origin_port_invalid");
+
+    // Desktop's own port (5180) is stripped from allowlist and refused.
+    const selfLoopHandler = createDesktopHandler({
+      studioOrigin: "http://127.0.0.1:5276",
+      desktopOrigin: "http://127.0.0.1:5180",
+      allowedStudioPorts: [5180, 5191],
+      resolveStudioOrigin: () => "http://127.0.0.1:5180",
+    });
+    const loopRes = await selfLoopHandler(
+      localRequest("http://127.0.0.1:5180/__desktop/studio-status"),
+    );
+    const loopData = await loopRes.json();
+    assertEquals(loopData.targetOrigin, "http://127.0.0.1:5276");
+    assertEquals(loopData.originRefusal.errorClass, "desktop_studio_origin_port_invalid");
+  } finally {
+    await studio.shutdown();
+  }
+});
+
+Deno.test("MEDIA_STUDIO_DISABLE_AUTOPILOT=1 does not trigger strict isolated test mode", () => {
+  const envOf = (record: Record<string, string>) => ({
+    get: (k: string) => record[k],
+  });
+
+  assertEquals(isIsolatedDesktopLaunch(envOf({ MEDIA_STUDIO_DISABLE_AUTOPILOT: "1" })), false);
+  assertEquals(isIsolatedRuntimeLaunch(envOf({ MEDIA_STUDIO_DISABLE_AUTOPILOT: "1" })), false);
+
+  assertEquals(isIsolatedDesktopLaunch(envOf({ MEDIA_STUDIO_ISOLATED_TEST: "1" })), true);
+  assertEquals(isIsolatedRuntimeLaunch(envOf({ MEDIA_STUDIO_ISOLATED_TEST: "1" })), true);
+
+  assertEquals(isIsolatedDesktopLaunch(envOf({ MEDIA_STUDIO_REQUIRE_FRESH: "1" })), true);
+  assertEquals(isIsolatedRuntimeLaunch(envOf({ MEDIA_STUDIO_REQUIRE_FRESH: "1" })), true);
+});
+
+Deno.test("buildBundledRuntimeEnv configures Linux disk-backed TMPDIR, MALLOC_ARENA_MAX, font dir, and env forwarding", () => {
+  const plan = {
+    runtimeRoot: "/opt/showrunner-mediastudio/StudioRuntime",
+    nodePath: "/opt/showrunner-mediastudio/StudioRuntime/node",
+    entryPath: "/opt/showrunner-mediastudio/StudioRuntime/build/index.js",
+    dataDir: "/home/alice/.local/share/showrunner-mediastudio/data",
+    port: 5191,
+  };
+  const inputEnv: Record<string, string> = {
+    HOME: "/home/alice",
+    TMPDIR: "/tmp",
+    SHOWRUNNER_BASE_URL: "https://showrunner.example",
+    SHOWRUNNER_ALLOWED_ORIGINS: "https://showrunner.example,https://backup.example",
+    MEDIA_STUDIO_VAAPI_DEVICE: "/dev/dri/renderD129",
+    LIBVA_DRIVER_NAME: "radeonsi",
+    LIBVA_DRIVERS_PATH: "/usr/lib/dri",
+    DJ_SETS_VIDEO_ENCODER: "h264_vaapi",
+    MEDIA_STUDIO_DISABLE_AUTOPILOT: "1",
+    MEDIA_STUDIO_DATA_DIR: "/home/alice/.local/share/showrunner-mediastudio/data",
+    MEDIA_STUDIO_INTAKE_ROOT: "/mnt/media/intake",
+    MEDIA_STUDIO_ARTIFACT_ROOT: "/mnt/media/artifacts",
+    MEDIA_STUDIO_FFMPEG_THREADS: "6",
+  };
+  const envObj = { get: (k: string) => inputEnv[k] };
+
+  const built = buildBundledRuntimeEnv({
+    plan,
+    origin: "http://127.0.0.1:5191",
+    os: "linux",
+    env: envObj,
+    ffmpeg: { ffmpeg: "/usr/bin/ffmpeg", ffprobe: "/usr/bin/ffprobe", extraPathDirs: ["/usr/bin"] },
+    pathExists: (p) => p === "/opt/showrunner-mediastudio/StudioRuntime/build/client/fonts",
+  });
+
+  // /tmp tmpfs is replaced with disk-backed <dataDir>/tmp on Linux
+  assertEquals(built.TMPDIR, "/home/alice/.local/share/showrunner-mediastudio/data/tmp");
+  assertEquals(built.MALLOC_ARENA_MAX, "2");
+  assertEquals(built.MEDIA_STUDIO_FONT_DIR, "/opt/showrunner-mediastudio/StudioRuntime/build/client/fonts");
+  assertEquals(built.SHOWRUNNER_ALLOWED_ORIGINS, inputEnv.SHOWRUNNER_ALLOWED_ORIGINS);
+  assertEquals(built.MEDIA_STUDIO_VAAPI_DEVICE, "/dev/dri/renderD129");
+  assertEquals(built.LIBVA_DRIVER_NAME, "radeonsi");
+  assertEquals(built.LIBVA_DRIVERS_PATH, "/usr/lib/dri");
+  assertEquals(built.DJ_SETS_VIDEO_ENCODER, "h264_vaapi");
+  assertEquals(built.MEDIA_STUDIO_DISABLE_AUTOPILOT, "1");
+  assertEquals(built.MEDIA_STUDIO_DATA_DIR, inputEnv.MEDIA_STUDIO_DATA_DIR);
+  assertEquals(built.MEDIA_STUDIO_INTAKE_ROOT, "/mnt/media/intake");
+  assertEquals(built.MEDIA_STUDIO_INCOMING_ROOT, "/mnt/media/intake");
+  assertEquals(built.MEDIA_STUDIO_ARTIFACT_ROOT, "/mnt/media/artifacts");
+  assertEquals(
+    built.MEDIA_STUDIO_SOURCE_ROOTS_JSON,
+    JSON.stringify(["/mnt/media/intake", "/mnt/media/artifacts"]),
+  );
+  assertEquals(
+    built.MEDIA_STUDIO_CURATION_ROOTS_JSON,
+    JSON.stringify(["/mnt/media/intake"]),
+  );
+  assertEquals(built.MEDIA_STUDIO_FFMPEG_THREADS, "6");
+
+  // Falls back to static/fonts when build/client/fonts is absent
+  assertEquals(
+    resolveRuntimeFontDir(plan.runtimeRoot, () => false),
+    "/opt/showrunner-mediastudio/StudioRuntime/static/fonts",
+  );
 });

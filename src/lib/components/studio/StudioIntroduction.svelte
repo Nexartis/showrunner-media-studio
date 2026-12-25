@@ -436,6 +436,21 @@
 			min-height: 2rem;
 		}
 	}
+	@media (max-height: 500px) {
+		dialog {
+			width: min(94vw, 40rem);
+		}
+		.reel {
+			max-height: 40dvh;
+			object-fit: contain;
+		}
+		header,
+		footer,
+		.chapters,
+		details {
+			padding: 0.35rem 0.65rem;
+		}
+	}
 	@container (max-width:44rem) {
 		.view {
 			position: absolute;

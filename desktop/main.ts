@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 import { join } from 'node:path';
 import type {} from './src/deno-desktop.d.ts';
-import { resolveStudioOrigin } from './src/attach.ts';
+import { resolveAllowedStudioPorts, resolveStudioOrigin } from './src/attach.ts';
 import {
 	planBundledRuntime,
 	resolveDesktopDataDir,
@@ -33,9 +33,18 @@ export function resolveDesktopServePort(raw = Deno.env.get('MEDIA_STUDIO_PORT'))
 	return Number.isSafeInteger(parsed) && parsed >= 1 && parsed <= 65535 ? parsed : DESKTOP_SERVE_PORT;
 }
 
+export function isIsolatedDesktopLaunch(
+	env: { get(key: string): string | undefined } = Deno.env
+): boolean {
+	return (
+		env.get('MEDIA_STUDIO_ISOLATED_TEST') === '1' ||
+		env.get('MEDIA_STUDIO_REQUIRE_FRESH') === '1'
+	);
+}
+
 async function main(): Promise<void> {
 	const servePort = resolveDesktopServePort();
-	const isolated = Deno.env.get('MEDIA_STUDIO_DISABLE_AUTOPILOT') === '1';
+	const isolated = isIsolatedDesktopLaunch();
 	const explicitWorkspace = Deno.env.get('CUBICLE_WORKSPACE')?.trim() || '';
 	const cwd = Deno.cwd();
 	const hasWritableWorkspace = Boolean(explicitWorkspace) || (cwd !== '/' && cwd !== '');
@@ -113,10 +122,16 @@ async function main(): Promise<void> {
 		? 'software (CPU libx264)'
 		: 'unknown (ffmpeg encoder probe unavailable)';
 
+	const pinnedSinglePort = Boolean(Deno.env.get('MEDIA_STUDIO_ORIGIN')?.trim() || bundled);
+	const allowedStudioPorts = pinnedSinglePort
+		? undefined
+		: await resolveAllowedStudioPorts(workspaceRoot);
+
 	const handler = createDesktopHandler({
 		studioOrigin: attach.origin,
 		desktopOrigin: `http://127.0.0.1:${servePort}`,
 		workspaceRoot,
+		allowedStudioPorts,
 		probeHardwareAcceleration: probeAcceleration,
 		resolveStudioOrigin: async () =>
 			bundled?.origin ?? (await resolveStudioOrigin(workspaceRoot)).origin
@@ -171,10 +186,16 @@ async function main(): Promise<void> {
 	console.log(`[showrunner-desktop] hardware acceleration: ${accelerationLabel}`);
 
 	let shuttingDown = false;
+	let win: Deno.BrowserWindow | null = null;
 	const shutdown = async (signal: string): Promise<void> => {
 		if (shuttingDown) return;
 		shuttingDown = true;
 		console.log(`[showrunner-desktop] received ${signal}; shutting down`);
+		try {
+			win?.close();
+		} catch {
+			// Window already closed.
+		}
 		try {
 			controller.abort();
 		} catch {
@@ -189,7 +210,7 @@ async function main(): Promise<void> {
 		if (bundled) {
 			await Promise.race([
 				bundled.exited.catch(() => null),
-				new Promise((resolve) => setTimeout(resolve, 3000))
+				new Promise((resolve) => setTimeout(resolve, 3500))
 			]);
 		}
 		await releaseDesktopInstanceLock(lockPath);
@@ -208,7 +229,19 @@ async function main(): Promise<void> {
 
 	// Adopt implicit window when running under `deno desktop`
 	if (typeof Deno.BrowserWindow === 'function') {
-		const win = new Deno.BrowserWindow({ ...WINDOW_CONFIG });
+		win = new Deno.BrowserWindow({ ...WINDOW_CONFIG });
+		const onWindowClose = () => {
+			void shutdown('window_close');
+		};
+		if (typeof win.addEventListener === 'function') {
+			win.addEventListener('close', onWindowClose);
+		}
+		if (typeof win.on === 'function') {
+			win.on('close', onWindowClose);
+		}
+		if ('onclose' in win && win.onclose == null) {
+			win.onclose = onWindowClose;
+		}
 		let targetUrl = appUrl;
 		const protocolArg = Deno.args.find(
 			(arg) => arg.startsWith('showrunner://') || arg.startsWith('aimvs://')
@@ -232,6 +265,11 @@ async function main(): Promise<void> {
 			);
 			shuttingDown = true;
 			try {
+				win?.close();
+			} catch {
+				// Window already closed.
+			}
+			try {
 				controller.abort();
 			} catch {
 				// Already aborted.
@@ -253,7 +291,7 @@ async function main(): Promise<void> {
 		if (bundled) {
 			await Promise.race([
 				bundled.exited.catch(() => null),
-				new Promise((resolve) => setTimeout(resolve, 3000))
+				new Promise((resolve) => setTimeout(resolve, 3500))
 			]);
 		}
 		await releaseDesktopInstanceLock(lockPath);

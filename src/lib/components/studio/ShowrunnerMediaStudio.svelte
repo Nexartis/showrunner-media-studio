@@ -1610,13 +1610,13 @@
 	class:sidebar-expanded={studioLayout.sidebarExpanded}
 	class:codrive-open={!remote && codriveOpen}
 >
-	<button
-		type="button"
+	<a
+		href="#active-station"
 		class="skip"
-		onclick={() => document.getElementById('active-station')?.focus()}>Skip to workspace</button
-	>
-	<span class="sr-only" aria-live="polite" aria-atomic="true"
-		>{currentStation === 'dj-mix' ? 'DJ Mix' : stationLabel(currentStation)}</span
+		onclick={(event) => {
+			event.preventDefault();
+			document.getElementById('active-station')?.focus();
+		}}>Skip to workspace</a
 	>
 	<!-- Collapsible Left Studio Sidebar Rail (52px icons ↔ 208px expanded, ⌘\) -->
 	<StudioSidebarRail
@@ -1678,8 +1678,8 @@
 				}}
 			/>
 		{:else if stationNotice}
-			<div class="station-notice" role="status">
-				<span>{stationNotice}</span>
+			<div class="station-notice" role="region" aria-label="Station notice">
+				<span role="status">{stationNotice}</span>
 				<button
 					type="button"
 					class="station-notice-dismiss"
@@ -1692,8 +1692,8 @@
 		{/if}
 		{#if !remote}
 			{#if !codriveOpen && codrivePendingPrompts > 0}
-				<div class="codrive-approval-strip" role="status">
-					<span>
+				<div class="codrive-approval-strip" role="region" aria-label="Pending Co-Drive approvals">
+					<span role="status">
 						{codrivePendingPrompts} pending Co-Drive
 						{codrivePendingPrompts === 1 ? 'approval' : 'approvals'} waiting for your sign-off.
 					</span>
@@ -1740,6 +1740,9 @@
 		<!-- Deterministic Push-Layout Workspace Frame (Master Viewport + Docked Co-Drive Rail) -->
 		<div class="workspace-frame" class:codrive-open={!remote && codriveOpen}>
 			<main class="master-viewport" id="active-station" tabindex="-1" aria-label="Active station">
+				<span class="sr-only" role="status" aria-live="polite" aria-atomic="true"
+					>{currentStation === 'dj-mix' ? 'DJ Mix' : stationLabel(currentStation)}</span
+				>
 				{#if currentStation === 'home'}
 					<WorkspaceHeader label="Studio home" title="Production home">
 						{#snippet actions()}
@@ -2057,6 +2060,7 @@
 		font: inherit;
 		padding: 0.6rem 1rem;
 		border-radius: var(--radius-lg);
+		text-decoration: none;
 	}
 	.skip:focus {
 		transform: none;

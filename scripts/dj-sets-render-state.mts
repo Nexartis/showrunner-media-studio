@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { promisify } from 'node:util';
 import { link, mkdir, mkdtemp, readFile, rename, rm, stat, statfs, writeFile } from 'node:fs/promises';
+import { cpus } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Program, ProgramMedia, ProgramPlan } from './dj-sets-program.mts';
@@ -42,10 +43,111 @@ async function readJson<T>(file: string): Promise<T> {
 const FFMPEG_BIN = process.env.MEDIA_STUDIO_FFMPEG_PATH?.trim() || 'ffmpeg';
 const FFPROBE_BIN = process.env.MEDIA_STUDIO_FFPROBE_PATH?.trim() || 'ffprobe';
 
+function resolveFfmpegThreads(): number | null {
+	const raw = process.env.MEDIA_STUDIO_FFMPEG_THREADS?.trim();
+	if (raw) {
+		const parsed = Number.parseInt(raw, 10);
+		if (Number.isSafeInteger(parsed) && parsed >= 1 && parsed <= 64) return parsed;
+	}
+	if (process.platform === 'linux') {
+		return Math.max(2, Math.min(8, cpus().length - 2));
+	}
+	return null;
+}
+
+const FFMPEG_THREADS = resolveFfmpegThreads();
+const FFMPEG_THREAD_ARGS = FFMPEG_THREADS !== null ? ['-threads', String(FFMPEG_THREADS)] : [];
+const FFMPEG_FILTER_THREAD_ARGS =
+	FFMPEG_THREADS !== null ? ['-filter_complex_threads', String(FFMPEG_THREADS)] : [];
+const HARDWARE_ENCODER_FALLBACK_RE =
+	/(h264_vaapi|vaapi|vaInitialize|Failed to initialise VAAPI|h264_nvenc|nvenc|Cannot load libcuda|No NVENC capable devices|OpenEncodeSessionEx failed|h264_videotoolbox|videotoolbox|vtenc|cannot create compression session)/i;
+
+function isHardwareEncoderFailure(error: unknown): boolean {
+	const err = error as { stderr?: string; message?: string } | null;
+	return HARDWARE_ENCODER_FALLBACK_RE.test(`${err?.stderr ?? ''} ${err?.message ?? ''}`);
+}
+
+function buildVideoEncodeOptions(encoder: string): {
+	preInputArgs: string[];
+	filterSuffix: string;
+	codecArgs: string[];
+} {
+	if (encoder === 'h264_vaapi') {
+		return {
+			preInputArgs: [
+				'-vaapi_device',
+				process.env.MEDIA_STUDIO_VAAPI_DEVICE?.trim() || '/dev/dri/renderD128'
+			],
+			filterSuffix: ',format=nv12,hwupload',
+			codecArgs: [
+				...FFMPEG_THREAD_ARGS,
+				'-c:v',
+				'h264_vaapi',
+				'-b:v',
+				VIDEO_BITRATE,
+				'-profile:v',
+				'high'
+			]
+		};
+	}
+	if (encoder === 'h264_nvenc') {
+		return {
+			preInputArgs: [],
+			filterSuffix: '',
+			codecArgs: [
+				...FFMPEG_THREAD_ARGS,
+				'-c:v',
+				'h264_nvenc',
+				'-preset',
+				'p4',
+				'-b:v',
+				VIDEO_BITRATE,
+				'-profile:v',
+				'high',
+				'-pix_fmt',
+				'yuv420p'
+			]
+		};
+	}
+	return {
+		preInputArgs: [],
+		filterSuffix: '',
+		codecArgs: [
+			...FFMPEG_THREAD_ARGS,
+			'-c:v',
+			encoder,
+			'-b:v',
+			VIDEO_BITRATE,
+			'-profile:v',
+			'high',
+			'-pix_fmt',
+			'yuv420p'
+		]
+	};
+}
+
 async function ffmpeg(args: string[]): Promise<void> {
 	await run(FFMPEG_BIN, ['-nostdin', '-hide_banner', '-loglevel', 'error', '-y', ...args], {
 		maxBuffer: 16 * 1024 * 1024
 	});
+}
+
+async function ffmpegWithHardwareFallback(
+	buildArgs: (encoder: string) => string[],
+	primaryEncoder = ENCODER
+): Promise<void> {
+	try {
+		await ffmpeg(buildArgs(primaryEncoder));
+	} catch (error) {
+		if (primaryEncoder !== 'libx264' && isHardwareEncoderFailure(error)) {
+			console.warn(
+				`[dj-sets-render] hardware encoder ${primaryEncoder} failed; falling back to libx264`
+			);
+			await ffmpeg(buildArgs('libx264'));
+			return;
+		}
+		throw error;
+	}
 }
 
 async function probeStreams<T>(path: string, options: string[] = []): Promise<T[]> {
@@ -147,43 +249,41 @@ async function renderSegment(options: {
 		'apad',
 		`atrim=end_sample=${Math.round((frames * SAMPLE_RATE) / fps)}`
 	].join(',');
-	await ffmpeg([
-		...input,
-		'-filter_complex',
-		`[0:v]${video}[v];[${hasAudio ? 0 : 1}:a]${audio}[a]`,
-		'-map',
-		'[v]',
-		'-c:v',
-		ENCODER,
-		'-b:v',
-		VIDEO_BITRATE,
-		'-profile:v',
-		'high',
-		'-pix_fmt',
-		'yuv420p',
-		'-color_range',
-		'tv',
-		'-colorspace',
-		'bt709',
-		'-color_primaries',
-		'bt709',
-		'-color_trc',
-		'bt709',
-		'-bf',
-		'0',
-		'-video_track_timescale',
-		String(fps),
-		videoPath,
-		'-map',
-		'[a]',
-		'-c:a',
-		'pcm_s24le',
-		'-ar',
-		String(SAMPLE_RATE),
-		'-ac',
-		'2',
-		audioPath
-	]);
+	await ffmpegWithHardwareFallback((activeEncoder) => {
+		const enc = buildVideoEncodeOptions(activeEncoder);
+		return [
+			...enc.preInputArgs,
+			...input,
+			...FFMPEG_FILTER_THREAD_ARGS,
+			'-filter_complex',
+			`[0:v]${video}${enc.filterSuffix}[v];[${hasAudio ? 0 : 1}:a]${audio}[a]`,
+			'-map',
+			'[v]',
+			...enc.codecArgs,
+			'-color_range',
+			'tv',
+			'-colorspace',
+			'bt709',
+			'-color_primaries',
+			'bt709',
+			'-color_trc',
+			'bt709',
+			'-bf',
+			'0',
+			'-video_track_timescale',
+			String(fps),
+			videoPath,
+			'-map',
+			'[a]',
+			'-c:a',
+			'pcm_s24le',
+			'-ar',
+			String(SAMPLE_RATE),
+			'-ac',
+			'2',
+			audioPath
+		];
+	});
 	const [videoStreams, audioStreams] = await Promise.all([
 		probeStreams<{ codec_type: string; nb_frames: string }>(videoPath),
 		probeStreams<{ codec_type: string; duration_ts: number; time_base: string }>(audioPath)
@@ -448,61 +548,58 @@ export async function renderComp(
 			}
 			expectedVideoFrames = curFrames;
 			const expectedAudioSamples = Math.round((expectedVideoFrames * SAMPLE_RATE) / plan.fps);
-			filters.push(
-				`[${curV}]tpad=stop_mode=clone:stop_duration=1,trim=end_frame=${expectedVideoFrames},setpts=PTS-STARTPTS[v_final]`
-			);
-			filters.push(
-				`[${curA}]aresample=${SAMPLE_RATE},apad,atrim=end_sample=${expectedAudioSamples},asetpts=N/SR/TB,asplit=2[a_pcm][a_mp4]`
-			);
-			await ffmpeg([
-				...inputArgs,
-				'-filter_complex',
-				filters.join(';'),
-				'-map',
-				'[a_pcm]',
-				'-c:a',
-				'pcm_s24le',
-				'-ar',
-				String(SAMPLE_RATE),
-				'-ac',
-				'2',
-				pcm,
-				'-map',
-				'[v_final]',
-				'-map',
-				'[a_mp4]',
-				'-c:v',
-				ENCODER,
-				'-b:v',
-				VIDEO_BITRATE,
-				'-profile:v',
-				'high',
-				'-pix_fmt',
-				'yuv420p',
-				'-color_range',
-				'tv',
-				'-colorspace',
-				'bt709',
-				'-color_primaries',
-				'bt709',
-				'-color_trc',
-				'bt709',
-				'-bf',
-				'0',
-				'-c:a',
-				'aac',
-				'-b:a',
-				'256k',
-				'-video_track_timescale',
-				String(plan.fps),
-				'-movie_timescale',
-				String(SAMPLE_RATE),
-				'-metadata',
-				`title=${plan.title}`,
-				'-movflags',
-				'+faststart',
-				draft
-			]);
+			await ffmpegWithHardwareFallback((activeEncoder) => {
+				const enc = buildVideoEncodeOptions(activeEncoder);
+				const finalFilters = [
+					...filters,
+					`[${curV}]tpad=stop_mode=clone:stop_duration=1,trim=end_frame=${expectedVideoFrames},setpts=PTS-STARTPTS${enc.filterSuffix}[v_final]`,
+					`[${curA}]aresample=${SAMPLE_RATE},apad,atrim=end_sample=${expectedAudioSamples},asetpts=N/SR/TB,asplit=2[a_pcm][a_mp4]`
+				];
+				return [
+					...enc.preInputArgs,
+					...inputArgs,
+					...FFMPEG_FILTER_THREAD_ARGS,
+					'-filter_complex',
+					finalFilters.join(';'),
+					'-map',
+					'[a_pcm]',
+					'-c:a',
+					'pcm_s24le',
+					'-ar',
+					String(SAMPLE_RATE),
+					'-ac',
+					'2',
+					pcm,
+					'-map',
+					'[v_final]',
+					'-map',
+					'[a_mp4]',
+					...enc.codecArgs,
+					'-color_range',
+					'tv',
+					'-colorspace',
+					'bt709',
+					'-color_primaries',
+					'bt709',
+					'-color_trc',
+					'bt709',
+					'-bf',
+					'0',
+					'-c:a',
+					'aac',
+					'-b:a',
+					'256k',
+					'-video_track_timescale',
+					String(plan.fps),
+					'-movie_timescale',
+					String(SAMPLE_RATE),
+					'-metadata',
+					`title=${plan.title}`,
+					'-movflags',
+					'+faststart',
+					draft
+				];
+			});
 		} else {
 			const videoConcat = join(scratch, 'video.txt');
 			const audioConcat = join(scratch, 'audio.txt');

@@ -22,6 +22,14 @@
 		frames: number;
 		fps: number;
 	} | null>(null);
+	let videoError = $state(false);
+	let videoRetry = $state(0);
+
+	$effect(() => {
+		void result?.asset.filePath;
+		videoError = false;
+		videoRetry = 0;
+	});
 	const selected = $derived(assets.find((asset) => asset.id === assetId));
 	const fullWidthPan = $derived(move === 'pan-right' || move === 'pan-left');
 	onMount(async () => {
@@ -185,12 +193,33 @@
 			</fieldset>
 		</form>
 		<section class="preview" aria-label="Source and rendered clip">
-			{#if result}<video
-					use:releaseMediaOnDestroy
-					src={mediaStreamUrl(result.asset.filePath)}
-					poster={selected ? mediaStreamUrl(selected.filePath) : undefined}
-					controls><track kind="captions" /></video
-				>
+			{#if result}
+				{#if videoError}
+					<div class="video-fallback" role="status">
+						<p>Rendered motion clip could not be loaded or decoded for preview.</p>
+						<button
+							type="button"
+							onclick={() => {
+								videoError = false;
+								videoRetry += 1;
+							}}
+						>
+							Retry preview
+						</button>
+					</div>
+				{:else}
+					{#key `${result.asset.filePath}:${videoRetry}`}
+						<video
+							use:releaseMediaOnDestroy
+							src={mediaStreamUrl(result.asset.filePath)}
+							poster={selected ? mediaStreamUrl(selected.filePath) : undefined}
+							controls
+							onerror={() => {
+								videoError = true;
+							}}><track kind="captions" /></video
+						>
+					{/key}
+				{/if}
 				<p>
 					{result.frames} frames at {result.fps} fps · {result.durationSeconds.toFixed(2)} seconds
 				</p>
@@ -287,6 +316,23 @@
 		width: 100%;
 		border-radius: var(--radius-lg);
 		background: var(--color-surface-sunken);
+	}
+	.video-fallback {
+		display: flex;
+		flex-direction: column;
+		align-items: center;
+		justify-content: center;
+		gap: var(--space-3);
+		min-height: 220px;
+		padding: var(--space-4);
+		border-radius: var(--radius-lg);
+		border: 1px solid var(--color-status-warn-border);
+		background: var(--color-status-warn-soft);
+		color: var(--color-text-primary);
+		text-align: center;
+	}
+	.video-fallback p {
+		margin: 0;
 	}
 	@media (max-width: 760px) {
 		main {

@@ -752,6 +752,11 @@ export class ShowrunnerAutopilot {
 			clearTimeout(this.foregroundResumeTimer);
 			this.foregroundResumeTimer = null;
 		}
+		if (this.healthRefreshTimer) {
+			clearTimeout(this.healthRefreshTimer);
+			this.healthRefreshTimer = null;
+			this.healthRefreshPromise = null;
+		}
 		if (this.unsubRenders) {
 			this.unsubRenders();
 			this.unsubRenders = null;
@@ -1115,12 +1120,63 @@ export class ShowrunnerAutopilot {
 		return summary;
 	}
 
+	private healthRefreshPromise: Promise<void> | null = null;
+	private healthRefreshTimer: ReturnType<typeof setTimeout> | null = null;
+
+	private emptyDefaultHealthSummary(): AutopilotHealthSummary {
+		return {
+			downloads: { active: 0, queued: 0, failed: 0 },
+			intake: { total: 0, unbranded: 0, missingHandle: 0 },
+			deepCatalog: {
+				total: 0,
+				showrunnerTotal: 0,
+				showrunnerDossiers: 0,
+				withTranscript: 0,
+				withContactSheet: 0,
+				whisperModel: null
+			},
+			knowledgeGraph: {
+				textNeuralCount: 0,
+				visualClipCount: 0,
+				sonicDspCount: 0,
+				similarityEdgeCount: 0,
+				dirty: this.kgSyncDirty,
+				lastSyncedAt: this.lastKgSyncAt
+			},
+			signalResearch: { ...this.lastSignalGapSummary }
+		};
+	}
+
+	private scheduleBackgroundHealthRefresh(): void {
+		if (this.healthRefreshPromise || process.env.MEDIA_STUDIO_DISABLE_AUTOPILOT === '1') {
+			return;
+		}
+		this.healthRefreshPromise = new Promise<void>((resolveRefresh) => {
+			const timer = setTimeout(() => {
+				this.healthRefreshTimer = null;
+				try {
+					this.computeHealthSummary();
+				} catch {
+					// non-fatal background health refresh
+				} finally {
+					this.healthRefreshPromise = null;
+					resolveRefresh();
+				}
+			}, 0);
+			timer.unref?.();
+			this.healthRefreshTimer = timer;
+		});
+	}
+
 	private effectiveAutoBrand(): boolean {
 		return directorManaged() ? shouldAutopilotBrandAimv() : this.config.autoBrand;
 	}
 
 	getSnapshot(): AutopilotSnapshot {
 		const managed = directorManaged();
+		if (!this.lastHealth) {
+			this.scheduleBackgroundHealthRefresh();
+		}
 		return {
 			config: {
 				...this.config,
@@ -1136,7 +1192,7 @@ export class ShowrunnerAutopilot {
 			nextPollAt: this.nextPollAt,
 			lastError: this.lastError,
 			stats: { ...this.stats },
-			health: this.lastHealth ?? this.computeHealthSummary(),
+			health: this.lastHealth ?? this.emptyDefaultHealthSummary(),
 			recentEvents: [...this.recentEvents]
 		};
 	}

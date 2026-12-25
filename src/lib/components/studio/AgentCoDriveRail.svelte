@@ -1385,11 +1385,28 @@
 			height: auto;
 			width: min(360px, 100vw);
 			border-left: 1px solid var(--color-border-strong);
-			background: var(--color-surface-glass-strong);
-			backdrop-filter: blur(22px) saturate(165%);
-			-webkit-backdrop-filter: blur(22px) saturate(165%);
+			background: var(--color-surface-sunken);
 			box-shadow: var(--shadow-lg);
 			z-index: var(--z-drawer-panel);
+		}
+	}
+
+	@media (max-width: 1180px) and (prefers-reduced-transparency: no-preference) {
+		.codrive-rail {
+			background: var(--color-surface-glass-strong);
+			backdrop-filter: blur(10px);
+			-webkit-backdrop-filter: blur(10px);
+		}
+	}
+
+	@media (max-width: 760px) {
+		.codrive-backdrop {
+			inset: 0;
+		}
+
+		.codrive-rail {
+			top: 0;
+			width: min(360px, calc(100vw - 8px));
 		}
 	}
 

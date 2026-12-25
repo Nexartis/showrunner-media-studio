@@ -7,6 +7,27 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-25
+
+### Added
+
+- **Linux & Omarchy First-Class Desktop Packaging:** Unconditional QuickJS compilation on `linux/arm64` for 16 KB-page Apple Silicon / Omarchy hosts (`build:linux:arm64`), hardened Arch/Omarchy `PKGBUILD` (`options=('!strip' '!debug')`, `provides`, `conflicts`, `hicolor-icon-theme`, `--no-preserve=ownership`, versioned `SRCDEST` source names), multi-size hicolor icons (`48x48` through `1024x1024`), `StartupWMClass=com.deno.desktop.showrunner-mediastudio`, Hyprland `focuswindow` class matching, and CI Linux bundle smoke verification.
+- **Atomic Linux Installer, Launcher & Diagnostics:** Added atomic staging/swap upgrades with rollback (`data/` always preserved), XDG-compliant data/config roots (`0700` dir / `0600` env file preserving existing keys and `export KEY=VAL` syntax), ownership-verified `/proc/<pid>` process control replacing `pkill -f`, `--status` (version, lockfile, health, Wayland/Hyprland, FFmpeg `drawtext` + VAAPI), `--stop`, `--software-gl`, and `local-doctor.mjs` / `install-studio.sh` Linux WebKitGTK 4.1 + FFmpeg `drawtext` preflight checks.
+- **Verified Linux Hardware Media Acceleration:** Added cached R/W device + 1-frame null-mux FFmpeg probing (`linux-hw-probe.ts`), automatic `hevc_vaapi` -> `libx265` and VAAPI/NVENC -> `libx264` software fallback with resilience classification, bounded output FFmpeg threading (`MEDIA_STUDIO_FFMPEG_THREADS`), and relocation of the Linux VAAPI lockfile out of `/tmp` to `XDG_RUNTIME_DIR` / `~/.local/state/showrunner-media-studio` (`0600`).
+- **Omarchy Quarter-Tile (`460x380`) & WCAG AA Accessibility Hardening:** Added `Tab`/`Shift+Tab` keyboard focus traps, ARIA landmarks and skip link, WCAG AA `--color-text-faint` (`#92929c`) contrast, `<video onerror>` recovery fallbacks across workspace preview surfaces, and 4-viewport (`390x844`, `768x1024`, `1440x900`, `460x380`) Playwright + Axe (`color-contrast` and `region` enabled) coverage.
+
+### Changed
+
+- **Desktop Bundle Size Optimization:** Pruned Linux CUDA/TensorRT provider binaries (opt-in via `MEDIA_STUDIO_BUNDLE_CUDA=1`), unused browser `onnxruntime-web` WASM, foreign `better-sqlite3` prebuilds/sources, sourcemaps/type declarations, and duplicate `static/fonts` / marketing media while keeping `build/client/fonts` parity across Linux, macOS, and Windows.
+- **Desktop Runtime Lifecycle & Isolation:** Decoupled `MEDIA_STUDIO_DISABLE_AUTOPILOT=1` from strict test isolation (`MEDIA_STUDIO_ISOLATED_TEST=1` / `MEDIA_STUDIO_REQUIRE_FRESH=1`), wired WebKitGTK `BrowserWindow` close to clean runtime shutdown with idempotent `SIGTERM -> SIGKILL` escalation, moved Linux runtime `TMPDIR` to disk-backed `<dataDir>/tmp` with `MALLOC_ARENA_MAX=2`, forwarded `SHOWRUNNER_ALLOWED_ORIGINS`/VAAPI/intake/artifact env vars cleanly, expanded self-healing attach allowlisted Studio ports, and replaced unconditional `WEBKIT_DISABLE_COMPOSITING_MODE=1` with opt-in `--software-gl`.
+- **WebKitGTK Compositor & Font Polish:** Gated backdrop blur effects under `@media (prefers-reduced-transparency: no-preference)`, removed blur from cursor-tracking overlays, bundled `inter-700-italic.ttf`, and bounded `sharp.cache({ memory: 64, items: 50 })`.
+
+### Fixed
+
+- **Backend Security & Control-Plane Hardening:** Enforced `requireLocalControlPlane` and 32 MiB bounded JSON parsing (`413`) on `/api/local/studio/profile-bundle`, forced autopilot disarm (`enabled: false`, `autoUploadBranded: false`) + Show Compiler cache invalidation on profile import, closed 3 Show Compiler path-containment bypasses (`/files/`, `/contact-sheet`, offline-to-symlink restoration), hardened SIGNAL `open_bundle` against symlink/executable launches and SIGNAL media serving with a strict MIME allowlist + sandbox CSP, hardened download redirect SSRF filtering (IPv6 zone IDs, IPv4-compatible/mapped IPv6, `https -> http` downgrade, 3xx body cancel), and made `showrunner-autopilot` `getSnapshot()` non-blocking with timer cleanup on `stop()`.
+- **Concurrency & Data Integrity:** Added `persistRecordIfUnchanged` CAS fencing across wheel-publish reconciliation and channel attach paths, centralized Show Compiler catalog writes under `mutateCatalog` with `STATE_FILE` cache invalidation, protected `programmeMedia.bookends`, `premiereIds`, `premiereChoices`, and legacy `manifest-v2.json` bumpers during offline pruning and station-asset duplicate migration, enabled SQLite `PRAGMA foreign_keys = ON` on branding/attribution databases, and added `build/client/assets/soundroom/wordmark.png` fallback resolution.
+- **Brand & Label Client Races & UI Tokens:** Fixed `BrandingReview` autosave/promote/analyze dirty-row preservation and mid-flight keystroke retention, resolved all undefined CSS custom properties in modals/drawers, added `aria-label="Close preview"` and error reset on preview modal re-open, and fixed `.video-frame` viewport height clamping.
+
 ## [1.2.0] - 2026-12-25
 
 ### Added

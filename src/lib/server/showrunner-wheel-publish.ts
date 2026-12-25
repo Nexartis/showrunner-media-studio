@@ -843,6 +843,42 @@ class ShowrunnerWheelPublishManager {
 		await op;
 	}
 
+	private async persistRecordIfUnchanged(
+		outDir: string,
+		expectedJson: string,
+		nextRecord: CompilationBroadcastRecord
+	): Promise<{ persisted: boolean; latest?: CompilationBroadcastRecord }> {
+		let outcome: { persisted: boolean; latest?: CompilationBroadcastRecord } = { persisted: false };
+		const op = this.writeLock
+			.catch(() => undefined)
+			.then(async () => {
+				invalidateBroadcastStateCache(outDir);
+				const all = readBroadcastStateFile(outDir, true);
+				const jobKey = this.jobKey(outDir, nextRecord.compId);
+				const activeJob = this.activeJobs.get(jobKey);
+				const onDisk = all[nextRecord.compId];
+				const latest =
+					activeJob && JSON.stringify(activeJob) !== expectedJson ? activeJob : onDisk;
+				if (JSON.stringify(latest) !== expectedJson) {
+					outcome = {
+						persisted: false,
+						...(latest ? { latest: structuredClone(latest) } : {})
+					};
+					return;
+				}
+				const cloned = structuredClone(nextRecord);
+				all[nextRecord.compId] = cloned;
+				await writeBroadcastStateFile(outDir, all);
+				if (activeJob) {
+					this.activeJobs.set(jobKey, structuredClone(cloned));
+				}
+				outcome = { persisted: true, latest: structuredClone(cloned) };
+			});
+		this.writeLock = op;
+		await op;
+		return outcome;
+	}
+
 	async getStatus(
 		outDir: string,
 		compId?: string,
@@ -939,12 +975,13 @@ class ShowrunnerWheelPublishManager {
 							continue;
 						}
 						try {
+							const expectedJson = JSON.stringify(rec);
 							invalidateBroadcastStateCache(outDir);
 							const activeJob = this.activeJobs.get(this.jobKey(outDir, id));
 							const onDisk = readBroadcastStateFile(outDir)[id];
 							const latest =
-								activeJob && JSON.stringify(activeJob) !== JSON.stringify(rec) ? activeJob : onDisk;
-							if (JSON.stringify(latest) !== JSON.stringify(rec)) {
+								activeJob && JSON.stringify(activeJob) !== expectedJson ? activeJob : onDisk;
+							if (JSON.stringify(latest) !== expectedJson) {
 								if (latest) stored[id] = structuredClone(latest);
 								else delete stored[id];
 								continue;
@@ -960,43 +997,55 @@ class ShowrunnerWheelPublishManager {
 								});
 								currentSession = reconciled.session;
 								if (reconciled.broadcastDid) {
-									rec.error = null;
-									delete rec.attachmentScope;
-									clearAttachRecoveryFields(rec);
-									rec.broadcastDid = reconciled.broadcastDid;
-									rec.channelAttachStatus = 'published';
-									rec.phase = 'published_to_broadcaster';
-									rec.percent = 100;
-									rec.completedAt = rec.completedAt ?? new Date().toISOString();
-									rec.message = `Live on ${rec.channelName || rec.channelId} (${reconciled.broadcastDid}) and ready to schedule.`;
-									rec.updatedAt = new Date().toISOString();
-									await this.persistRecord(outDir, rec);
-									stored[id] = structuredClone(rec);
+									const nextRec = structuredClone(rec);
+									nextRec.error = null;
+									delete nextRec.attachmentScope;
+									clearAttachRecoveryFields(nextRec);
+									nextRec.broadcastDid = reconciled.broadcastDid;
+									nextRec.channelAttachStatus = 'published';
+									nextRec.phase = 'published_to_broadcaster';
+									nextRec.percent = 100;
+									nextRec.completedAt = nextRec.completedAt ?? new Date().toISOString();
+									nextRec.message = `Live on ${nextRec.channelName || nextRec.channelId} (${reconciled.broadcastDid}) and ready to schedule.`;
+									nextRec.updatedAt = new Date().toISOString();
+									const saved = await this.persistRecordIfUnchanged(outDir, expectedJson, nextRec);
+									if (!saved.persisted) {
+										if (saved.latest) stored[id] = structuredClone(saved.latest);
+										else delete stored[id];
+										continue;
+									}
+									stored[id] = structuredClone(nextRec);
 									logger.info('showrunner_wheel_background_reconciled_from_airings', {
 										compId: id,
-										playlistId: rec.playlistId,
+										playlistId: nextRec.playlistId,
 										broadcastDid: reconciled.broadcastDid
 									});
 									continue;
 								}
-								const nextAttempts = (rec.channelAttachAttempts ?? 0) + 1;
-								rec.channelAttachAttempts = nextAttempts;
+								const nextRec = structuredClone(rec);
+								const nextAttempts = (nextRec.channelAttachAttempts ?? 0) + 1;
+								nextRec.channelAttachAttempts = nextAttempts;
 								if (
 									reconciled.pubState === 'not-channel-published' ||
 									reconciled.pubState === 'published-never-aired' ||
 									reconciled.pubState === 'aired'
 								) {
-									rec.channelAttachRemoteState = reconciled.pubState;
+									nextRec.channelAttachRemoteState = reconciled.pubState;
 								}
 								if (nextAttempts >= MAX_ATTACH_RECOVERY_ATTEMPTS) {
-									rec.channelAttachRetryable = false;
-									rec.channelAttachNextRetryAt = null;
+									nextRec.channelAttachRetryable = false;
+									nextRec.channelAttachNextRetryAt = null;
 								} else {
-									rec.channelAttachNextRetryAt = nextAttachRetryIso(nextAttempts);
+									nextRec.channelAttachNextRetryAt = nextAttachRetryIso(nextAttempts);
 								}
-								rec.updatedAt = new Date().toISOString();
-								await this.persistRecord(outDir, rec);
-								stored[id] = structuredClone(rec);
+								nextRec.updatedAt = new Date().toISOString();
+								const saved = await this.persistRecordIfUnchanged(outDir, expectedJson, nextRec);
+								if (!saved.persisted) {
+									if (saved.latest) stored[id] = structuredClone(saved.latest);
+									else delete stored[id];
+									continue;
+								}
+								stored[id] = structuredClone(nextRec);
 								continue;
 							}
 							if (rec.channelAttachRetryMode === 'post') {
@@ -1021,6 +1070,7 @@ class ShowrunnerWheelPublishManager {
 						continue;
 					}
 					try {
+						const expectedJson = JSON.stringify(rec);
 						const statusUrl = `${baseUrl}/api/showrunner/playlists/${encodeURIComponent(rec.playlistId)}/wheel/transcode-status`;
 						let res = await fetchFn(statusUrl, {
 							headers: buildDesktopAuthHeaders(currentSession),
@@ -1069,61 +1119,68 @@ class ShowrunnerWheelPublishManager {
 						const activeJob = this.activeJobs.get(this.jobKey(outDir, id));
 						const onDisk = readBroadcastStateFile(outDir)[id];
 						const latest =
-							activeJob && JSON.stringify(activeJob) !== JSON.stringify(rec) ? activeJob : onDisk;
-						if (JSON.stringify(latest) !== JSON.stringify(rec)) {
+							activeJob && JSON.stringify(activeJob) !== expectedJson ? activeJob : onDisk;
+						if (JSON.stringify(latest) !== expectedJson) {
 							if (latest) stored[id] = structuredClone(latest);
 							else delete stored[id];
 							continue;
 						}
 						assertAttachmentScope(rec, currentSession);
-						if (rec.error?.startsWith(SHOWRUNNER_SESSION_MISMATCH_CODE)) {
-							rec.error = null;
+						const nextRec = structuredClone(rec);
+						if (nextRec.error?.startsWith(SHOWRUNNER_SESSION_MISMATCH_CODE)) {
+							nextRec.error = null;
 						}
-						rec.hlsStatus = data.hlsStatus ?? rec.hlsStatus;
+						nextRec.hlsStatus = data.hlsStatus ?? nextRec.hlsStatus;
 						if (data.job) {
-							if (typeof data.job.percent === 'number') rec.hlsPercent = data.job.percent;
-							if (data.job.stageLabel) rec.hlsStageLabel = data.job.stageLabel;
-							if (data.job.etaLabel) rec.hlsEtaLabel = data.job.etaLabel;
+							if (typeof data.job.percent === 'number') nextRec.hlsPercent = data.job.percent;
+							if (data.job.stageLabel) nextRec.hlsStageLabel = data.job.stageLabel;
+							if (data.job.etaLabel) nextRec.hlsEtaLabel = data.job.etaLabel;
 						}
 						// Showrunner transcode-callback leaves showWheelHlsStatus='pending' on durable
 						// creators/ keys when encoding fails while marking transcode_jobs.status='failed'.
 						const hlsTerminallyFailed =
-							rec.hlsStatus === 'failed' ||
-							rec.hlsStatus === 'needs_reupload' ||
+							nextRec.hlsStatus === 'failed' ||
+							nextRec.hlsStatus === 'needs_reupload' ||
 							(data.job?.status === 'failed' && data.hlsStatus !== 'ready');
 						const readinessBlocked =
-							rec.hlsStatus === 'ready' && data.publicationReadiness?.ready === false;
+							nextRec.hlsStatus === 'ready' && data.publicationReadiness?.ready === false;
 						if (hlsTerminallyFailed) {
 							const reason =
 								data.job?.errorMessage?.trim() ||
 								data.job?.error?.trim() ||
-								(rec.hlsStatus === 'needs_reupload'
+								(nextRec.hlsStatus === 'needs_reupload'
 									? 'HLS source mezzanine requires re-upload.'
 									: 'HLS transcode failed on Showrunner encoder.');
-							rec.phase = 'failed';
-							rec.hlsStatus = rec.hlsStatus === 'needs_reupload' ? 'needs_reupload' : 'failed';
-							if (rec.channelAttachStatus === 'deferred_pending_hls') {
-								rec.channelAttachStatus = 'failed';
+							nextRec.phase = 'failed';
+							nextRec.hlsStatus = nextRec.hlsStatus === 'needs_reupload' ? 'needs_reupload' : 'failed';
+							if (nextRec.channelAttachStatus === 'deferred_pending_hls') {
+								nextRec.channelAttachStatus = 'failed';
 							}
-							rec.error = reason;
-							rec.message = reason;
+							nextRec.error = reason;
+							nextRec.message = reason;
 						} else if (readinessBlocked) {
 							const reasons = data.publicationReadiness?.reasons?.length
 								? ` (${data.publicationReadiness.reasons.join(', ')})`
 								: '';
-							rec.message = `${data.publicationReadiness?.message || 'Finalizing HLS stream package…'}${reasons}`;
+							nextRec.message = `${data.publicationReadiness?.message || 'Finalizing HLS stream package…'}${reasons}`;
 						} else if (data.hlsStatus === 'ready') {
 							// Do not reuse an earlier, blocked ready status when this response omits it.
-							rec.hlsPercent = 100;
-							if (rec.channelAttachStatus === 'deferred_pending_hls' && rec.channelId) {
-								rec.updatedAt = new Date().toISOString();
-								await this.persistRecord(outDir, rec);
+							nextRec.hlsPercent = 100;
+							if (nextRec.channelAttachStatus === 'deferred_pending_hls' && nextRec.channelId) {
+								nextRec.updatedAt = new Date().toISOString();
+								const saved = await this.persistRecordIfUnchanged(outDir, expectedJson, nextRec);
+								if (!saved.persisted) {
+									if (saved.latest) stored[id] = structuredClone(saved.latest);
+									else delete stored[id];
+									continue;
+								}
+								stored[id] = structuredClone(nextRec);
 								try {
 									const attached = await this.attachChannel({
 										outDir,
 										compId: id,
-										channelId: rec.channelId,
-										channelName: rec.channelName,
+										channelId: nextRec.channelId,
+										channelName: nextRec.channelName,
 										fetchFn
 									});
 									stored[id] = attached;
@@ -1131,7 +1188,7 @@ class ShowrunnerWheelPublishManager {
 								} catch (attachErr) {
 									logger.warn('showrunner_wheel_auto_attach_failed', {
 										compId: id,
-										playlistId: rec.playlistId,
+										playlistId: nextRec.playlistId,
 										error: attachErr instanceof Error ? attachErr.message : String(attachErr)
 									});
 									// Do NOT fall through and overwrite the failed status persisted by attachChannel
@@ -1142,19 +1199,25 @@ class ShowrunnerWheelPublishManager {
 									}
 									continue;
 								}
-							} else if (rec.channelAttachStatus === 'published' && rec.broadcastDid) {
-								rec.phase = 'published_to_broadcaster';
-								rec.percent = 100;
-								rec.message = `HLS ready & live on ${rec.channelName || 'broadcaster channel'}.`;
-							} else if (rec.phase === 'encoding_hls') {
-								rec.phase = 'ready_for_broadcast';
-								rec.percent = 100;
-								rec.message = 'HLS encoding complete. Ready to attach to a broadcast channel.';
+							} else if (nextRec.channelAttachStatus === 'published' && nextRec.broadcastDid) {
+								nextRec.phase = 'published_to_broadcaster';
+								nextRec.percent = 100;
+								nextRec.message = `HLS ready & live on ${nextRec.channelName || 'broadcaster channel'}.`;
+							} else if (nextRec.phase === 'encoding_hls') {
+								nextRec.phase = 'ready_for_broadcast';
+								nextRec.percent = 100;
+								nextRec.message = 'HLS encoding complete. Ready to attach to a broadcast channel.';
 							}
-							rec.completedAt = rec.completedAt ?? new Date().toISOString();
+							nextRec.completedAt = nextRec.completedAt ?? new Date().toISOString();
 						}
-						rec.updatedAt = new Date().toISOString();
-						await this.persistRecord(outDir, rec);
+						nextRec.updatedAt = new Date().toISOString();
+						const saved = await this.persistRecordIfUnchanged(outDir, expectedJson, nextRec);
+						if (!saved.persisted) {
+							if (saved.latest) stored[id] = structuredClone(saved.latest);
+							else delete stored[id];
+							continue;
+						}
+						stored[id] = structuredClone(nextRec);
 					} catch {
 						// Best-effort remote HLS poll
 					}
@@ -1310,10 +1373,13 @@ class ShowrunnerWheelPublishManager {
 	}): Promise<CompilationBroadcastRecord> {
 		const fetchFn = params.fetchFn ?? fetch;
 		const stored = readBroadcastStateFile(params.outDir);
-		const rec = this.activeJobs.get(this.jobKey(params.outDir, params.compId)) ?? stored[params.compId];
-		if (!rec?.playlistId || needsCreateReconciliation(rec)) {
+		const rawRec =
+			this.activeJobs.get(this.jobKey(params.outDir, params.compId)) ?? stored[params.compId];
+		if (!rawRec?.playlistId || needsCreateReconciliation(rawRec)) {
 			throw new Error('Register and upload this compilation wheel before attaching a channel.');
 		}
+		const expectedJson = JSON.stringify(rawRec);
+		const rec = structuredClone(rawRec);
 		const { session: initialSession, baseUrl } = await resolveSession(fetchFn);
 		const normalizedRecBaseUrl = normalizeShowrunnerBaseUrl(rec.showrunnerBaseUrl);
 		const normalizedActiveBaseUrl = normalizeShowrunnerBaseUrl(baseUrl);
@@ -1524,7 +1590,10 @@ class ShowrunnerWheelPublishManager {
 			rec.error = null;
 			rec.message = `Queued for ${rec.channelName} — auto-publishes when HLS encoding finishes.`;
 			rec.updatedAt = new Date().toISOString();
-			await this.persistRecord(params.outDir, rec);
+			const saved = await this.persistRecordIfUnchanged(params.outDir, expectedJson, rec);
+			if (!saved.persisted) {
+				return structuredClone(saved.latest ?? rec);
+			}
 			this.ensureHlsWatcher(params.outDir, fetchFn);
 			return structuredClone(rec);
 		}
@@ -1636,8 +1705,8 @@ class ShowrunnerWheelPublishManager {
 				rec.message = `Channel attach failed: ${rec.error}`;
 			}
 			rec.updatedAt = new Date().toISOString();
-			await this.persistRecord(params.outDir, rec);
-			if (rec.channelAttachRetryable) {
+			const saved = await this.persistRecordIfUnchanged(params.outDir, expectedJson, rec);
+			if (saved.persisted && rec.channelAttachRetryable) {
 				this.ensureHlsWatcher(params.outDir, fetchFn);
 			}
 			throw Object.assign(new Error(rec.error), {
@@ -1658,7 +1727,10 @@ class ShowrunnerWheelPublishManager {
 		rec.completedAt = rec.completedAt ?? new Date().toISOString();
 		rec.message = `Live on ${rec.channelName} (${confirmedBroadcastDid}) and ready to schedule.`;
 		rec.updatedAt = new Date().toISOString();
-		await this.persistRecord(params.outDir, rec);
+		const saved = await this.persistRecordIfUnchanged(params.outDir, expectedJson, rec);
+		if (!saved.persisted) {
+			return structuredClone(saved.latest ?? rec);
+		}
 		// Attachment alone cannot prove that a reused compilation slot still
 		// contains the published master. Defer cleanup to the verified sweep.
 		return structuredClone(rec);

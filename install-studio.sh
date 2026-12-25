@@ -89,7 +89,19 @@ fi
 
 command -v node >/dev/null 2>&1 || { echo "Error: Node.js >= 22.19.0 is required (https://nodejs.org)." >&2; exit 1; }
 command -v pnpm >/dev/null 2>&1 || { echo "Error: pnpm is required (https://pnpm.io)." >&2; exit 1; }
-command -v ffmpeg >/dev/null 2>&1 || { echo "Warning: ffmpeg not found on PATH. Install ffmpeg for local branding/compilation." >&2; }
+if command -v ffmpeg >/dev/null 2>&1; then
+  if ! ffmpeg -hide_banner -filters 2>/dev/null | grep -q '\bdrawtext\b'; then
+    echo "Warning: ffmpeg found, but the drawtext filter is missing (branding overlays require libfreetype)." >&2
+  fi
+else
+  echo "Warning: ffmpeg not found on PATH. Install ffmpeg for local branding/compilation." >&2
+fi
+if [[ "${OS}" == "Linux" ]]; then
+  command -v deno >/dev/null 2>&1 || { echo "Error: Deno 2.x is required to build the Linux / Omarchy desktop shell (pacman -S deno)." >&2; exit 1; }
+  if command -v ldconfig >/dev/null 2>&1 && ! ldconfig -p 2>/dev/null | grep -q 'libwebkit2gtk-4\.1\.so'; then
+    echo "Warning: WebKitGTK 4.1 (libwebkit2gtk-4.1) was not detected. On Arch / Omarchy run: sudo pacman -S webkit2gtk-4.1 gtk3" >&2
+  fi
+fi
 
 cd "${REPO_ROOT}"
 echo "1/3 Installing dependencies..."

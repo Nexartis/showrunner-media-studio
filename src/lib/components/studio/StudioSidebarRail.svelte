@@ -1109,14 +1109,20 @@
 		padding: var(--space-3);
 		border-radius: var(--radius-xl);
 		border: 1px solid var(--color-border-strong);
-		background: var(--color-surface-glass-strong);
-		backdrop-filter: blur(20px);
-		-webkit-backdrop-filter: blur(20px);
+		background: var(--color-surface-card);
 		box-shadow: var(--shadow-dock);
 		z-index: var(--z-popover);
 		display: flex;
 		flex-direction: column;
 		gap: var(--space-3);
+	}
+
+	@media (prefers-reduced-transparency: no-preference) {
+		.rail-display-popover {
+			background: var(--color-surface-glass-strong);
+			backdrop-filter: blur(10px);
+			-webkit-backdrop-filter: blur(10px);
+		}
 	}
 
 	.pop-section {
@@ -1320,6 +1326,57 @@
 		clip: rect(0, 0, 0, 0);
 		white-space: nowrap;
 		border: 0;
+	}
+
+	@media (max-height: 500px) {
+		.rail-top {
+			gap: 4px;
+			padding: 4px 6px;
+		}
+		.rail-nav {
+			gap: 2px;
+			padding: 4px 6px;
+		}
+		.rail-footer {
+			gap: 2px;
+			padding: 4px 6px;
+		}
+		.rail-section {
+			padding: 0.35rem 0.5rem 0.15rem;
+		}
+		.rail-search-btn {
+			height: 28px;
+		}
+		.rail-item {
+			height: 28px;
+			padding: 4px 6px;
+		}
+		.studio-sidebar-rail.expanded .rail-item {
+			padding: 4px 8px;
+		}
+		.rail-download-btn {
+			min-height: 28px;
+			padding-top: 3px;
+			padding-bottom: 3px;
+		}
+		.rail-env-button {
+			min-height: 26px;
+		}
+	}
+
+	@media (max-width: 640px) {
+		.studio-sidebar-rail.expanded {
+			position: fixed;
+			top: 0;
+			left: 0;
+			bottom: 0;
+			width: min(var(--shell-sidebar-expanded, 208px), calc(100vw - 48px));
+			z-index: var(--z-drawer-panel);
+			box-shadow: var(--shadow-lg);
+		}
+		.studio-sidebar-rail.expanded.popover-open {
+			z-index: var(--z-popover);
+		}
 	}
 
 	@media print {

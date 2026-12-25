@@ -33,3 +33,28 @@ it('boots the Windows adapter from a foreign directory with bundled fonts and pe
 		rmSync(root, { recursive: true, force: true });
 	}
 });
+
+it('prefers runtime build/client/fonts when present in the bundled Windows runtime', () => {
+	const root = mkdtempSync(join(tmpdir(), 'studio boot fonts '));
+	try {
+		const runtime = join(root, 'Studio App', 'runtime');
+		const data = join(root, 'Local Data', 'Showrunner Media Studio', 'data');
+		const build = join(runtime, 'build');
+		const clientFonts = join(build, 'client', 'fonts');
+		mkdirSync(clientFonts, { recursive: true });
+		writeFileSync(join(build, 'index.js'), `
+			console.log(JSON.stringify({ fontDir: process.env.MEDIA_STUDIO_FONT_DIR }));
+		`);
+		const probe = spawnSync(process.execPath, [resolve('packaging/windows/start-studio.mts')], {
+			cwd: root,
+			env: { ...process.env, MEDIA_STUDIO_RUNTIME_ROOT: runtime, MEDIA_STUDIO_DATA_DIR: data },
+			encoding: 'utf8'
+		});
+		expect(probe.status, probe.stderr).toBe(0);
+		expect(JSON.parse(probe.stdout)).toEqual({
+			fontDir: join(runtime, 'build', 'client', 'fonts')
+		});
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
+});

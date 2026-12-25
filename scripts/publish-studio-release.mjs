@@ -123,6 +123,23 @@ function discoverLocalArtifacts() {
 	for (const c of candidates) {
 		const localPath = join(DIST_DIR, c.file);
 		if (!existsSync(localPath)) continue;
+		if (c.id === 'linux-pkgbuild') {
+			const pkgbuild = readFileSync(localPath, 'utf8');
+			for (const required of [
+				"options=('!strip' '!debug')",
+				"provides=('showrunner-mediastudio')",
+				"conflicts=('showrunner-mediastudio')",
+				'hicolor-icon-theme',
+				'--no-preserve=ownership'
+			]) {
+				if (!pkgbuild.includes(required)) {
+					console.error(
+						`publish-studio-release: refusing to publish ${localPath}: missing required PKGBUILD directive ${required}`
+					);
+					process.exit(3);
+				}
+			}
+		}
 		const receiptObj =
 			c.receipt && existsSync(join(DIST_DIR, c.receipt))
 				? JSON.parse(readFileSync(join(DIST_DIR, c.receipt), 'utf8'))

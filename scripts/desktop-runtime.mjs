@@ -32,7 +32,7 @@ import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve, sep } from 'node:path';
 import { setTimeout } from 'node:timers/promises';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const OUT = process.argv.includes('--out')
@@ -120,17 +120,39 @@ process.env.BODY_SIZE_LIMIT ??= localDesktop ? 'Infinity' : '2G';
 ${shaLine}await import('./server.js');
 `
 );
+// SvelteKit adapter-node already copies static/ into build/client/. Avoid
+// duplicating 37 MiB of fonts, marketing videos, and desktop icons into
+// StudioRuntime/static/; keep only tiny server-referenced assets (e.g.
+// static/assets/soundroom/wordmark.png) and fall back to static/fonts only if
+// build/client/fonts is absent.
+const clientFontsDir = join(OUT, 'build', 'client', 'fonts');
+if (!existsSync(clientFontsDir) && existsSync(join(REPO, 'static', 'fonts'))) {
+	cpSync(join(REPO, 'static', 'fonts'), join(OUT, 'static', 'fonts'), { recursive: true });
+}
 const excludedAimvsMarketing = join(REPO, 'static', 'assets', 'aimvs-marketing');
-for (const staticDir of ['static/fonts', 'static/assets']) {
-	const src = join(REPO, staticDir);
-	if (existsSync(src)) {
-		cpSync(src, join(OUT, staticDir), {
-			recursive: true,
-			filter: (entryPath) =>
-				entryPath !== excludedAimvsMarketing &&
-				!entryPath.startsWith(`${excludedAimvsMarketing}${sep}`)
-		});
-	}
+const staticAssetsSrc = join(REPO, 'static', 'assets');
+if (existsSync(staticAssetsSrc)) {
+	cpSync(staticAssetsSrc, join(OUT, 'static', 'assets'), {
+		recursive: true,
+		filter: (entryPath) => {
+			if (
+				entryPath === excludedAimvsMarketing ||
+				entryPath.startsWith(`${excludedAimvsMarketing}${sep}`)
+			) {
+				return false;
+			}
+			const lower = entryPath.toLowerCase();
+			if (
+				lower.endsWith('.mp4') ||
+				lower.endsWith('.icns') ||
+				lower.endsWith('.ico') ||
+				lower.endsWith(`${sep}app-icon-1024.png`)
+			) {
+				return false;
+			}
+			return true;
+		}
+	});
 }
 
 // Bundle self-contained show-compiler render/master workers so the desktop app
@@ -233,8 +255,21 @@ mkdirSync(MODULES, { recursive: true });
 const copied = [];
 const seen = new Set();
 
+// Browser-only WASM runtimes and compile-time type packages are never needed in
+// the Node.js StudioRuntime server process.
+const SKIPPED_PACKAGES = new Set([
+	'onnxruntime-web',
+	'node-addon-api',
+	'undici-types',
+	'type-fest'
+]);
+
+function shouldSkipPackage(name) {
+	return SKIPPED_PACKAGES.has(name) || name.startsWith('@types/');
+}
+
 function copyPackage(name, fromDir) {
-	if (seen.has(name)) return;
+	if (seen.has(name) || shouldSkipPackage(name)) return;
 	seen.add(name);
 	cpSync(fromDir, join(MODULES, name), { recursive: true, dereference: true });
 	copied.push(name);
@@ -249,6 +284,7 @@ function copyPackage(name, fromDir) {
 		...Object.keys(pkg.optionalDependencies ?? {})
 	];
 	for (const dep of deps) {
+		if (shouldSkipPackage(dep)) continue;
 		const depDir = packageDir(fromDir, dep);
 		if (depDir) copyPackage(dep, depDir);
 	}
@@ -295,9 +331,12 @@ for (const name of NATIVE_PACKAGES) {
 	copyPackage(name, dir);
 }
 
-// Prune foreign-platform native binaries from onnxruntime-node so macOS/Linux
-// bundles only ship and codesign the target platform/architecture.
-const ortBinRoot = join(MODULES, 'onnxruntime-node', 'bin');
+// Prune foreign-platform native binaries and CUDA/TensorRT providers from
+// onnxruntime-node so macOS/Linux bundles only ship the target CPU runtime
+// (unless MEDIA_STUDIO_BUNDLE_CUDA=1 explicitly opts into CUDA libraries).
+const bundleCuda = process.env.MEDIA_STUDIO_BUNDLE_CUDA === '1';
+const ortRoot = join(MODULES, 'onnxruntime-node');
+const ortBinRoot = join(ortRoot, 'bin');
 if (existsSync(ortBinRoot)) {
 	for (const abi of readdirSync(ortBinRoot)) {
 		const abiDir = join(ortBinRoot, abi);
@@ -310,14 +349,78 @@ if (existsSync(ortBinRoot)) {
 			}
 			if (statSync(platDir).isDirectory()) {
 				for (const arch of readdirSync(platDir)) {
+					const archDir = join(platDir, arch);
 					if (arch !== process.arch) {
-						rmSync(join(platDir, arch), { recursive: true, force: true });
+						rmSync(archDir, { recursive: true, force: true });
+						continue;
+					}
+					if (!bundleCuda && statSync(archDir).isDirectory()) {
+						for (const file of readdirSync(archDir)) {
+							if (/^(?:lib)?onnxruntime_providers_(?:cuda|tensorrt|shared)\./iu.test(file)) {
+								rmSync(join(archDir, file), { force: true });
+							}
+						}
 					}
 				}
 			}
 		}
 	}
 }
+rmSync(join(ortRoot, 'script'), { recursive: true, force: true });
+
+// Prune browser-only bundles and source/types from @huggingface/transformers
+// (keep only the Node.js entrypoints referenced by package.json exports.node).
+const hfDistDir = join(MODULES, '@huggingface', 'transformers', 'dist');
+if (existsSync(hfDistDir)) {
+	for (const entry of readdirSync(hfDistDir)) {
+		if (entry !== 'transformers.node.mjs' && entry !== 'transformers.node.cjs') {
+			rmSync(join(hfDistDir, entry), { recursive: true, force: true });
+		}
+	}
+}
+rmSync(join(MODULES, '@huggingface', 'transformers', 'types'), { recursive: true, force: true });
+rmSync(join(MODULES, '@huggingface', 'transformers', 'src'), { recursive: true, force: true });
+
+// Prune foreign better-sqlite3 prebuilds and build sources.
+const bs3Root = join(MODULES, 'better-sqlite3');
+if (existsSync(bs3Root)) {
+	const bs3Prebuilds = join(bs3Root, 'prebuilds');
+	const targetPrefix = `${process.platform}-${process.arch}`;
+	if (existsSync(bs3Prebuilds) && statSync(bs3Prebuilds).isDirectory()) {
+		for (const entry of readdirSync(bs3Prebuilds)) {
+			const matchesTarget =
+				entry === `${targetPrefix}.node` ||
+				entry === targetPrefix ||
+				entry.startsWith(`${targetPrefix}-`);
+			if (!matchesTarget) {
+				rmSync(join(bs3Prebuilds, entry), { recursive: true, force: true });
+			}
+		}
+	}
+	for (const unused of ['deps', 'src', 'binding.gyp']) {
+		rmSync(join(bs3Root, unused), { recursive: true, force: true });
+	}
+}
+
+// Strip source maps and TypeScript declaration files from bundled node_modules.
+function pruneRuntimeMetadata(dir) {
+	for (const entry of readdirSync(dir)) {
+		const full = join(dir, entry);
+		const info = statSync(full);
+		if (info.isDirectory()) {
+			pruneRuntimeMetadata(full);
+		} else if (
+			entry.endsWith('.map') ||
+			entry.endsWith('.d.ts') ||
+			entry.endsWith('.d.mts') ||
+			entry.endsWith('.d.cts') ||
+			entry.endsWith('.tsbuildinfo')
+		) {
+			rmSync(full, { force: true });
+		}
+	}
+}
+pruneRuntimeMetadata(MODULES);
 
 const manager = {
 	schema: 'showrunner-media-studio-runtime/v1',
@@ -344,6 +447,40 @@ const origin = `http://${host}:${port}`;
 const nonce = randomUUID();
 const dataDir = mkdtempSync(join(tmpdir(), 'showrunner-verify-'));
 
+// Verify @huggingface/transformers loads cleanly from the pruned StudioRuntime
+// without onnxruntime-web or any repo node_modules fallback.
+if (existsSync(join(MODULES, 'onnxruntime-web'))) {
+	fail('desktop_runtime_verify_failed', 'onnxruntime-web must not be bundled in StudioRuntime');
+}
+const transformersEntryUrl = pathToFileURL(
+	join(MODULES, '@huggingface', 'transformers', 'dist', 'transformers.node.mjs')
+).href;
+const transformersSmoke = spawnSync(
+	process.execPath,
+	[
+		'--input-type=module',
+		'-e',
+		`const mod = await import(${JSON.stringify(transformersEntryUrl)}); if (typeof mod?.pipeline !== 'function' || !mod?.env) { process.exit(1); } console.log('transformers-ok:' + mod.env.version);`
+	],
+	{
+		cwd: OUT,
+		encoding: 'utf8',
+		env: { ...process.env, NODE_PATH: '' },
+		timeout: 30_000
+	}
+);
+if (transformersSmoke.status !== 0) {
+	fail(
+		'desktop_runtime_verify_failed',
+		`@huggingface/transformers smoke import failed: ${(transformersSmoke.stderr || transformersSmoke.stdout || '').trim()}`
+	);
+}
+console.log(`verified: ${(transformersSmoke.stdout || '').trim()}`);
+
+const resolvedFontDir = existsSync(join(OUT, 'build', 'client', 'fonts'))
+	? join(OUT, 'build', 'client', 'fonts')
+	: join(OUT, 'static', 'fonts');
+
 function startVerification(bodySizeLimit) {
 	const env = {
 		...process.env,
@@ -355,7 +492,7 @@ function startVerification(bodySizeLimit) {
 		MEDIA_STUDIO_SIDECAR_NONCE: nonce,
 		ENVIRONMENT: 'local',
 		MEDIA_STUDIO_DB_PATH: join(dataDir, 'control-plane.db'),
-		MEDIA_STUDIO_FONT_DIR: join(OUT, 'static', 'fonts'),
+		MEDIA_STUDIO_FONT_DIR: resolvedFontDir,
 		MEDIA_STUDIO_ARTIFACT_ROOT: join(dataDir, 'artifacts')
 	};
 	// Exercise the packaged default independently of the invoking shell.

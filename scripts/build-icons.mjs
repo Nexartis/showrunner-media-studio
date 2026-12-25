@@ -178,6 +178,32 @@ export async function generateMacOsIcns(masterPng = MASTER_ICON_1024) {
 	return OUT_ICNS;
 }
 
+export const LINUX_HICOLOR_SIZES = [48, 128, 256, 512, 1024];
+
+export async function generateLinuxHicolorIcons(
+	masterPng = MASTER_ICON_1024,
+	hicolorRoot,
+	slug = 'showrunner-mediastudio'
+) {
+	if (!hicolorRoot) {
+		throw new Error('hicolorRoot is required for generateLinuxHicolorIcons');
+	}
+	const generated = [];
+	for (const size of LINUX_HICOLOR_SIZES) {
+		const dir = path.join(hicolorRoot, `${size}x${size}`, 'apps');
+		mkdirSync(dir, { recursive: true });
+		const out = path.join(dir, `${slug}.png`);
+		await toFileAtomic(
+			sharp(masterPng)
+				.resize(size, size, { fit: 'contain', background: { r: 0, g: 0, b: 0, alpha: 0 } })
+				.png({ compressionLevel: 9 }),
+			out
+		);
+		generated.push(out);
+	}
+	return generated;
+}
+
 export async function generateWindowsIco(masterPng = MASTER_ICON_1024) {
 	// Standard Windows icon dimensions: 16, 24, 32, 48, 64, 128, 256
 	const sizes = [16, 24, 32, 48, 64, 128, 256];
@@ -236,6 +262,23 @@ export async function generateWindowsIco(masterPng = MASTER_ICON_1024) {
 }
 
 async function main() {
+	const args = process.argv.slice(2);
+	const hicolorFlagIdx = args.indexOf('--linux-hicolor');
+	const hicolorRoot = hicolorFlagIdx >= 0 ? args[hicolorFlagIdx + 1] : null;
+	const slugFlagIdx = args.indexOf('--slug');
+	const slug = (slugFlagIdx >= 0 && args[slugFlagIdx + 1]) || 'showrunner-mediastudio';
+
+	if (hicolorRoot) {
+		const master = existsSync(MASTER_ICON_1024)
+			? MASTER_ICON_1024
+			: await generateMasterAppIcon();
+		const files = await generateLinuxHicolorIcons(master, hicolorRoot, slug);
+		console.log(
+			`✓ Linux hicolor icon set generated (${LINUX_HICOLOR_SIZES.join(', ')}): ${files.length} files in ${hicolorRoot}`
+		);
+		if (!args.includes('--all')) return;
+	}
+
 	console.log('=== Building Showrunner Media Studio Icons ===');
 	console.log('Source mark:', SOURCE_CHANNEL_LOGO);
 
