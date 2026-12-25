@@ -43,7 +43,7 @@ async function dispatch(event: RequestEvent): Promise<Response> {
 		baseApiPath: '/api/local/show-compiler'
 	});
 
-	return engine.handle(event.request, event.params.path ?? '');
+	return engine.handle(event.request, event.params.path ?? '', runtime);
 }
 
 export const GET: RequestHandler = dispatch;

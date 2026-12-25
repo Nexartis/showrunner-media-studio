@@ -73,7 +73,7 @@ export interface ShowrunnerContentItem {
 	durationSeconds: number;
 	genre: string;
 	format: string;
-	status: 'draft' | 'pending_review' | 'approved' | 'rejected' | 'published';
+	status: 'draft' | 'pending_review' | 'approved' | 'rejected' | 'published' | 'unknown';
 	assignedTo?: string | null;
 	flaggedReason?: string | null;
 	thumbnailUrl?: string | null;
@@ -91,6 +91,7 @@ export interface ShowrunnerContentItem {
 	surfaceClass?: string | null;
 	brandedMediaDid?: string | null;
 	assignmentStatus?: string | null;
+	assignmentsIncomplete?: boolean;
 	downloadPolicy?: 'showrunner' | 'public_showcase' | 'owner' | 'needs_showrunner_grant';
 	createdAt: string;
 }
