@@ -474,18 +474,51 @@ export function intelligenceCachePath(artifactRoot: string, sha256: string): str
 	return join(artifactRoot, 'analysis', 'intelligence', `${sha256}.json`);
 }
 
+const INTELLIGENCE_MEM_CACHE_MAX = 2000;
+const INTELLIGENCE_MISS_TTL_MS = 30_000;
+const intelligenceMemCache = new Map<
+	string,
+	{ record: MediaIntelligenceRecord | null; cachedAt: number }
+>();
+
+export function setCachedMediaIntelligenceMemory(
+	artifactRoot: string,
+	sha256: string,
+	record: MediaIntelligenceRecord
+): void {
+	if (!/^[a-f0-9]{64}$/u.test(sha256)) return;
+	const key = `${artifactRoot}:${sha256}`;
+	if (intelligenceMemCache.size >= INTELLIGENCE_MEM_CACHE_MAX) {
+		const firstKey = intelligenceMemCache.keys().next().value;
+		if (firstKey) intelligenceMemCache.delete(firstKey);
+	}
+	intelligenceMemCache.set(key, { record, cachedAt: Date.now() });
+}
+
 export async function readCachedMediaIntelligence(
 	artifactRoot: string,
 	sha256: string
 ): Promise<MediaIntelligenceRecord | null> {
 	if (!/^[a-f0-9]{64}$/u.test(sha256)) return null;
+	const key = `${artifactRoot}:${sha256}`;
+	const hit = intelligenceMemCache.get(key);
+	if (hit) {
+		if (hit.record !== null || Date.now() - hit.cachedAt < INTELLIGENCE_MISS_TTL_MS) {
+			return hit.record;
+		}
+	}
 	const file = intelligenceCachePath(artifactRoot, sha256);
-	if (!existsSync(file)) return null;
 	try {
 		const parsed = JSON.parse(await readFile(file, 'utf8')) as MediaIntelligenceRecord;
 		if (parsed?.schema !== CONTEXTUAL_INTELLIGENCE_SCHEMA) return null;
+		setCachedMediaIntelligenceMemory(artifactRoot, sha256, parsed);
 		return parsed;
 	} catch {
+		if (intelligenceMemCache.size >= INTELLIGENCE_MEM_CACHE_MAX) {
+			const firstKey = intelligenceMemCache.keys().next().value;
+			if (firstKey) intelligenceMemCache.delete(firstKey);
+		}
+		intelligenceMemCache.set(key, { record: null, cachedAt: Date.now() });
 		return null;
 	}
 }

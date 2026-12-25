@@ -121,6 +121,16 @@ if [ -f "$INFO_PLIST" ]; then
     /usr/libexec/PlistBuddy -c "Add :CFBundleURLTypes:0:CFBundleURLSchemes array" "$INFO_PLIST" 2>/dev/null || true
     /usr/libexec/PlistBuddy -c "Add :CFBundleURLTypes:0:CFBundleURLSchemes:0 string 'showrunner'" "$INFO_PLIST" 2>/dev/null || true
     /usr/libexec/PlistBuddy -c "Add :CFBundleURLTypes:0:CFBundleURLSchemes:1 string 'aimvs'" "$INFO_PLIST" 2>/dev/null || true
+
+    # macOS TCC usage descriptions so Files & Folders / Network Volumes prompts are clear and trustworthy.
+    /usr/libexec/PlistBuddy -c "Set :NSNetworkVolumesUsageDescription 'Showrunner Media Studio reads and renders broadcast video libraries stored on your mounted NAS or network shares.'" "$INFO_PLIST" 2>/dev/null || \
+    /usr/libexec/PlistBuddy -c "Add :NSNetworkVolumesUsageDescription string 'Showrunner Media Studio reads and renders broadcast video libraries stored on your mounted NAS or network shares.'" "$INFO_PLIST" 2>/dev/null || true
+
+    /usr/libexec/PlistBuddy -c "Set :NSRemovableVolumesUsageDescription 'Showrunner Media Studio reads and renders broadcast video libraries stored on your connected external drives.'" "$INFO_PLIST" 2>/dev/null || \
+    /usr/libexec/PlistBuddy -c "Add :NSRemovableVolumesUsageDescription string 'Showrunner Media Studio reads and renders broadcast video libraries stored on your connected external drives.'" "$INFO_PLIST" 2>/dev/null || true
+
+    /usr/libexec/PlistBuddy -c "Set :NSLocalNetworkUsageDescription 'Showrunner Media Studio connects to local NAS shares and local Showrunner services on your network.'" "$INFO_PLIST" 2>/dev/null || \
+    /usr/libexec/PlistBuddy -c "Add :NSLocalNetworkUsageDescription string 'Showrunner Media Studio connects to local NAS shares and local Showrunner services on your network.'" "$INFO_PLIST" 2>/dev/null || true
 fi
 
 # Read back required metadata before the staged bundle can replace the old app.

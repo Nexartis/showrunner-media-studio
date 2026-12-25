@@ -14,6 +14,11 @@
 	import { pauseAllDocumentMedia, releaseMediaOnDestroy } from '$lib/studio/media-cleanup';
 	import { formatBytes } from '$lib/utils/format';
 	import { publishOperatorContext } from '$lib/agent/telemetry';
+	import {
+		classifyStorage503,
+		notifyStorageUnavailable,
+		STUDIO_STORAGE_RECOVERED_EVENT
+	} from '$lib/studio/storage-recovery';
 	import type { AgentUiCommand } from '$lib/server/agent-os/types';
 
 	interface Props {
@@ -246,6 +251,13 @@
 	}
 	let loading = $state(true);
 	let error = $state('');
+	let storageReconnecting = $state(false);
+	let storageReconnectLabel = $state<string | null>(null);
+	let storageRetryTimer: ReturnType<typeof setTimeout> | null = null;
+	let storageRetryAttempt = 0;
+	let previewRetryCount = 0;
+	let previewRetryTimer: ReturnType<typeof setTimeout> | null = null;
+	let promotingSha = $state<string | null>(null);
 	let filter = $state<Filter>('review');
 	let search = $state('');
 	let selectedSha = $state('');
@@ -1030,11 +1042,24 @@
 		}
 	}
 
+	function handleStorageRecovered(): void {
+		if (storageRetryTimer) {
+			clearTimeout(storageRetryTimer);
+			storageRetryTimer = null;
+		}
+		if (storageReconnecting || (items.length === 0 && dirtyRows.length === 0)) {
+			storageReconnecting = false;
+			storageRetryAttempt = 0;
+			void load();
+		}
+	}
+
 	onMount(() => {
 		researchLinks = readResearchLinks();
 		window.addEventListener('beforeunload', warnUnsaved);
 		window.addEventListener('keydown', handleGlobalKeydown);
 		window.addEventListener('agent-os:ui-command', handleAgentUiCommand);
+		window.addEventListener(STUDIO_STORAGE_RECOVERED_EVENT, handleStorageRecovered);
 		window.dispatchEvent(
 			new CustomEvent('agent-os:station-ready', { detail: { station: 'branding' } })
 		);
@@ -1045,8 +1070,19 @@
 			void loadAutopilot(true);
 		}, 30_000);
 	});
+	$effect(() => {
+		void selectedSha;
+		previewRetryCount = 0;
+		if (previewRetryTimer) {
+			clearTimeout(previewRetryTimer);
+			previewRetryTimer = null;
+		}
+	});
+
 	onDestroy(() => {
 		pauseAllDocumentMedia();
+		if (storageRetryTimer) clearTimeout(storageRetryTimer);
+		if (previewRetryTimer) clearTimeout(previewRetryTimer);
 		if (autosaveTimer) clearTimeout(autosaveTimer);
 		if (jobTimer) clearTimeout(jobTimer);
 		if (toastTimer) clearTimeout(toastTimer);
@@ -1056,6 +1092,7 @@
 			window.removeEventListener('beforeunload', warnUnsaved);
 			window.removeEventListener('keydown', handleGlobalKeydown);
 			window.removeEventListener('agent-os:ui-command', handleAgentUiCommand);
+			window.removeEventListener(STUDIO_STORAGE_RECOVERED_EVENT, handleStorageRecovered);
 			window.dispatchEvent(
 				new CustomEvent('agent-os:station-unmounted', { detail: { station: 'branding' } })
 			);
@@ -1348,22 +1385,119 @@
 	}
 
 	function showToast(message: string): void {
+		error = '';
 		toast = message;
 		if (toastTimer) clearTimeout(toastTimer);
 		toastTimer = setTimeout(() => (toast = ''), 4000);
 	}
 
+	function isBumperCandidate(item: BrandingReviewItem): boolean {
+		if (item.label.template === 'bumper' || (item.contentTags ?? []).includes('bumper')) return true;
+		if (typeof item.durationSeconds === 'number' && item.durationSeconds > 0 && item.durationSeconds <= 45) {
+			return true;
+		}
+		return /\b(bumper|ident|intro|outro|stinger|opener|closer|logo\s*reveal|station\s*id)\b/iu.test(
+			`${item.label.title} ${item.fileName}`
+		);
+	}
+
+	async function promoteToStationAsset(item: BrandingReviewItem): Promise<void> {
+		if (promotingSha) return;
+		promotingSha = item.sourceSha256;
+		error = '';
+		toast = '';
+		try {
+			const response = await fetch('/api/branding/promote-station-asset', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({
+					sourceSha256: item.sourceSha256,
+					sourcePath: item.filePath,
+					title: item.label.title.trim() || item.fileName.replace(/\.[^.]+$/u, ''),
+					artist: item.label.artist.trim() || 'Station Asset',
+					reviewerName: item.reviewerName || 'Curator',
+					expectedUpdatedAt: item.updatedAt ?? null
+				})
+			});
+			const data = (await response.json().catch(() => ({}))) as {
+				ok?: boolean;
+				message?: string;
+				stationAsset?: { id: string; title: string; removedBrandedDuplicates: number };
+				saved?: { updatedAt?: string; decision?: BrandingReviewItem['decision']; note?: string };
+			};
+			if (!response.ok || !data.ok) {
+				throw new Error(data.message ?? `Could not move to unbranded station assets (HTTP ${response.status}).`);
+			}
+			items = items.map((row) =>
+				row.sourceSha256 === item.sourceSha256
+					? {
+							...row,
+							decision: 'held',
+							label: { ...row.label, template: 'bumper' },
+							contentTags: ['bumper'],
+							note: data.saved?.note ?? row.note,
+							updatedAt: data.saved?.updatedAt ?? row.updatedAt
+						}
+					: row
+			);
+			rememberBaseline(items);
+			const dupNote =
+				(data.stationAsset?.removedBrandedDuplicates ?? 0) > 0
+					? ` and removed ${data.stationAsset!.removedBrandedDuplicates} branded duplicate(s)`
+					: '';
+			showToast(
+				`Moved "${data.stationAsset?.title || item.label.title}" to unbranded Station Assets (${data.stationAsset?.id})${dupNote}. Held out of Brand & Label.`
+			);
+		} catch (cause) {
+			toast = '';
+			error = cause instanceof Error ? cause.message : String(cause);
+		} finally {
+			promotingSha = null;
+		}
+	}
+
+	function scheduleStorageRetry(retryAfterMs = 2_500): void {
+		if (storageRetryTimer) clearTimeout(storageRetryTimer);
+		const schedule = [1_500, 3_000, 5_000, 8_000, 15_000];
+		const delay =
+			storageRetryAttempt === 0
+				? retryAfterMs
+				: schedule[Math.min(storageRetryAttempt, schedule.length - 1)]!;
+		storageRetryAttempt += 1;
+		storageRetryTimer = setTimeout(() => {
+			storageRetryTimer = null;
+			void load();
+		}, delay);
+	}
+
 	async function load(): Promise<void> {
 		if (dirtyRows.length > 0) {
-			error = 'Save or discard your edits before reloading.';
+			showToast('Save or discard your edits before reloading.');
 			return;
 		}
-		loading = true;
+		if (storageRetryTimer) {
+			clearTimeout(storageRetryTimer);
+			storageRetryTimer = null;
+		}
+		if (!storageReconnecting) loading = true;
 		error = '';
 		try {
 			const response = await fetch('/api/branding/review');
-			const data = await response.json();
-			if (!response.ok || !data.ok) throw new Error(data.message ?? 'Branding review unavailable');
+			const data = await response.json().catch(() => ({}));
+			if (!response.ok || !data.ok) {
+				const s503 = classifyStorage503(response.status, data);
+				if (s503.isStorage503) {
+					storageReconnecting = true;
+					storageReconnectLabel = s503.label;
+					notifyStorageUnavailable(s503);
+					scheduleStorageRetry(s503.retryAfterMs);
+					return;
+				}
+				throw new Error(data.message ?? 'Branding review unavailable');
+			}
+			storageReconnecting = false;
+			storageReconnectLabel = null;
+			storageRetryAttempt = 0;
 			excluded = data.excluded ?? null;
 			items = data.items;
 			rememberBaseline(items);
@@ -1388,7 +1522,13 @@
 				}
 			}
 		} catch (cause) {
-			error = cause instanceof Error ? cause.message : String(cause);
+			if (cause instanceof TypeError) {
+				storageReconnecting = true;
+				notifyStorageUnavailable({ state: 'reconnecting', recoverable: true });
+				scheduleStorageRetry(2_000);
+			} else {
+				error = cause instanceof Error ? cause.message : String(cause);
+			}
 		} finally {
 			loading = false;
 		}
@@ -2473,7 +2613,13 @@
 		</div>
 	{/if}
 
-	{#if loading}
+	{#if storageReconnecting && items.length === 0}
+		<div class="empty-state" role="status" aria-live="polite">
+			<h2>Reconnecting to {storageReconnectLabel ?? 'working storage'}…</h2>
+			<p>Brand &amp; Label intake will load automatically as soon as storage responds.</p>
+			<button type="button" class="btn-ghost" onclick={() => void load()}>Retry now</button>
+		</div>
+	{:else if loading}
 		<div class="empty-state" role="status">Scanning incoming videos…</div>
 	{:else if items.length === 0}
 		<div class="empty-state">
@@ -2694,9 +2840,23 @@
 											});
 										}
 									}}
-									onplay={() => (isPlaying = true)}
+									onplay={() => {
+										previewRetryCount = 0;
+										isPlaying = true;
+									}}
 									onpause={() => (isPlaying = false)}
 									onended={() => (isPlaying = false)}
+									onerror={() => {
+										isPlaying = false;
+										if (previewRetryCount < 2) {
+											previewRetryCount += 1;
+											if (previewRetryTimer) clearTimeout(previewRetryTimer);
+											previewRetryTimer = setTimeout(() => {
+												previewRetryTimer = null;
+												mediaVersion += 1;
+											}, 2_000);
+										}
+									}}
 								>
 									<track kind="captions" />
 								</video>
@@ -2985,6 +3145,19 @@
 								>
 									Approve &amp; Next
 								</button>
+								{#if isBumperCandidate(selectedItem)}
+									<button
+										type="button"
+										class="btn-ghost"
+										onclick={() => void promoteToStationAsset(selectedItem)}
+										disabled={promotingSha === selectedItem.sourceSha256 || savingSha === selectedItem.sourceSha256}
+										title="Copy raw video directly to Show Compiler unbranded Station Assets (no lower-third overlay) and hold out of Brand & Label"
+									>
+										{promotingSha === selectedItem.sourceSha256
+											? 'Moving…'
+											: 'Move to Unbranded Asset'}
+									</button>
+								{/if}
 								{#if selectedItem.decision !== 'held'}
 									<button
 										type="button"
@@ -3078,6 +3251,17 @@
 								<p class="detail-line mono">{selectedItem.filePath}</p>
 
 								<div class="detail-actions">
+									<button
+										type="button"
+										class="btn-mini"
+										onclick={() => void promoteToStationAsset(selectedItem)}
+										disabled={promotingSha === selectedItem.sourceSha256 || savingSha === selectedItem.sourceSha256}
+										title="Copy raw unbranded file into Show Compiler Station Assets (skips lower-third branding) and hold from Brand & Label"
+									>
+										{promotingSha === selectedItem.sourceSha256
+											? 'Moving…'
+											: 'Move to Unbranded Asset'}
+									</button>
 									<button
 										type="button"
 										class="btn-mini"

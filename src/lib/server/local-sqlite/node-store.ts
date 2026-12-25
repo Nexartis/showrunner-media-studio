@@ -671,11 +671,29 @@ export class LocalSqliteControlPlaneStore implements ControlPlaneStore {
 		this.database.pragma('foreign_keys = ON');
 		this.database.pragma(`busy_timeout = ${options.busyTimeoutMs ?? 5_000}`);
 		this.database.pragma('journal_mode = WAL');
-		this.database.pragma('synchronous = FULL');
+		this.database.pragma('synchronous = NORMAL');
+		this.database.pragma('temp_store = MEMORY');
+		this.database.pragma('cache_size = -16000');
+		this.database.pragma('mmap_size = 67108864');
 		this.migrate();
+		this.ensurePerformanceIndexes();
 		this.recoverInterruptedPaidSubmissions();
 		this.recoverInterruptedOutbox();
 		this.recoverInterruptedFixtureMedia();
+	}
+
+	private ensurePerformanceIndexes(): void {
+		this.database.exec(`
+			CREATE INDEX IF NOT EXISTS idx_outbox_aggregate_created ON outbox(aggregate_id, created_at);
+			CREATE INDEX IF NOT EXISTS idx_projects_tenant_ref ON projects(tenant_ref);
+			CREATE INDEX IF NOT EXISTS idx_generation_jobs_project_id ON generation_jobs(project_id);
+			CREATE INDEX IF NOT EXISTS idx_custody_artifacts_job_id ON custody_artifacts(job_id);
+			CREATE INDEX IF NOT EXISTS idx_approvals_job_id ON approvals(job_id);
+			CREATE INDEX IF NOT EXISTS idx_receipts_job_id ON receipts(job_id);
+			CREATE INDEX IF NOT EXISTS idx_fixture_approvals_job_id ON fixture_approvals(job_id);
+			CREATE INDEX IF NOT EXISTS idx_fixture_receipts_job_type ON fixture_receipts(job_id, receipt_type);
+			CREATE INDEX IF NOT EXISTS idx_fixture_handoffs_job_id ON fixture_handoffs(job_id);
+		`);
 	}
 
 	close(): void {

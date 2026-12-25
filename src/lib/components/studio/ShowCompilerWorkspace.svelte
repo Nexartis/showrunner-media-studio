@@ -26,6 +26,11 @@
 		studioLayout
 	} from '$lib/studio/workspace-preferences.svelte';
 	import { clearOperatorContext, publishOperatorContext } from '$lib/agent/telemetry';
+	import {
+		classifyStorage503,
+		notifyStorageUnavailable,
+		STUDIO_STORAGE_RECOVERED_EVENT
+	} from '$lib/studio/storage-recovery';
 	import './show-compiler/studio-controls.css';
 	import {
 		analyzeCatalogIntelligence,
@@ -127,6 +132,14 @@
 
 	let loading = $state(true);
 	let loadError = $state('');
+	let loadErrorKind = $state<'storage' | 'not_initialized' | 'error' | null>(null);
+	let storageRecoveryLabel = $state<string | null>(null);
+	let storageRetryAttempt = $state(0);
+	let storageRetryTimer: ReturnType<typeof setTimeout> | null = null;
+	let videoRetryTimer: ReturnType<typeof setTimeout> | null = null;
+	let saveRetryTimer: ReturnType<typeof setTimeout> | null = null;
+	let broadcastLoadInFlight: Promise<void> | null = null;
+	let externalDriveLoadedOnce = false;
 	let resolvedOut = $state('');
 	let initializing = $state(false);
 	let showSafeGuides = $state(false);
@@ -381,6 +394,11 @@
 
 	let autosaveTimer: ReturnType<typeof setTimeout> | null = null;
 	let searchTimer: ReturnType<typeof setTimeout> | null = null;
+	let previewPlanTimer: ReturnType<typeof setTimeout> | null = null;
+	let previewPlanAbort: AbortController | null = null;
+	let externalSyncInFlight = false;
+	let hideOffline = $state(true);
+	let pruningOffline = $state(false);
 	let saveInFlightPromise: Promise<boolean> | null = null;
 	const pollTimers = new SvelteMap<string, ReturnType<typeof setInterval>>();
 
@@ -408,6 +426,34 @@
 		const hydrated = hydrateCompilationRecord(activeComp);
 		if (Array.isArray(hydrated.items)) return hydrated.items;
 		return hydrated.clipIds.map((id) => ({ id, kind: 'clip' as const }));
+	});
+	const activeItemIdSet = $derived(new SvelteSet<string>(activeItems.map((c) => c.id)));
+	const offlineCatalogCount = $derived(
+		catalogItems.filter((item) => item.playable === false).length
+	);
+	const catalogSearchIndex = $derived.by(() => {
+		const map = new SvelteMap<string, string>();
+		for (const item of catalogItems) {
+			const eff = effectiveCatalogById.get(item.id) ?? item;
+			const corr = corrections.entries[item.id];
+			const parts = [
+				item.id,
+				eff.title,
+				eff.name,
+				eff.creatorName,
+				eff.artist,
+				eff.genre,
+				eff.handle,
+				eff.brandingLabel,
+				corr?.note,
+				...(eff.tags ?? []),
+				...(eff.moods ?? []),
+				...(eff.themes ?? []),
+				...(eff.seasonalTags ?? [])
+			];
+			map.set(item.id, parts.filter(Boolean).join(' ').toLowerCase());
+		}
+		return map;
 	});
 
 	const otherCompUsageByItemId = $derived.by(() => {
@@ -900,7 +946,10 @@
 	const bumperCatalogCount = $derived(catalogItems.filter((item) => item.kind === 'bumper').length);
 
 	const filteredLocalCatalog = $derived.by(() => {
+		const qLower = searchQuery.trim().toLowerCase();
+		const qTokens = qLower ? qLower.split(/\s+/u).filter(Boolean) : [];
 		const filtered = catalogItems.filter((item) => {
+			if (hideOffline && item.playable === false) return false;
 			if (kindFilter && item.kind !== kindFilter) return false;
 			const corr = corrections.entries[item.id];
 			const eff = effectiveCatalogById.get(item.id) ?? item;
@@ -909,7 +958,11 @@
 				if (eff.kind === 'bumper' && kindFilter !== 'bumper') return false;
 				if (!isUploadedLast30Days(eff)) return false;
 			}
-			if (!matchesCatalogSearch(item, searchQuery, corr)) return false;
+			if (qTokens.length > 0) {
+				const hay = catalogSearchIndex.get(item.id) ?? '';
+				const fastMatch = qTokens.every((t) => hay.includes(t));
+				if (!fastMatch && !matchesCatalogSearch(item, searchQuery, corr)) return false;
+			}
 			if (genreFilter && (eff.genre ?? '').trim() !== genreFilter) return false;
 			if (tagFilter && !synthesizedTags(eff).includes(tagFilter)) return false;
 			if (durationFilter) {
@@ -1266,36 +1319,44 @@
 					? 'warn'
 					: pubCurrent && pub?.phase === 'failed'
 						? 'danger'
-						: pubCurrent && pub?.phase === 'published_to_broadcaster'
-							? 'signal'
-							: pubCurrent && (pub?.phase === 'encoding_hls' || pub?.phase === 'uploading_wheel')
-								? 'info'
-								: pubCurrent && pub?.phase === 'ready_for_broadcast'
-									? 'ok'
-									: summary?.broadcastMaster?.profileCurrent && summary?.matchesRender
+						: pubCurrent && pub?.channelAttachStatus === 'failed'
+							? pub?.channelAttachRetryable
+								? 'warn'
+								: 'danger'
+							: pubCurrent && pub?.phase === 'published_to_broadcaster'
+								? 'signal'
+								: pubCurrent && (pub?.phase === 'encoding_hls' || pub?.phase === 'uploading_wheel')
+									? 'info'
+									: pubCurrent && pub?.phase === 'ready_for_broadcast'
 										? 'ok'
-										: summary?.matchesRender
-											? 'muted'
-											: 'muted';
+										: summary?.broadcastMaster?.profileCurrent && summary?.matchesRender
+											? 'ok'
+											: summary?.matchesRender
+												? 'muted'
+												: 'muted';
 			const stageLabel = isRendering
 				? 'Rendering…'
 				: isDirty
 					? 'Unsaved'
 					: pubCurrent && pub?.phase === 'failed'
 						? 'Publish failed'
-						: pubCurrent && pub?.phase === 'published_to_broadcaster'
-							? 'On Broadcaster'
-							: pubCurrent && pub?.phase === 'encoding_hls'
-								? `HLS ${pub.hlsPercent ?? 0}%`
-								: pubCurrent && pub?.phase === 'uploading_wheel'
-									? `Upload ${pub.percent}%`
-									: pubCurrent && pub?.phase === 'ready_for_broadcast'
-										? 'HLS Ready'
-										: summary?.broadcastMaster?.profileCurrent && summary?.matchesRender
-											? 'Mastered'
-											: summary?.matchesRender
-												? 'Rendered'
-												: 'Draft';
+						: pubCurrent && pub?.channelAttachStatus === 'failed'
+							? pub?.channelAttachRetryable
+								? 'Reconciling attach…'
+								: 'Attach failed'
+							: pubCurrent && pub?.phase === 'published_to_broadcaster'
+								? 'On Broadcaster'
+								: pubCurrent && pub?.phase === 'encoding_hls'
+									? `HLS ${pub.hlsPercent ?? 0}%`
+									: pubCurrent && pub?.phase === 'uploading_wheel'
+										? `Upload ${pub.percent}%`
+										: pubCurrent && pub?.phase === 'ready_for_broadcast'
+											? 'HLS Ready'
+											: summary?.broadcastMaster?.profileCurrent && summary?.matchesRender
+												? 'Mastered'
+												: summary?.matchesRender
+													? 'Rendered'
+													: 'Draft';
 			return {
 				order: idx + 1,
 				comp,
@@ -1506,12 +1567,24 @@
 			videoErrorReason = 'auth';
 			return;
 		}
-		if (status === 503 || reason === 'working_storage_offline') {
-			videoError = 'Working storage is offline. Reconnect your drive in Settings to continue.';
+		if (status === 503 || reason === 'working_storage_offline' || status === 0) {
+			videoError =
+				status === 503 || reason === 'working_storage_offline'
+					? 'Reconnecting to working storage — preview will resume automatically…'
+					: 'Preview stream interrupted — retrying automatically…';
 			videoErrorReason = 'storage';
+			notifyStorageUnavailable({ state: 'reconnecting', recoverable: true });
+			if (videoRetryTimer) clearTimeout(videoRetryTimer);
+			videoRetryTimer = setTimeout(() => {
+				videoRetryTimer = null;
+				if (activePlayerUrl === failedUrl && videoErrorReason === 'storage') {
+					retriedMediaUrls.delete(failedUrl);
+					playerRetryNonce += 1;
+				}
+			}, 3_000);
 			return;
 		}
-		if (playerSource !== 'rendered' && !retriedMediaUrls.has(failedUrl)) {
+		if (playerSource !== 'rendered' && activePlayerItem?.cloudBacked && !retriedMediaUrls.has(failedUrl)) {
 			retriedMediaUrls.add(failedUrl);
 			await repairAndRetryCurrentVideo(false);
 			return;
@@ -1726,9 +1799,29 @@
 		window.open(url, 'show-compiler-player', 'width=1280,height=820,menubar=no,toolbar=no');
 	}
 
+	function clearStorageRetryTimer() {
+		if (storageRetryTimer) {
+			clearTimeout(storageRetryTimer);
+			storageRetryTimer = null;
+		}
+	}
+
+	function scheduleStorageRetry(retryAfterMs = 2_500) {
+		clearStorageRetryTimer();
+		const schedule = [1_500, 3_000, 5_000, 8_000, 15_000];
+		const idx = Math.min(storageRetryAttempt, schedule.length - 1);
+		const delay = Math.max(1_500, Math.min(15_000, storageRetryAttempt === 0 ? retryAfterMs : schedule[idx]!));
+		storageRetryAttempt += 1;
+		storageRetryTimer = setTimeout(() => {
+			storageRetryTimer = null;
+			void loadAll();
+		}, delay);
+	}
+
 	async function loadAll() {
-		loading = true;
-		loadError = '';
+		clearStorageRetryTimer();
+		loading = loadErrorKind !== 'storage';
+		if (loadErrorKind !== 'storage') loadError = '';
 		try {
 			const [stateRes, catRes, corrRes, planRes] = await Promise.all([
 				showCompilerApi.fetchState(),
@@ -1737,7 +1830,20 @@
 				showCompilerApi.fetchPlan()
 			]);
 			if (!stateRes.ok || !catRes.ok) {
+				const s503 = !stateRes.ok
+					? classifyStorage503(stateRes.status, stateRes.data)
+					: classifyStorage503(catRes.status, catRes.data);
+				if (s503.isStorage503) {
+					loadErrorKind = 'storage';
+					storageRecoveryLabel = s503.label;
+					loadError = s503.message;
+					notifyStorageUnavailable(s503);
+					scheduleStorageRetry(s503.retryAfterMs);
+					loading = false;
+					return;
+				}
 				resolvedOut = stateRes.data?.out ?? '';
+				loadErrorKind = stateRes.status === 404 ? 'not_initialized' : 'error';
 				loadError =
 					stateRes.status === 404
 						? 'Show compiler workspace is not initialized yet.'
@@ -1745,6 +1851,10 @@
 				loading = false;
 				return;
 			}
+			loadErrorKind = null;
+			loadError = '';
+			storageRecoveryLabel = null;
+			storageRetryAttempt = 0;
 			resolvedOut = stateRes.data.out ?? '';
 			externalRevisionNotice = null;
 			revision = stateRes.data.revision;
@@ -1779,8 +1889,13 @@
 				}
 			}
 		} catch (error) {
+			loadErrorKind = 'storage';
 			loadError =
-				error instanceof Error ? error.message : 'Failed to connect to local show compiler.';
+				error instanceof Error
+					? `Connecting to local Studio API (${error.message}) — retrying automatically…`
+					: 'Connecting to local Studio API — retrying automatically…';
+			notifyStorageUnavailable({ state: 'reconnecting', recoverable: true });
+			scheduleStorageRetry(2_000);
 		} finally {
 			loading = false;
 		}
@@ -1802,21 +1917,33 @@
 	function startBroadcastPoll(compId: string) {
 		const pollKey = `pub:${compId}`;
 		if (pollTimers.has(pollKey)) clearInterval(pollTimers.get(pollKey)!);
+		let inFlight = false;
 		const timer = setInterval(async () => {
-			// Passive poll lets the 30s server HLS watcher handle remote transcode & auto-attach without racing
-			const pollRes = await showCompilerApi.fetchBroadcastStatus({ compId, poll: false });
-			if (pollRes.ok && pollRes.data.records?.[compId]) {
-				const rec = pollRes.data.records[compId];
-				broadcastRecords = { ...broadcastRecords, [compId]: rec };
-				if (
-					rec.phase === 'published_to_broadcaster' ||
-					rec.phase === 'ready_for_broadcast' ||
-					rec.phase === 'failed'
-				) {
-					clearInterval(timer);
-					pollTimers.delete(pollKey);
-					setStatus(rec.message, rec.phase === 'failed' ? 'error' : 'ok');
+			if (inFlight) return;
+			inFlight = true;
+			try {
+				// Passive poll lets the 30s server HLS watcher handle remote transcode & auto-attach without racing
+				const pollRes = await showCompilerApi.fetchBroadcastStatus({ compId, poll: false });
+				if (pollRes.ok && pollRes.data.records?.[compId]) {
+					const rec = pollRes.data.records[compId];
+					broadcastRecords = { ...broadcastRecords, [compId]: rec };
+					if (
+						rec.phase === 'published_to_broadcaster' ||
+						rec.phase === 'failed' ||
+						(rec.phase === 'ready_for_broadcast' && !rec.channelAttachRetryable)
+					) {
+						clearInterval(timer);
+						pollTimers.delete(pollKey);
+						setStatus(
+							rec.message,
+							rec.phase === 'failed' || rec.channelAttachStatus === 'failed' ? 'error' : 'ok'
+						);
+					}
 				}
+			} catch {
+				// Ignore transient poll glitches
+			} finally {
+				inFlight = false;
 			}
 		}, 4000);
 		pollTimers.set(pollKey, timer);
@@ -1832,30 +1959,45 @@
 
 	function watchRenderJob(log: string, compIds: string[] = [], autoPublish = false) {
 		if (pollTimers.has(log)) return;
+		let inFlight = false;
+		let transientMisses = 0;
 		const timer = setInterval(async () => {
-			const res = await showCompilerApi.fetchRenderJob(log);
-			if (!res.ok || res.data.status !== 'running') {
-				clearInterval(timer);
-				pollTimers.delete(log);
-				const planRes = await showCompilerApi.fetchPlan();
-				if (planRes.ok) planStatus = planRes.data;
-				if (modal?.kind === 'queue') {
-					await openQueueModal();
+			if (inFlight) return;
+			inFlight = true;
+			try {
+				const res = await showCompilerApi.fetchRenderJob(log);
+				if (!res.ok && (res.status === 503 || res.status >= 500) && transientMisses < 6) {
+					transientMisses += 1;
+					return;
 				}
-				if (res.data?.status === 'complete') {
-					setStatus(
-						autoPublish
-							? 'Render complete — autonomous broadcast publish started.'
-							: 'Render job complete.',
-						'ok'
-					);
-					if (autoPublish) {
-						void loadBroadcastState(false);
-						for (const id of compIds) startBroadcastPoll(id);
+				transientMisses = 0;
+				if (!res.ok || res.data.status !== 'running') {
+					clearInterval(timer);
+					pollTimers.delete(log);
+					const planRes = await showCompilerApi.fetchPlan();
+					if (planRes.ok) planStatus = planRes.data;
+					if (modal?.kind === 'queue') {
+						await openQueueModal();
 					}
-				} else {
-					setStatus(`Render job finished (${res.data?.status ?? 'done'}).`, 'warn');
+					if (res.data?.status === 'complete') {
+						setStatus(
+							autoPublish
+								? 'Render complete — autonomous broadcast publish started.'
+								: 'Render job complete.',
+							'ok'
+						);
+						if (autoPublish) {
+							void loadBroadcastState(false);
+							for (const id of compIds) startBroadcastPoll(id);
+						}
+					} else {
+						setStatus(`Render job finished (${res.data?.status ?? 'done'}).`, 'warn');
+					}
 				}
+			} catch {
+				// Ignore transient poll glitches
+			} finally {
+				inFlight = false;
 			}
 		}, 3000);
 		pollTimers.set(log, timer);
@@ -1885,16 +2027,36 @@
 		}, 400);
 	}
 
+	function schedulePreviewPlan(comp: CompilationRecord) {
+		if (previewPlanTimer) clearTimeout(previewPlanTimer);
+		previewPlanTimer = setTimeout(() => {
+			previewPlanTimer = null;
+			void refreshPreviewPlan(comp, false);
+		}, 250);
+	}
+
 	async function refreshPreviewPlan(comp: CompilationRecord, rotateBumpers = false) {
 		if (rotateBumpers) {
 			if (rotatingBumpers || reviewOnly) return;
 			rotatingBumpers = true;
 		}
+		if (previewPlanTimer) {
+			clearTimeout(previewPlanTimer);
+			previewPlanTimer = null;
+		}
+		previewPlanAbort?.abort();
+		const controller = new AbortController();
+		previewPlanAbort = controller;
 		try {
 			const res = await showCompilerApi.previewPlan(
 				rotateBumpers ? { ...comp, rotateBumpers: true } : comp,
-				{ expectedRevision: revision, expectedCompilation: savedComps.get(comp.id) }
+				{
+					expectedRevision: revision,
+					expectedCompilation: savedComps.get(comp.id),
+					signal: controller.signal
+				}
 			);
+			if (controller.signal.aborted) return;
 			if (!res.ok) {
 				if (rotateBumpers) {
 					setStatus(res.data?.error ?? 'Could not rotate bumpers.', 'error');
@@ -1940,15 +2102,20 @@
 				};
 			}
 		} catch (err) {
+			if ((err as { name?: string })?.name === 'AbortError') return;
 			if (rotateBumpers) {
 				setStatus(err instanceof Error ? err.message : 'Bumper rotation failed.', 'error');
 			}
 		} finally {
+			if (previewPlanAbort === controller) previewPlanAbort = null;
 			if (rotateBumpers) rotatingBumpers = false;
 		}
 	}
 
-	function mutateActiveComp(updater: (draft: CompilationRecord) => CompilationRecord) {
+	function mutateActiveComp(
+		updater: (draft: CompilationRecord) => CompilationRecord,
+		opts?: { skipPreview?: boolean }
+	) {
 		if (!activeComp || reviewOnly) return;
 		const id = activeComp.id;
 		let updated: CompilationRecord | null = null;
@@ -1967,7 +2134,9 @@
 		});
 		if (updated) {
 			markDirty(id);
-			void refreshPreviewPlan(updated);
+			if (!opts?.skipPreview) {
+				schedulePreviewPlan(updated);
+			}
 		}
 	}
 
@@ -1990,7 +2159,35 @@
 				if (!updates.length) return true;
 
 				const sentSnapshots = new Map(updates.map((u) => [u.after.id, JSON.stringify(u.after)]));
-				const res = await showCompilerApi.saveStateUpdates(revision, updates);
+				let res: Awaited<ReturnType<typeof showCompilerApi.saveStateUpdates>>;
+				try {
+					res = await showCompilerApi.saveStateUpdates(revision, updates);
+				} catch {
+					setStatus('Waiting for working storage to save your edits…', 'info');
+					notifyStorageUnavailable({ state: 'reconnecting', recoverable: true });
+					if (saveRetryTimer) clearTimeout(saveRetryTimer);
+					saveRetryTimer = setTimeout(() => {
+						saveRetryTimer = null;
+						if (dirtyIds.size > 0) void flushSave();
+					}, 3_000);
+					return false;
+				}
+				if (res.status === 503 || res.status === 502 || res.status === 504) {
+					const s503 = classifyStorage503(res.status, res.data);
+					setStatus(
+						s503.isStorage503
+							? 'Working storage is reconnecting — your edits are buffered and will auto-save.'
+							: 'Temporary save interruption — retrying automatically…',
+						'info'
+					);
+					if (s503.isStorage503) notifyStorageUnavailable(s503);
+					if (saveRetryTimer) clearTimeout(saveRetryTimer);
+					saveRetryTimer = setTimeout(() => {
+						saveRetryTimer = null;
+						if (dirtyIds.size > 0) void flushSave();
+					}, s503.retryAfterMs);
+					return false;
+				}
 				if (res.ok && res.data.revision !== undefined) {
 					revision = res.data.revision;
 					externalRevisionNotice = null;
@@ -2074,6 +2271,53 @@
 		}
 	}
 
+	async function handlePruneOfflineCatalog() {
+		if (reviewOnly || pruningOffline) return;
+		pruningOffline = true;
+		try {
+			const res = await showCompilerApi.pruneOfflineCatalog();
+			if (!res.ok || !res.data.ok) {
+				setStatus(res.data.message ?? res.data.error ?? 'Could not prune offline items.', 'error');
+				return;
+			}
+			const catRes = await showCompilerApi.fetchCatalog();
+			if (catRes.ok) catalogItems = catRes.data.items ?? [];
+			const pruned = res.data.prunedCount ?? 0;
+			const skipped = res.data.skippedReferencedCount ?? 0;
+			setStatus(
+				pruned > 0
+					? `Pruned ${pruned} offline drive item${pruned === 1 ? '' : 's'}${skipped > 0 ? ` (${skipped} kept because referenced in a compilation)` : ''}.`
+					: skipped > 0
+						? `No unreferenced offline items to prune (${skipped} referenced in active compilations).`
+						: 'No offline catalog items to prune.',
+				'ok'
+			);
+		} finally {
+			pruningOffline = false;
+		}
+	}
+
+	function removeUnreadableFromActive() {
+		if (reviewOnly || !activeSummary?.technicalIssues?.length) return;
+		const badIds = new SvelteSet<string>(
+			activeSummary.technicalIssues
+				.filter((t) => t.code === 'render_source_not_readable' || t.code === 'source_missing')
+				.map((t) => t.id)
+				.filter(Boolean)
+		);
+		if (badIds.size === 0) return;
+		mutateActiveComp((draft) => {
+			const items = (draft.items ?? []).filter((cue) => !badIds.has(cue.id));
+			return {
+				...draft,
+				items,
+				clipIds: items.filter((i) => i.kind === 'clip').map((i) => i.id),
+				explicitStationCues: true
+			};
+		});
+		setStatus(`Removed ${badIds.size} unreadable cue(s) from running order.`, 'ok');
+	}
+
 	function addCueToActive(
 		item: CatalogItem,
 		role?: CueRole,
@@ -2081,6 +2325,14 @@
 		mode: 'replace' | 'insert' = 'replace'
 	) {
 		if (reviewOnly) return;
+		if (item.playable === false) {
+			const vol = item.offlineVolume ? ` (${item.offlineVolume})` : '';
+			setStatus(
+				`"${item.title || item.name}" is on an offline volume${vol}. Mount the drive or download a cloud copy before adding it.`,
+				'warn'
+			);
+			return;
+		}
 		mutateActiveComp((draft) => {
 			const items = [...(draft.items ?? [])];
 			const nextItem: CompItemRef = {
@@ -2171,6 +2423,14 @@
 		if (payload.kind === 'catalog' && payload.itemId) {
 			const item = catalogById.get(payload.itemId);
 			if (item) {
+				if (item.playable === false) {
+					const vol = item.offlineVolume ? ` (${item.offlineVolume})` : '';
+					setStatus(
+						`"${item.title || item.name}" is on an offline volume${vol}. Mount the drive before adding it.`,
+						'warn'
+					);
+					return;
+				}
 				addCueToActive(item, undefined, targetIndex === 'end' ? null : targetIndex, 'insert');
 				setStatus(`Added "${item.title || item.name}" to running order.`, 'ok');
 			}
@@ -2511,29 +2771,38 @@
 	});
 
 	async function loadBroadcastState(poll = false, forceChannels = false) {
-		try {
-			const shouldFetchChannels =
-				!desktopNeedsReconnect && (forceChannels || broadcastChannels.length === 0);
-			const [statusRes, chRes] = await Promise.all([
-				showCompilerApi.fetchBroadcastStatus({ poll }),
-				shouldFetchChannels ? showCompilerApi.fetchBroadcastChannels() : Promise.resolve(null)
-			]);
-			if (statusRes.ok && statusRes.data.records) {
-				broadcastRecords = statusRes.data.records;
-			}
-			if (chRes) {
-				if (chRes.ok) {
-					broadcastChannels = chRes.data.channels ?? [];
-					defaultChannelId = chRes.data.defaultChannelId ?? null;
-				} else if (chRes.status === 401 || chRes.data?.needsReconnect) {
-					broadcastChannels = [];
-					defaultChannelId = null;
-					onRefreshConnection?.();
-				}
-			}
-		} catch {
-			// non-fatal offline check
+		if (broadcastLoadInFlight && !poll && !forceChannels) {
+			return broadcastLoadInFlight;
 		}
+		const run = (async () => {
+			try {
+				const shouldFetchChannels =
+					!desktopNeedsReconnect && (forceChannels || broadcastChannels.length === 0);
+				const [statusRes, chRes] = await Promise.all([
+					showCompilerApi.fetchBroadcastStatus({ poll }),
+					shouldFetchChannels ? showCompilerApi.fetchBroadcastChannels() : Promise.resolve(null)
+				]);
+				if (statusRes.ok && statusRes.data.records) {
+					broadcastRecords = statusRes.data.records;
+				}
+				if (chRes) {
+					if (chRes.ok) {
+						broadcastChannels = chRes.data.channels ?? [];
+						defaultChannelId = chRes.data.defaultChannelId ?? null;
+					} else if (chRes.status === 401 || chRes.data?.needsReconnect) {
+						broadcastChannels = [];
+						defaultChannelId = null;
+						onRefreshConnection?.();
+					}
+				}
+			} catch {
+				// non-fatal offline check
+			}
+		})().finally(() => {
+			if (broadcastLoadInFlight === run) broadcastLoadInFlight = null;
+		});
+		broadcastLoadInFlight = run;
+		return run;
 	}
 
 	function setActiveTargetMinutes(minutes: number) {
@@ -2680,6 +2949,10 @@
 			if (!res.ok || !res.data.record) {
 				if (res.status === 401 || res.data?.needsReconnect) {
 					onRefreshConnection?.();
+				}
+				const latest = await showCompilerApi.fetchBroadcastStatus({ compId }).catch(() => null);
+				if (latest?.ok && latest.data.records?.[compId]) {
+					broadcastRecords = { ...broadcastRecords, [compId]: latest.data.records[compId] };
 				}
 				setStatus(res.data.message ?? res.data.error ?? 'Could not attach channel.', 'error');
 				return;
@@ -2887,7 +3160,21 @@
 			return;
 		}
 		modal = { kind: 'playlist', data: res.data, handoff };
-		if (handoff) void loadBroadcastState(true);
+		if (handoff) {
+			void loadBroadcastState(true).then(() => {
+				const rec = broadcastRecords[compId];
+				if (
+					rec &&
+					(rec.phase === 'uploading_wheel' ||
+						rec.phase === 'encoding_hls' ||
+						rec.phase === 'attaching_channel' ||
+						rec.channelAttachStatus === 'deferred_pending_hls' ||
+						rec.channelAttachRetryable)
+				) {
+					startBroadcastPoll(compId);
+				}
+			});
+		}
 	}
 
 	let syncingSignal = $state(false);
@@ -3059,6 +3346,7 @@
 
 	async function syncExternalRevision() {
 		if (
+			externalSyncInFlight ||
 			typeof document === 'undefined' ||
 			document.visibilityState !== 'visible' ||
 			busy ||
@@ -3068,6 +3356,7 @@
 		) {
 			return;
 		}
+		externalSyncInFlight = true;
 		try {
 			const stateRes = await showCompilerApi.fetchState();
 			if (!stateRes.ok) return;
@@ -3093,6 +3382,8 @@
 			}
 		} catch {
 			// Best-effort background sync; explicit saves still enforce optimistic revision fencing.
+		} finally {
+			externalSyncInFlight = false;
 		}
 	}
 
@@ -3279,19 +3570,34 @@
 		}
 	}
 
+	function recoverFromStorageOnline() {
+		clearStorageRetryTimer();
+		if (loadError || loadErrorKind === 'storage' || comps.length === 0) {
+			void loadAll();
+		} else {
+			void syncExternalRevision();
+		}
+		if (dirtyIds.size > 0) {
+			void flushSave();
+		}
+		if (videoError && !videoRepairing && activePlayerUrl) {
+			retriedMediaUrls.clear();
+			videoError = '';
+			videoErrorReason = null;
+			playerRetryNonce += 1;
+		}
+		if (librarySource === 'external_drive' || externalDriveLoadedOnce) {
+			void loadExternalDrive(0, false, false);
+		}
+	}
+
 	function handleAgentUiCommand(event: Event) {
 		const cmd = (event as CustomEvent<{ type?: string; payload?: Record<string, unknown> }>).detail;
 		if (!cmd || !cmd.type) return;
 		if (cmd.payload?.station && cmd.payload.station !== 'compiler') return;
 		const p = cmd.payload ?? {};
 		if (cmd.type === 'refresh_station') {
-			void syncExternalRevision();
-			if (videoError && !videoRepairing && activePlayerUrl && playerSource !== 'rendered') {
-				retriedMediaUrls.clear();
-				videoError = '';
-				videoErrorReason = null;
-				playerRetryNonce += 1;
-			}
+			recoverFromStorageOnline();
 		} else if (cmd.type === 'select_item') {
 			const compTarget =
 				typeof p.compId === 'string'
@@ -3407,8 +3713,11 @@
 	onMount(() => {
 		workingCrates = loadWorkingCrates();
 		void loadAll();
-		void loadExternalDrive(0, false, false);
-		const onFocus = () => void syncExternalRevision();
+		const onFocus = () => {
+			if (loadErrorKind === 'storage') void loadAll();
+			else void syncExternalRevision();
+		};
+		const onStorageRecovered = () => recoverFromStorageOnline();
 		const onBeforeUnload = (event: BeforeUnloadEvent) => {
 			if (dirtyIds.size > 0) {
 				event.preventDefault();
@@ -3416,6 +3725,7 @@
 			}
 		};
 		window.addEventListener('focus', onFocus);
+		window.addEventListener(STUDIO_STORAGE_RECOVERED_EVENT, onStorageRecovered);
 		window.addEventListener('keydown', handleGlobalKeydown);
 		window.addEventListener('beforeunload', onBeforeUnload);
 		window.addEventListener('agent-os:ui-command', handleAgentUiCommand);
@@ -3425,6 +3735,7 @@
 		externalSyncTimer = setInterval(() => void syncExternalRevision(), 10_000);
 		return () => {
 			window.removeEventListener('focus', onFocus);
+			window.removeEventListener(STUDIO_STORAGE_RECOVERED_EVENT, onStorageRecovered);
 			window.removeEventListener('keydown', handleGlobalKeydown);
 			window.removeEventListener('beforeunload', onBeforeUnload);
 			window.removeEventListener('agent-os:ui-command', handleAgentUiCommand);
@@ -3539,8 +3850,14 @@
 
 	onDestroy(() => {
 		pauseAndReleaseMedia(videoEl);
+		clearStorageRetryTimer();
+		if (videoRetryTimer) clearTimeout(videoRetryTimer);
+		if (saveRetryTimer) clearTimeout(saveRetryTimer);
 		if (autosaveTimer) clearTimeout(autosaveTimer);
 		if (searchTimer) clearTimeout(searchTimer);
+		if (aiSearchTimer) clearTimeout(aiSearchTimer);
+		if (previewPlanTimer) clearTimeout(previewPlanTimer);
+		previewPlanAbort?.abort();
 		if (externalSyncTimer) clearInterval(externalSyncTimer);
 		for (const timer of pollTimers.values()) clearInterval(timer);
 		pollTimers.clear();
@@ -3932,6 +4249,14 @@
 		</div>
 	{:else if loading}
 		<div class="empty-state" role="status">Loading show compiler…</div>
+	{:else if loadErrorKind === 'storage'}
+		<div class="empty-state" role="status" aria-live="polite">
+			<h2>Reconnecting to {storageRecoveryLabel ?? 'working storage'}…</h2>
+			<p>{loadError || 'Waiting for storage to respond — Show Compiler will load automatically.'}</p>
+			<div class="empty-actions">
+				<button type="button" class="btn-ghost" onclick={() => void loadAll()}>Retry now</button>
+			</div>
+		</div>
 	{:else if loadError}
 		<div class="empty-state">
 			<h2>Choose a workspace for your drafts</h2>
@@ -4628,11 +4953,14 @@
 									value={activeComp.title || activeComp.name}
 									oninput={(e) => {
 										const nextTitle = e.currentTarget.value;
-										mutateActiveComp((draft) => ({
-											...draft,
-											title: nextTitle,
-											name: draft.name || nextTitle.trim()
-										}));
+										mutateActiveComp(
+											(draft) => ({
+												...draft,
+												title: nextTitle,
+												name: draft.name || nextTitle.trim()
+											}),
+											{ skipPreview: true }
+										);
 									}}
 									onblur={() => void flushSave()}
 									aria-label="Compilation title"
@@ -4701,6 +5029,39 @@
 										<span class="chip info tabular">HLS {activePub.hlsPercent ?? 0}%</span>
 									{:else if activePubCurrent && activePub?.phase === 'uploading_wheel'}
 										<span class="chip info tabular">Uploading {activePub.percent}%</span>
+									{:else if activePubCurrent && activePub?.phase === 'ready_for_broadcast' && activePub.channelAttachStatus === 'failed'}
+										<span
+											class={activePub.channelAttachRetryable ? 'chip warn' : 'chip danger'}
+											title={activePub.error ?? 'Channel attach failed'}
+										>
+											{activePub.channelAttachRetryable
+												? 'Reconciling attach…'
+												: activePub.channelAttachRemoteState === 'published-never-aired'
+													? 'Awaiting receipt'
+													: 'Attach failed'}
+										</span>
+										<button
+											type="button"
+											class="btn-mini"
+											disabled={busy}
+											onclick={() => {
+												const chId = activePub.channelId || defaultChannelId;
+												if (chId) {
+													void handleAttachChannel(
+														activeComp.id,
+														chId,
+														activePub.channelName ||
+															broadcastChannels.find((c) => c.id === chId)?.name ||
+															null
+													);
+												} else {
+													void openPlaylistModal(activeComp.id, true);
+												}
+											}}
+											title="Reconcile with Showrunner /airings and retry channel attachment without re-uploading"
+										>
+											Reconcile &amp; Retry Attach
+										</button>
 									{:else if activePubCurrent && activePub?.phase === 'ready_for_broadcast'}
 										<span class="chip ok">HLS Ready</span>
 									{:else if activeSummary?.broadcastMaster?.profileCurrent && activeSummary?.matchesRender}
@@ -4930,9 +5291,22 @@
 							</div>
 						{/if}
 						{#if (activeSummary?.technicalIssues?.length ?? 0) > 0}
+							{@const hasUnreadable = activeSummary!.technicalIssues.some(
+								(t) => t.code === 'render_source_not_readable' || t.code === 'source_missing'
+							)}
 							<div class="diag-banner warn" role="status">
 								<strong>{activeSummary!.technicalIssues.length} media integrity note(s):</strong>
 								<span>{activeSummary!.technicalIssues.map((t) => t.message).join(' · ')}</span>
+								{#if hasUnreadable && !reviewOnly}
+									<button
+										type="button"
+										class="btn-mini"
+										onclick={removeUnreadableFromActive}
+										title="Remove unreadable or offline cues from this compilation"
+									>
+										Remove unreadable
+									</button>
+								{/if}
 							</div>
 						{/if}
 
@@ -6120,6 +6494,29 @@
 						{#if isLocalLibraryView}
 							<div class="list-meta">
 								<span>Showing {pagedLocalCatalog.length} of {filteredLocalCatalog.length}</span>
+								{#if offlineCatalogCount > 0}
+									<span class="offline-pill">
+										{offlineCatalogCount} offline {hideOffline ? 'hidden' : 'shown'}
+										<button
+											type="button"
+											class="btn-mini"
+											onclick={() => (hideOffline = !hideOffline)}
+										>
+											{hideOffline ? 'Show' : 'Hide'}
+										</button>
+										{#if !reviewOnly}
+											<button
+												type="button"
+												class="btn-mini"
+												disabled={pruningOffline}
+												onclick={() => void handlePruneOfflineCatalog()}
+												title="Remove unreferenced offline external-drive items from catalog"
+											>
+												{pruningOffline ? 'Pruning…' : 'Prune'}
+											</button>
+										{/if}
+									</span>
+								{/if}
 								{#if filteredLocalCatalog.length > LOCAL_PAGE_SIZE}
 									<span class="pager-btns">
 										<button
@@ -6225,7 +6622,8 @@
 								{#each pagedLocalCatalog as rawItem (rawItem.id)}
 									{@const item = effectiveCatalogById.get(rawItem.id) ?? rawItem}
 									{@const corr = corrections.entries[rawItem.id]}
-									{@const inActive = activeItems.some((c) => c.id === rawItem.id)}
+									{@const inActive = activeItemIdSet.has(rawItem.id)}
+									{@const isOffline = rawItem.playable === false}
 									{@const otherComps = otherCompUsageByItemId.get(rawItem.id) ?? []}
 									{@const gaps = missingMetadataFields(rawItem, corr)}
 									{@const safety = (item.safetyStatus ?? item.safety ?? 'unknown').toLowerCase()}
@@ -6233,9 +6631,10 @@
 										class="catalog-row"
 										class:in-order={inActive}
 										class:auditioning={auditionItem?.id === rawItem.id}
+										class:offline-item={isOffline}
 										data-oaei-target="compiler-catalog-item"
 										data-oaei-item-id={item.id}
-										draggable={!reviewOnly}
+										draggable={!reviewOnly && !isOffline}
 										ondragstart={() => (dragPayload = { kind: 'catalog', itemId: rawItem.id })}
 										ondragend={() => {
 											dragPayload = null;
@@ -6282,7 +6681,16 @@
 													{#if formatShortUploadDate(item)}
 														· {formatShortUploadDate(item)}{/if}
 												</span>
-												{#if inActive}
+												{#if isOffline}
+													<span
+														class="mini-badge warn"
+														title={rawItem.offlineVolume
+															? `Offline volume: ${rawItem.offlineVolume}`
+															: 'Media file is currently unavailable on disk'}
+													>
+														Offline
+													</span>
+												{:else if inActive}
 													<span class="mini-badge ok">In order</span>
 												{:else if otherComps.length > 0}
 													<span
@@ -6331,10 +6739,12 @@
 											<button
 												type="button"
 												class="btn-icon-ghost cat-add-btn"
-												disabled={reviewOnly || !activeComp}
+												disabled={reviewOnly || !activeComp || isOffline}
 												onclick={() => addCueToActive(rawItem)}
-												aria-label="Add to order"
-												title="Add to running order"
+												aria-label={isOffline ? 'Unavailable while volume is offline' : 'Add to order'}
+												title={isOffline
+													? `Offline volume${rawItem.offlineVolume ? ` (${rawItem.offlineVolume})` : ''}`
+													: 'Add to running order'}
 											>
 												<StudioIcon name="plus" size={13} />
 											</button>
@@ -8617,5 +9027,15 @@
 		display: flex;
 		gap: var(--space-1);
 		flex-shrink: 0;
+	}
+	.offline-pill {
+		display: inline-flex;
+		align-items: center;
+		gap: var(--space-1);
+		font-size: var(--text-2xs);
+		color: var(--color-text-muted);
+	}
+	.catalog-row.offline-item {
+		opacity: 0.62;
 	}
 </style>

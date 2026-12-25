@@ -1443,7 +1443,13 @@ export class CatalogIntelligenceStore {
 		const rows = options?.edgeType
 			? (this.db
 					.prepare(
-						`SELECT e.*, ci.item_key AS t_item_key
+						`SELECT ci.*,
+						        e.source_key AS _edge_source_key,
+						        e.target_key AS _edge_target_key,
+						        e.edge_type AS _edge_type,
+						        e.score AS _edge_score,
+						        e.reason AS _edge_reason,
+						        e.updated_at AS _edge_updated_at
 						 FROM catalog_similarity_edges e
 						 JOIN catalog_items ci ON ci.item_key = e.target_key
 						 WHERE e.source_key = ? AND e.edge_type = ?
@@ -1453,7 +1459,13 @@ export class CatalogIntelligenceStore {
 					.all(sourceKey, options.edgeType, limit) as Array<Record<string, unknown>>)
 			: (this.db
 					.prepare(
-						`SELECT e.*, ci.item_key AS t_item_key
+						`SELECT ci.*,
+						        e.source_key AS _edge_source_key,
+						        e.target_key AS _edge_target_key,
+						        e.edge_type AS _edge_type,
+						        e.score AS _edge_score,
+						        e.reason AS _edge_reason,
+						        e.updated_at AS _edge_updated_at
 						 FROM catalog_similarity_edges e
 						 JOIN catalog_items ci ON ci.item_key = e.target_key
 						 WHERE e.source_key = ?
@@ -1464,15 +1476,14 @@ export class CatalogIntelligenceStore {
 
 		const out: Array<CatalogSimilarityEdge & { target: DeepCatalogRecord }> = [];
 		for (const row of rows) {
-			const target = this.getByIdOrKey(String(row.target_key));
-			if (!target) continue;
+			const target = this.rowToRecord(row);
 			out.push({
-				sourceKey: String(row.source_key),
-				targetKey: String(row.target_key),
-				edgeType: row.edge_type as SimilarityEdgeType,
-				score: Number(row.score),
-				reason: String(row.reason ?? ''),
-				updatedAt: String(row.updated_at),
+				sourceKey: String(row._edge_source_key),
+				targetKey: String(row._edge_target_key),
+				edgeType: row._edge_type as SimilarityEdgeType,
+				score: Number(row._edge_score),
+				reason: String(row._edge_reason ?? ''),
+				updatedAt: String(row._edge_updated_at),
 				target
 			});
 		}

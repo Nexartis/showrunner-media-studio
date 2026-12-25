@@ -16,6 +16,7 @@ import { dirname, join, resolve } from 'node:path';
 import { withTimeout, writeJsonAtomicSync } from './atomic-file.ts';
 import {
 	findMountForPath,
+	isLastMountTableTimedOut,
 	readMountTableAsync,
 	readStorageLocations,
 	type MountEntry,
@@ -93,8 +94,15 @@ async function verifyLocation(
 	if (!loc) throw new Error(STORAGE_OFFLINE);
 	const needsMountCheck =
 		loc.kind === 'nas' || loc.kind === 'external' || loc.path.startsWith('/Volumes/');
-	if (needsMountCheck && !checkMountedLocation(loc, table ?? (await readMountTableAsync())))
-		throw new Error(STORAGE_OFFLINE);
+	if (needsMountCheck) {
+		const mountTable = table ?? (await readMountTableAsync());
+		if (!checkMountedLocation(loc, mountTable)) {
+			if (!table && isLastMountTableTimedOut()) {
+				throw Object.assign(new Error(STORAGE_OFFLINE), { code: 'ETIMEDOUT' });
+			}
+			throw new Error(STORAGE_OFFLINE);
+		}
+	}
 	const root = workingDirectory(plan);
 	const marker = join(root, WORKING_STORAGE_MARKER);
 	// Run all identity/symlink/marker/folder checks in one parallel batch (collapses 4+ sequential SMB RTTs to 1).
@@ -116,14 +124,22 @@ async function verifyLocation(
 		throw new Error(STORAGE_OFFLINE);
 }
 
-const TRANSIENT_STORAGE_ERROR_CODES = new Set([
+export const TRANSIENT_STORAGE_ERROR_CODES = new Set([
 	'EMFILE',
 	'ENFILE',
 	'EIO',
 	'ESTALE',
 	'EBUSY',
 	'EAGAIN',
-	'ETIMEDOUT'
+	'ETIMEDOUT',
+	'ENOTCONN',
+	'EHOSTDOWN',
+	'EHOSTUNREACH',
+	'ENETDOWN',
+	'ENETUNREACH',
+	'ECONNRESET',
+	'ENXIO',
+	'EINTR'
 ]);
 
 let checking: Promise<boolean> | undefined;
@@ -166,12 +182,13 @@ export async function workingStorageAvailable(mounts?: Map<string, MountEntry>):
 	}
 	if (lastVerifiedIdentity && lastVerifiedIdentity !== active.identity) {
 		lastVerifiedAt = null;
+		lastVerifiedAtMs = 0;
 		consecutiveFailures = 0;
 	}
 	if (checking && checkingIdentity !== active.identity) {
 		checking = undefined;
 	}
-	// Coalesce simultaneous startup requests for the same identity. Never cache a positive check across polls.
+	// Coalesce simultaneous startup requests for the same identity.
 	// Retry transient I/O or timeouts once with short backoff while failing fast on permanent errors.
 	const TIMEOUT = Symbol('working-storage-timeout');
 	type CheckOutcome = { ok: true } | { ok: false; code: string | null };
@@ -198,7 +215,10 @@ export async function workingStorageAvailable(mounts?: Map<string, MountEntry>):
 			if (outcome !== TIMEOUT && outcome.ok) {
 				lastCheckTimedOut = false;
 				lastCheckErrorCode = null;
-				lastVerifiedAt = new Date().toISOString();
+				const verifiedNow = Date.now();
+				lastVerifiedAtMs = verifiedNow;
+				lastSuccessfulVerifyMs = verifiedNow;
+				lastVerifiedAt = new Date(verifiedNow).toISOString();
 				lastVerifiedIdentity = active.identity;
 				consecutiveFailures = 0;
 				return true;
@@ -209,6 +229,10 @@ export async function workingStorageAvailable(mounts?: Map<string, MountEntry>):
 			if (!isTransient || i === attempts.length - 1) {
 				lastCheckTimedOut = isTimeout;
 				lastCheckErrorCode = code;
+				lastVerifiedAtMs = 0;
+				if (!isTransient) {
+					lastSuccessfulVerifyMs = 0;
+				}
 				consecutiveFailures += 1;
 				return false;
 			}
@@ -220,6 +244,83 @@ export async function workingStorageAvailable(mounts?: Map<string, MountEntry>):
 		checkingIdentity = null;
 	});
 	return checking;
+}
+
+let lastVerifiedAtMs = 0;
+let lastSuccessfulVerifyMs = 0;
+
+export function invalidateWorkingStorageCache(): void {
+	lastVerifiedAtMs = 0;
+	lastSuccessfulVerifyMs = 0;
+}
+
+/**
+ * Short positive TTL wrapper for hot-path request gates (e.g. hooks.server.ts)
+ * so concurrent `/api/*` calls do not spawn `mount` + 10 SMB syscalls on every
+ * request during heavy FFmpeg renders or multi-GB uploads. Negative outcomes are
+ * never cached; readiness/storage endpoints still call `workingStorageAvailable()`.
+ */
+export async function workingStorageAvailableCached(
+	ttlMs = 6_000,
+	mounts?: Map<string, MountEntry>
+): Promise<boolean> {
+	const active = activePlan();
+	if (!active) return true;
+	if (
+		ttlMs > 0 &&
+		lastVerifiedIdentity === active.identity &&
+		lastVerifiedAtMs > 0 &&
+		Date.now() - lastVerifiedAtMs < ttlMs
+	) {
+		return true;
+	}
+	return workingStorageAvailable(mounts);
+}
+
+/**
+ * Bounded read-only grace wrapper for `GET`/`HEAD` requests during brief SMB
+ * stalls (e.g., Synology disk spin-up or heavy render I/O): if the exact same
+ * workspace identity verified online within `graceMs` AND the volume is STILL
+ * mounted in the kernel mount table AND the failure was strictly a transient
+ * I/O/timeout errno (never marker mismatch, never `EACCES`/`EPERM`, never
+ * unmounted), return `true` so read-only UI refreshes don't flash spurious 503s.
+ * Mutating requests and background writers MUST continue calling strict checks.
+ */
+export async function workingStorageReadGraceAvailable(
+	ttlMs = 6_000,
+	graceMs = 15_000
+): Promise<boolean> {
+	const active = activePlan();
+	if (!active) return true;
+	const now = Date.now();
+	if (
+		ttlMs > 0 &&
+		lastVerifiedIdentity === active.identity &&
+		lastVerifiedAtMs > 0 &&
+		now - lastVerifiedAtMs < ttlMs
+	) {
+		return true;
+	}
+	const prevVerifiedAtMs = lastVerifiedIdentity === active.identity ? lastSuccessfulVerifyMs : 0;
+	const ok = await workingStorageAvailable();
+	if (ok) return true;
+	const transient =
+		lastCheckTimedOut ||
+		Boolean(lastCheckErrorCode && TRANSIENT_STORAGE_ERROR_CODES.has(lastCheckErrorCode));
+	if (
+		graceMs > 0 &&
+		transient &&
+		prevVerifiedAtMs > 0 &&
+		Date.now() - prevVerifiedAtMs < graceMs
+	) {
+		const loc = readStorageLocations().find(
+			(l) => l.id === active.locationId && l.enabled && l.path === active.volume
+		);
+		if (loc && checkMountedLocation(loc, await readMountTableAsync())) {
+			return true;
+		}
+	}
+	return false;
 }
 
 export async function workingStorageStatus(mounts?: Map<string, MountEntry>) {
@@ -248,7 +349,7 @@ export async function selectWorkingStorage(locationId: string) {
 		const file = settingsFile();
 		const previous = readPreference() ?? activePlan();
 		const loc = readStorageLocations().find((l) => l.id === locationId && l.enabled);
-		if (!loc || !checkMountedLocation(loc, await readMountTableAsync()))
+		if (!loc || !checkMountedLocation(loc, await readMountTableAsync({ bypassCache: true })))
 			throw new Error(STORAGE_OFFLINE);
 		if (!(await lstat(loc.path)).isDirectory())
 			throw new Error('Choose an existing storage folder.');
@@ -296,6 +397,7 @@ export async function selectWorkingStorage(locationId: string) {
 			}
 		}
 		writeJsonAtomicSync(file, plan, 0o600);
+		invalidateWorkingStorageCache();
 	} finally {
 		saving = false;
 	}

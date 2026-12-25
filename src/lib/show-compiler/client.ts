@@ -187,6 +187,12 @@ export interface CatalogItem {
 	approvalUpdatedAt?: string;
 	browserPreview?: { path: string; bytes: number; mtimeMs: number; ctimeMs: number } | null;
 	programmingIssue?: { code: string; message: string } | null;
+	localAvailable?: boolean;
+	playableOnDisk?: boolean;
+	cloudBacked?: boolean;
+	playable?: boolean;
+	availability?: 'local' | 'cloud' | 'offline_drive' | 'offline_missing';
+	offlineVolume?: string | null;
 }
 
 export type ShowrunnerAssetType =
@@ -414,6 +420,13 @@ export interface CompilationBroadcastRecord {
 	channelId: string | null;
 	channelName: string | null;
 	channelAttachStatus: 'none' | 'deferred_pending_hls' | 'published' | 'failed';
+	broadcastDid?: string;
+	channelAttachLastErrorCode?: string | null;
+	channelAttachRetryable?: boolean;
+	channelAttachRetryMode?: 'post' | 'reconcile_only' | null;
+	channelAttachAttempts?: number;
+	channelAttachNextRetryAt?: string | null;
+	channelAttachRemoteState?: 'not-channel-published' | 'published-never-aired' | 'aired' | null;
 	showrunnerBaseUrl: string | null;
 	startedAt: string;
 	updatedAt: string;
@@ -462,7 +475,22 @@ async function apiJson<T>(path: string, init?: RequestInit): Promise<{ status: n
 }
 
 export const showCompilerApi = {
-	fetchCatalog: () => apiJson<{ items: CatalogItem[]; programmeMedia?: unknown }>('catalog'),
+	fetchCatalog: () =>
+		apiJson<{
+			items: CatalogItem[];
+			programmeMedia?: unknown;
+			offlineCount?: number;
+			offlineVolumes?: string[];
+		}>('catalog'),
+	pruneOfflineCatalog: () =>
+		apiJson<{
+			ok: boolean;
+			prunedCount?: number;
+			skippedReferencedCount?: number;
+			remainingCount?: number;
+			error?: string;
+			message?: string;
+		}>('catalog/prune-offline', { method: 'POST' }),
 	fetchState: () =>
 		apiJson<{ schema: string; revision: number; out?: string; comps: CompilationRecord[]; error?: string }>('state'),
 	fetchPlan: () => apiJson<PlanStatusResponse>('plan'),
@@ -522,12 +550,15 @@ export const showCompilerApi = {
 			needsReconnect?: boolean;
 			error?: string;
 		}>('broadcast/channels'),
-	fetchBroadcastStatus: (opts?: { compId?: string; poll?: boolean }) => {
+	fetchBroadcastStatus: (opts?: { compId?: string; poll?: boolean; signal?: AbortSignal }) => {
 		const qs = new URLSearchParams();
 		if (opts?.compId) qs.set('compId', opts.compId);
 		if (opts?.poll) qs.set('poll', '1');
 		const suffix = qs.toString() ? `?${qs.toString()}` : '';
-		return apiJson<{ ok: boolean; records: Record<string, CompilationBroadcastRecord> }>(`broadcast/status${suffix}`);
+		return apiJson<{ ok: boolean; records: Record<string, CompilationBroadcastRecord> }>(
+			`broadcast/status${suffix}`,
+			opts?.signal ? { signal: opts.signal } : undefined
+		);
 	},
 	publishToBroadcast: (payload: {
 		compId: string;
@@ -580,9 +611,14 @@ export const showCompilerApi = {
 		}),
 	previewPlan: (
 		comp: CompilationRecord & { rotateBumpers?: boolean },
-		opts?: { expectedRevision?: number; expectedCompilation?: CompilationRecord }
-	) =>
-		apiJson<{
+		opts?: {
+			expectedRevision?: number;
+			expectedCompilation?: CompilationRecord;
+			signal?: AbortSignal;
+		}
+	) => {
+		const { signal, ...bodyOpts } = opts ?? {};
+		return apiJson<{
 			plan: CompilationPlan | null;
 			refusal: { code: string; message: string } | null;
 			revision: number;
@@ -593,8 +629,10 @@ export const showCompilerApi = {
 		}>('plan', {
 			method: 'POST',
 			headers: { 'content-type': 'application/json' },
-			body: JSON.stringify({ ...comp, ...opts })
-		}),
+			body: JSON.stringify({ ...comp, ...bodyOpts }),
+			...(signal ? { signal } : {})
+		});
+	},
 	saveCorrections: (revision: number, entries: Record<string, CorrectionEntry | null>) =>
 		apiJson<CorrectionsState & { ok: boolean; error?: string }>('corrections', {
 			method: 'PUT',
@@ -606,13 +644,15 @@ export const showCompilerApi = {
 		kind = '',
 		offset = 0,
 		cache = false,
-		published = false
+		published = false,
+		signal
 	}: {
 		q?: string;
 		kind?: string;
 		offset?: number;
 		cache?: boolean;
 		published?: boolean;
+		signal?: AbortSignal;
 	}) => {
 		const params = new URLSearchParams({
 			q,
@@ -630,7 +670,7 @@ export const showCompilerApi = {
 			notice?: string;
 			error?: string;
 			message?: string;
-		}>(`showrunner-library?${params}`);
+		}>(`showrunner-library?${params}`, signal ? { signal } : undefined);
 	},
 	startShowrunnerDownload: (key: string) =>
 		apiJson<{ ok: boolean; job?: ShowrunnerDownloadJob; error?: string; message?: string }>(

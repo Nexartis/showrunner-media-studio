@@ -637,21 +637,24 @@ export async function repairCanonicalDids(opts: {
 	if (!opts.force && !hasTargets) {
 		const prev = lastRepairByOut.get(root);
 		if (prev && Date.now() - prev.at < minIntervalMs) {
-			const snap = inspectCatalogHealth(root);
-			return {
-				...prev.result,
-				catalogUpgraded: 0,
-				contentDidsUpgraded: 0,
-				mediaDidsUpgraded: 0,
-				creatorDidsUpgraded: 0,
-				creatorDidsBackfilled: 0,
-				libraryIndexUpgraded: 0,
-				libraryIndexDeduplicated: 0,
-				skippedReason: 'cooldown',
-				before: snap,
-				after: snap,
-				checkedAt: new Date().toISOString()
-			};
+			const snap = inspectCatalogHealth(root, { checkDiskExistence: false });
+			// Bypass cooldown if newly synced clips introduced fresh legacy DIDs since last repair.
+			if (snap.totalLegacyDids <= prev.result.after.totalLegacyDids) {
+				return {
+					...prev.result,
+					catalogUpgraded: 0,
+					contentDidsUpgraded: 0,
+					mediaDidsUpgraded: 0,
+					creatorDidsUpgraded: 0,
+					creatorDidsBackfilled: 0,
+					libraryIndexUpgraded: 0,
+					libraryIndexDeduplicated: 0,
+					skippedReason: 'cooldown',
+					before: snap,
+					after: snap,
+					checkedAt: new Date().toISOString()
+				};
+			}
 		}
 	}
 

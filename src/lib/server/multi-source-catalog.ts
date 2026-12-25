@@ -15,14 +15,61 @@ import {
 	clearDesktopSessionNeedsReconnect,
 	ensureFreshDesktopSession,
 	markDesktopSessionNeedsReconnect,
+	onDesktopSessionChanged,
 	readStoredDesktopSession,
 	refreshDesktopShowrunnerTokens,
 	resolveConfiguredSources,
 	type ConfiguredContentSource,
 	type StoredDesktopShowrunnerSession
 } from './local-showrunner-session';
-import { ClassifiedError, classifyHttpStatus, withRetry } from './resilience';
+import { ClassifiedError, SingleFlight, classifyHttpStatus, withRetry } from './resilience';
 import { fetchLiveShowrunnerCommand, type LiveCommandResult } from './showrunner-live';
+
+const SOURCE_CACHE_FRESH_TTL_MS = 20_000;
+const SOURCE_CACHE_STALE_TTL_MS = 5 * 60_000;
+const SOURCE_CACHE_MAX_ENTRIES = 64;
+
+function setBoundedCache<T>(cache: Map<string, T>, key: string, value: T): void {
+	if (cache.has(key)) cache.delete(key);
+	cache.set(key, value);
+	while (cache.size > SOURCE_CACHE_MAX_ENTRIES) {
+		const oldest = cache.keys().next().value;
+		if (oldest === undefined) break;
+		cache.delete(oldest);
+	}
+}
+
+const showrunnerSourceFlight = new SingleFlight<LiveCommandResult>();
+const showrunnerSourceCache = new Map<string, { at: number; res: LiveCommandResult }>();
+const ocmeSourceFlight = new SingleFlight<{
+	ok: boolean;
+	items: ShowrunnerContentItem[];
+	totalScanned: number;
+	code?: string;
+	message?: string;
+}>();
+const ocmeSourceCache = new Map<
+	string,
+	{
+		at: number;
+		res: {
+			ok: boolean;
+			items: ShowrunnerContentItem[];
+			totalScanned: number;
+			code?: string;
+			message?: string;
+		};
+	}
+>();
+
+export function clearMultiSourceCatalogCache(): void {
+	showrunnerSourceCache.clear();
+	ocmeSourceCache.clear();
+}
+
+onDesktopSessionChanged(() => {
+	clearMultiSourceCatalogCache();
+});
 
 export interface SourceFetchSummary {
 	sourceId: string;
@@ -33,6 +80,7 @@ export interface SourceFetchSummary {
 	itemCount: number;
 	totalScanned?: number;
 	tags?: string[];
+	partialPagination?: boolean;
 	code?: string;
 	message?: string;
 }
@@ -507,6 +555,7 @@ export async function fetchUnifiedMultiSourceCatalog(options: {
 	sessionPath?: string;
 	fetchFn?: typeof fetch;
 	sourceFilter?: string | null;
+	bypassCache?: boolean;
 } = {}): Promise<UnifiedCatalogResult> {
 	const checkedAt = new Date().toISOString();
 	const fetchFn = options.fetchFn ?? fetch;
@@ -566,9 +615,12 @@ export async function fetchUnifiedMultiSourceCatalog(options: {
 		};
 	}
 
-	// Fetch Showrunners first, then OCME Registry, so deduplication prefers sanctioned Showrunner routes
+	// Fetch Showrunners AND OCME Registry in parallel (coalesced via per-source SingleFlight +
+	// short 20s TTL cache + 5m stale-if-error), then merge in Showrunner-first order so
+	// deduplication always prefers sanctioned Showrunner routes.
 	const showrunnerSources = enabledSources.filter((s) => s.type === 'showrunner');
 	const ocmeSources = enabledSources.filter((s) => s.type === 'ocmeco');
+	const useSourceCache = !options.bypassCache && !options.fetchFn;
 
 	const byDid = new Map<string, ShowrunnerContentItem>();
 	const sourcesSummary: SourceFetchSummary[] = [];
@@ -576,17 +628,97 @@ export async function fetchUnifiedMultiSourceCatalog(options: {
 	let firstFailureCode: LiveCommandResult['code'] | undefined;
 	let firstFailureMessage: string | undefined;
 
-	const srResults = await Promise.all(
-		showrunnerSources.map(async (src) => {
-			const res = await fetchLiveShowrunnerCommand({
+	const fetchShowrunnerCached = async (src: ConfiguredContentSource): Promise<LiveCommandResult> => {
+		const key = `${session.plane}:${session.email.toLowerCase()}:${src.id}:${src.baseUrl}`;
+		const cached = useSourceCache ? showrunnerSourceCache.get(key) : undefined;
+		if (cached && Date.now() - cached.at < SOURCE_CACHE_FRESH_TTL_MS) {
+			return cached.res;
+		}
+		const run = async () => {
+			const liveRes = await fetchLiveShowrunnerCommand({
 				mode: 'local',
 				baseUrl: src.baseUrl,
 				sessionPath: options.sessionPath,
+				resolvedSession: session,
 				fetchFn
 			});
-			return { src, res };
-		})
-	);
+			if (liveRes.source === 'live') {
+				if (liveRes.partialPagination) {
+					// Never cache truncated pagination snapshots; prefer a complete recent snapshot
+					// within the stale window so older approved items do not lose their assignments.
+					if (
+						useSourceCache &&
+						cached &&
+						!cached.res.partialPagination &&
+						Date.now() - cached.at < SOURCE_CACHE_STALE_TTL_MS
+					) {
+						return cached.res;
+					}
+					return liveRes;
+				}
+				if (useSourceCache) {
+					setBoundedCache(showrunnerSourceCache, key, { at: Date.now(), res: liveRes });
+				}
+				return liveRes;
+			}
+			// Stale-if-error on transient upstream outages (never mask auth failures)
+			if (
+				useSourceCache &&
+				cached &&
+				liveRes.code !== 'showrunner_auth_required' &&
+				Date.now() - cached.at < SOURCE_CACHE_STALE_TTL_MS
+			) {
+				return cached.res;
+			}
+			return liveRes;
+		};
+		return useSourceCache ? showrunnerSourceFlight.run(key, run) : run();
+	};
+
+	const fetchOcmeCached = async (src: ConfiguredContentSource) => {
+		const key = `${session.plane}:${session.email.toLowerCase()}:${src.id}:${src.baseUrl}:${(src.tags ?? []).join(',')}`;
+		const cached = useSourceCache ? ocmeSourceCache.get(key) : undefined;
+		if (cached && Date.now() - cached.at < SOURCE_CACHE_FRESH_TTL_MS) {
+			return cached.res;
+		}
+		const run = async () => {
+			const ocmeRes = await fetchOcmeSourceItems(src, session, {
+				sessionPath: options.sessionPath,
+				fetchFn
+			});
+			if (ocmeRes.ok) {
+				if (useSourceCache) {
+					setBoundedCache(ocmeSourceCache, key, { at: Date.now(), res: ocmeRes });
+				}
+				return ocmeRes;
+			}
+			if (
+				useSourceCache &&
+				cached &&
+				ocmeRes.code !== 'showrunner_auth_required' &&
+				Date.now() - cached.at < SOURCE_CACHE_STALE_TTL_MS
+			) {
+				return cached.res;
+			}
+			return ocmeRes;
+		};
+		return useSourceCache ? ocmeSourceFlight.run(key, run) : run();
+	};
+
+	const [srResults, ocmeResults] = await Promise.all([
+		Promise.all(
+			showrunnerSources.map(async (src) => ({
+				src,
+				res: await fetchShowrunnerCached(src)
+			}))
+		),
+		Promise.all(
+			ocmeSources.map(async (src) => ({
+				src,
+				res: await fetchOcmeCached(src)
+			}))
+		)
+	]);
 
 	const primaryBaseUrl = session.showrunnerBaseUrl?.replace(/\/+$/u, '') ?? null;
 	for (const { src, res } of srResults) {
@@ -627,6 +759,7 @@ export async function fetchUnifiedMultiSourceCatalog(options: {
 				baseUrl: src.baseUrl,
 				ok: true,
 				itemCount: acceptedCount,
+				...(res.partialPagination ? { partialPagination: true } : {}),
 				...(res.assignmentsUnavailable && res.message ? { message: res.message } : {}),
 				...(applyTagFilter ? { totalScanned: res.items.length, tags: configuredTags } : {})
 			});
@@ -648,13 +781,7 @@ export async function fetchUnifiedMultiSourceCatalog(options: {
 		}
 	}
 
-	// Re-read latest session after Showrunner calls in case tokens rotated
-	const latestSession = readStoredDesktopSession(options.sessionPath) ?? session;
-	for (const src of ocmeSources) {
-		const res = await fetchOcmeSourceItems(src, latestSession, {
-			sessionPath: options.sessionPath,
-			fetchFn
-		});
+	for (const { src, res } of ocmeResults) {
 		if (res.ok) {
 			anyLive = true;
 			sourcesSummary.push({
@@ -724,10 +851,12 @@ export async function fetchUnifiedMultiSourceCatalog(options: {
 	if (!anyAuthFailed) {
 		clearDesktopSessionNeedsReconnect(session.email, session.plane);
 	}
+	const anyPartialPagination = sourcesSummary.some((s) => s.partialPagination === true);
 	return {
 		source: 'live',
 		transport: 'bearer',
 		items: unifiedItems,
+		...(anyPartialPagination ? { partialPagination: true } : {}),
 		checkedAt,
 		teamPreview: true,
 		sourcesSummary

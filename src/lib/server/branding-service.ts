@@ -206,6 +206,7 @@ export function onRebrandJobCompleted(listener: (job: RebrandJob) => void): () =
 }
 
 function notifyRebrandJobCompleted(jobId: string): void {
+	invalidateBrandingReviewsCache();
 	let snapshot: RebrandJob;
 	try {
 		snapshot = readRebrandJob(jobId);
@@ -274,6 +275,39 @@ export function projectRebrandJob(job: RebrandJob): RebrandJob {
 }
 
 let storeSingleton: BrandingReviewStore | null = null;
+let casDbSingleton: Database.Database | null = null;
+let casDbPath: string | null = null;
+let brandingMediaCacheEpoch = 0;
+
+export function getBrandingMediaCacheEpoch(): number {
+	return brandingMediaCacheEpoch;
+}
+
+export function invalidateBrandingReviewsCache(): void {
+	brandingMediaCacheEpoch += 1;
+	// Hook preserved for callers; verifiedMasters + completedJobOutputsCache + hashCache accelerate reads without stale snapshots.
+}
+
+function getCasDatabase(): Database.Database {
+	const dbPath = resolveBrandingDatabasePath();
+	if (casDbSingleton && casDbPath === dbPath && casDbSingleton.open) {
+		return casDbSingleton;
+	}
+	try {
+		casDbSingleton?.close();
+	} catch {
+		// ignore close errors
+	}
+	const db = new Database(dbPath);
+	db.pragma('journal_mode = WAL');
+	db.pragma('synchronous = NORMAL');
+	db.pragma('busy_timeout = 8000');
+	db.pragma('temp_store = MEMORY');
+	db.pragma('cache_size = -8000');
+	casDbSingleton = db;
+	casDbPath = dbPath;
+	return db;
+}
 
 function staleReviewError(): BrandingReviewError {
 	return new BrandingReviewError(
@@ -369,113 +403,109 @@ function compareAndSetBrandingReview(input: {
 	assertCasInput(input);
 	// Ensure schema migrations (including content_tags_json and dismissed_flags_json) have run before raw CAS SQL.
 	brandingStore();
-	const db = new Database(resolveBrandingDatabasePath());
-	db.pragma('busy_timeout = 5000');
-	try {
-		const write = db.transaction(() => {
-			const current = db
-				.prepare(
-					'SELECT updated_at, research_status, research_json, is_premiere, content_tags_json, dismissed_flags_json FROM branding_reviews WHERE source_sha256 = ?'
-				)
-				.get(input.sourceSha256) as
-				| {
-						updated_at: string;
-						research_status: BrandingResearchStatus;
-						research_json: string;
-						is_premiere: number;
-						content_tags_json?: string;
-						dismissed_flags_json?: string;
-				  }
-				| undefined;
-			if (
-				current &&
-				(typeof input.expectedUpdatedAt !== 'string' ||
-					input.expectedUpdatedAt !== current.updated_at)
-			) {
-				throw staleReviewError();
-			}
-			const researchStatus = current?.research_status ?? 'pending';
-			if (input.decision === 'approved' && !APPROVAL_RESEARCH_STATUSES.has(researchStatus)) {
-				throw new BrandingReviewError(
-					'branding_research_validation_required',
-					'Validate the label with SIGNAL before approving it',
-					422
-				);
-			}
-			let research: string = current?.research_json ?? '{}';
-			try {
-				const parsed = JSON.parse(research) as unknown;
-				if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) research = '{}';
-			} catch {
-				research = '{"corrupt":true}';
-			}
-			const isPremiereValue =
-				typeof input.isPremiere === 'boolean'
-					? input.isPremiere
-						? 1
-						: 0
-					: Number(current?.is_premiere ?? 0);
-			const contentTagsValue = Array.isArray(input.contentTags)
-				? JSON.stringify(normalizeBrandingContentTags(input.contentTags))
-				: JSON.stringify(parseBrandingContentTags(current?.content_tags_json));
-			const dismissedFlagsValue = Array.isArray(input.dismissedFlags)
-				? JSON.stringify(normalizeBrandingContextFlags(input.dismissedFlags))
-				: JSON.stringify(parseBrandingContextFlags(current?.dismissed_flags_json));
-			const values = {
-				source_sha256: input.sourceSha256,
-				source_path: input.sourcePath,
-				title: input.title.trim(),
-				artist: input.artist.trim(),
-				handle: input.handle?.trim() ?? '',
-				platform: reviewPlatform(input),
-				template: input.template?.trim() || 'collection-standard',
-				decision: input.decision ?? 'pending',
-				note: input.note?.slice(0, 2000) ?? '',
-				reviewer_name: input.reviewerName?.trim().slice(0, 120) ?? '',
-				research_status: researchStatus,
-				research_json: research,
-				is_premiere: isPremiereValue,
-				content_tags_json: contentTagsValue,
-				dismissed_flags_json: dismissedFlagsValue,
-				approved_render: approvedRender,
-				updated_at: nextUpdatedAt(current?.updated_at)
-			};
-			if (current) {
-				const result = db
-					.prepare(
-						`UPDATE branding_reviews SET
-						  source_path = @source_path, title = @title, artist = @artist,
-						  handle = @handle, platform = @platform, template = @template,
-						  decision = @decision, note = @note, reviewer_name = @reviewer_name,
-						  research_status = @research_status, research_json = @research_json,
-						  is_premiere = @is_premiere, content_tags_json = @content_tags_json,
-						  dismissed_flags_json = @dismissed_flags_json, approved_render = @approved_render,
-						  updated_at = @updated_at
-						 WHERE source_sha256 = @source_sha256 AND updated_at = @expected_updated_at`
-					)
-					.run({ ...values, expected_updated_at: current.updated_at });
-				if (result.changes !== 1) throw staleReviewError();
-			} else {
-				db.prepare(
-					`INSERT INTO branding_reviews (
-					  source_sha256, source_path, title, artist, handle, platform, template,
-					  decision, note, reviewer_name, research_status, research_json, is_premiere, content_tags_json, dismissed_flags_json, approved_render, updated_at
-					) VALUES (
-					  @source_sha256, @source_path, @title, @artist, @handle, @platform, @template,
-					  @decision, @note, @reviewer_name, @research_status, @research_json, @is_premiere, @content_tags_json, @dismissed_flags_json, @approved_render, @updated_at
-					)`
-				).run(values);
-			}
-		});
-		write.immediate();
-		const saved = brandingStore().get(input.sourceSha256);
-		if (!saved) {
-			throw new BrandingReviewError('branding_review_not_saved', 'Review did not persist');
+	const db = getCasDatabase();
+	const write = db.transaction(() => {
+		const current = db
+			.prepare(
+				'SELECT updated_at, research_status, research_json, is_premiere, content_tags_json, dismissed_flags_json FROM branding_reviews WHERE source_sha256 = ?'
+			)
+			.get(input.sourceSha256) as
+			| {
+					updated_at: string;
+					research_status: BrandingResearchStatus;
+					research_json: string;
+					is_premiere: number;
+					content_tags_json?: string;
+					dismissed_flags_json?: string;
+			  }
+			| undefined;
+		if (
+			current &&
+			(typeof input.expectedUpdatedAt !== 'string' ||
+				input.expectedUpdatedAt !== current.updated_at)
+		) {
+			throw staleReviewError();
 		}
-		return saved;
-	} finally {
-		db.close();
+		const researchStatus = current?.research_status ?? 'pending';
+		if (input.decision === 'approved' && !APPROVAL_RESEARCH_STATUSES.has(researchStatus)) {
+			throw new BrandingReviewError(
+				'branding_research_validation_required',
+				'Validate the label with SIGNAL before approving it',
+				422
+			);
+		}
+		let research: string = current?.research_json ?? '{}';
+		try {
+			const parsed = JSON.parse(research) as unknown;
+			if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) research = '{}';
+		} catch {
+			research = '{"corrupt":true}';
+		}
+		const isPremiereValue =
+			typeof input.isPremiere === 'boolean'
+				? input.isPremiere
+					? 1
+					: 0
+				: Number(current?.is_premiere ?? 0);
+		const contentTagsValue = Array.isArray(input.contentTags)
+			? JSON.stringify(normalizeBrandingContentTags(input.contentTags))
+			: JSON.stringify(parseBrandingContentTags(current?.content_tags_json));
+		const dismissedFlagsValue = Array.isArray(input.dismissedFlags)
+			? JSON.stringify(normalizeBrandingContextFlags(input.dismissedFlags))
+			: JSON.stringify(parseBrandingContextFlags(current?.dismissed_flags_json));
+		const values = {
+			source_sha256: input.sourceSha256,
+			source_path: input.sourcePath,
+			title: input.title.trim(),
+			artist: input.artist.trim(),
+			handle: input.handle?.trim() ?? '',
+			platform: reviewPlatform(input),
+			template: input.template?.trim() || 'collection-standard',
+			decision: input.decision ?? 'pending',
+			note: input.note?.slice(0, 2000) ?? '',
+			reviewer_name: input.reviewerName?.trim().slice(0, 120) ?? '',
+			research_status: researchStatus,
+			research_json: research,
+			is_premiere: isPremiereValue,
+			content_tags_json: contentTagsValue,
+			dismissed_flags_json: dismissedFlagsValue,
+			approved_render: approvedRender,
+			updated_at: nextUpdatedAt(current?.updated_at)
+		};
+		if (current) {
+			const result = db
+				.prepare(
+					`UPDATE branding_reviews SET
+					  source_path = @source_path, title = @title, artist = @artist,
+					  handle = @handle, platform = @platform, template = @template,
+					  decision = @decision, note = @note, reviewer_name = @reviewer_name,
+					  research_status = @research_status, research_json = @research_json,
+					  is_premiere = @is_premiere, content_tags_json = @content_tags_json,
+					  dismissed_flags_json = @dismissed_flags_json, approved_render = @approved_render,
+					  updated_at = @updated_at
+					 WHERE source_sha256 = @source_sha256 AND updated_at = @expected_updated_at`
+				)
+				.run({ ...values, expected_updated_at: current.updated_at });
+			if (result.changes !== 1) throw staleReviewError();
+		} else {
+			db.prepare(
+				`INSERT INTO branding_reviews (
+				  source_sha256, source_path, title, artist, handle, platform, template,
+				  decision, note, reviewer_name, research_status, research_json, is_premiere, content_tags_json, dismissed_flags_json, approved_render, updated_at
+				) VALUES (
+				  @source_sha256, @source_path, @title, @artist, @handle, @platform, @template,
+				  @decision, @note, @reviewer_name, @research_status, @research_json, @is_premiere, @content_tags_json, @dismissed_flags_json, @approved_render, @updated_at
+				)`
+			).run(values);
+		}
+	});
+	write.immediate();
+	invalidateBrandingReviewsCache();
+	const saved = brandingStore().get(input.sourceSha256);
+	if (!saved) {
+		throw new BrandingReviewError('branding_review_not_saved', 'Review did not persist');
 	}
+	return saved;
 }
 
 export function brandingStore(): BrandingReviewStore {
@@ -486,6 +516,14 @@ export function brandingStore(): BrandingReviewStore {
 export function closeBrandingStore(): void {
 	storeSingleton?.close();
 	storeSingleton = null;
+	try {
+		casDbSingleton?.close();
+	} catch {
+		// ignore close errors
+	}
+	casDbSingleton = null;
+	casDbPath = null;
+	invalidateBrandingReviewsCache();
 	verifiedMasters.clear();
 	verifiedMastersLoadedPath = null;
 	verifiedMastersDirty = false;
@@ -561,7 +599,9 @@ function itemFrom(
 	};
 }
 
-export function listBrandingReviews(runtime: Record<string, unknown> = {}): BrandingReviewList {
+export function listBrandingReviews(
+	runtime: Record<string, unknown> = {}
+): BrandingReviewList {
 	const mediaRoots = resolveMediaRoots(runtime);
 	const root = incomingRoot(mediaRoots);
 	const inventory = scanIncomingVideos(root, {
@@ -755,6 +795,145 @@ export function saveBrandingReview(
 		}
 	}
 	return saved;
+}
+
+/**
+ * Promote a station bumper/ident directly from Brand & Label intake into the
+ * Show Compiler's unbranded `showrunner-assets/` library (skipping lower-third
+ * branding overlays), remove any branded `local-*` duplicate, and hold the
+ * intake review record so Auto-Pilot never re-brands it.
+ */
+export async function promoteToUnbrandedStationAsset(
+	runtime: Record<string, unknown>,
+	input: {
+		sourceSha256: string;
+		sourcePath: string;
+		title: string;
+		artist?: string;
+		reviewerName?: string;
+		expectedUpdatedAt?: string | null;
+	}
+): Promise<{
+	stationAsset: {
+		id: string;
+		title: string;
+		durationSeconds: number;
+		sha256: string;
+		removedBrandedDuplicates: number;
+	};
+	saved: BrandingReviewRecord;
+}> {
+	const mediaRoots = resolveMediaRoots(runtime);
+	const root = incomingRoot(mediaRoots);
+	const sourcePath = isAbsolute(input.sourcePath)
+		? input.sourcePath
+		: resolve(root, input.sourcePath);
+	const containment = checkContainment(sourcePath, mediaRoots.roots);
+	if (!containment.allowed) {
+		throw new BrandingReviewError(
+			'branding_source_outside_media_roots',
+			`The source file is outside the media roots: ${containment.reason}`,
+			422
+		);
+	}
+	requireEligible(eligibleOriginals(root), input.sourceSha256, containment.canonical);
+	const actualSha256 = sha256FileSync(containment.canonical);
+	if (actualSha256 !== input.sourceSha256) {
+		throw new BrandingReviewError(
+			'branding_source_sha_mismatch',
+			'sourceSha256 does not match the current contents of sourcePath; reload the inventory before promoting.',
+			422
+		);
+	}
+	const store = brandingStore();
+	const current = store.get(input.sourceSha256);
+	if (
+		input.expectedUpdatedAt !== undefined &&
+		(current?.updatedAt ?? null) !== input.expectedUpdatedAt
+	) {
+		throw staleReviewError();
+	}
+	const resolvedArtist = (input.artist?.trim() || current?.artist || 'Station Asset').slice(0, 200);
+	const configuredOut =
+		typeof runtime.DJ_SETS_OUT === 'string' && runtime.DJ_SETS_OUT.trim()
+			? runtime.DJ_SETS_OUT.trim()
+			: process.env.DJ_SETS_OUT?.trim();
+	const out = configuredOut
+		? resolve(configuredOut)
+		: join(mediaRoots.artifactRoot, 'dj-sets-drafts-v2');
+	const repoRoot =
+		typeof runtime.MEDIA_STUDIO_REPO_ROOT === 'string' && runtime.MEDIA_STUDIO_REPO_ROOT.trim()
+			? runtime.MEDIA_STUDIO_REPO_ROOT.trim()
+			: process.cwd();
+	const runtimeRoot =
+		typeof runtime.MEDIA_STUDIO_RUNTIME_ROOT === 'string' &&
+		runtime.MEDIA_STUDIO_RUNTIME_ROOT.trim()
+			? runtime.MEDIA_STUDIO_RUNTIME_ROOT.trim()
+			: undefined;
+	const { getOrCreateShowCompilerEngine } = await import('./show-compiler/engine');
+	const engine = getOrCreateShowCompilerEngine({
+		out,
+		repoRoot,
+		runtimeRoot,
+		reviewOnly: runtime.DJ_SETS_REVIEW_ONLY === '1',
+		approvalPending: runtime.DJ_SETS_APPROVAL_PENDING === '1',
+		baseApiPath: '/api/local/show-compiler'
+	});
+	const res = await engine.handle(
+		new Request('http://127.0.0.1/api/local/show-compiler/station-assets/admit', {
+			method: 'POST',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({
+				sourcePath: containment.canonical,
+				title: input.title.trim(),
+				artist: resolvedArtist,
+				sourceSha256: input.sourceSha256
+			})
+		}),
+		'station-assets/admit'
+	);
+	const data = (await res.json().catch(() => ({}))) as {
+		ok?: boolean;
+		error?: string;
+		message?: string;
+		item?: { id?: string; title?: string; durationSeconds?: number; sha256?: string };
+		removedBrandedDuplicates?: number;
+	};
+	if (!res.ok || !data.ok || !data.item?.id) {
+		throw new BrandingReviewError(
+			data.error || 'station_asset_admit_failed',
+			data.message || 'Could not admit unbranded station asset into Show Compiler.',
+			res.status >= 400 && res.status < 600 ? res.status : 500
+		);
+	}
+	const saved = compareAndSetBrandingReview(
+		{
+			sourceSha256: input.sourceSha256,
+			sourcePath: containment.canonical,
+			title: input.title.trim(),
+			artist: resolvedArtist,
+			handle: current?.handle ?? '',
+			platform: current?.platform ?? 'X',
+			template: 'bumper',
+			decision: 'held',
+			note: `Promoted to unbranded station asset (${data.item.id}) — no lower-third overlay.`,
+			reviewerName: input.reviewerName?.trim() || current?.reviewerName || 'Curator',
+			contentTags: ['bumper'],
+			expectedUpdatedAt: input.expectedUpdatedAt ?? current?.updatedAt ?? null
+		},
+		null
+	);
+	invalidateBrandingReviewsCache();
+	return {
+		stationAsset: {
+			id: data.item.id,
+			title: data.item.title || input.title.trim(),
+			durationSeconds: Number(data.item.durationSeconds ?? 0),
+			sha256: data.item.sha256 || input.sourceSha256,
+			removedBrandedDuplicates: Number(data.removedBrandedDuplicates ?? 0)
+		},
+		saved
+	};
 }
 
 export async function validateBrandingReviews(

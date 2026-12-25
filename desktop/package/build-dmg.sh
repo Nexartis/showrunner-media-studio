@@ -185,6 +185,12 @@ PLIST="${APP}/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Add :CFBundleURLTypes:0:CFBundleURLSchemes array" "${PLIST}"
 /usr/libexec/PlistBuddy -c "Add :CFBundleURLTypes:0:CFBundleURLSchemes:0 string showrunner" "${PLIST}"
 /usr/libexec/PlistBuddy -c "Add :CFBundleURLTypes:0:CFBundleURLSchemes:1 string aimvs" "${PLIST}"
+/usr/libexec/PlistBuddy -c "Set :NSNetworkVolumesUsageDescription 'Showrunner Media Studio reads and renders broadcast video libraries stored on your mounted NAS or network shares.'" "${PLIST}" 2>/dev/null || \
+	/usr/libexec/PlistBuddy -c "Add :NSNetworkVolumesUsageDescription string 'Showrunner Media Studio reads and renders broadcast video libraries stored on your mounted NAS or network shares.'" "${PLIST}"
+/usr/libexec/PlistBuddy -c "Set :NSRemovableVolumesUsageDescription 'Showrunner Media Studio reads and renders broadcast video libraries stored on your connected external drives.'" "${PLIST}" 2>/dev/null || \
+	/usr/libexec/PlistBuddy -c "Add :NSRemovableVolumesUsageDescription string 'Showrunner Media Studio reads and renders broadcast video libraries stored on your connected external drives.'" "${PLIST}"
+/usr/libexec/PlistBuddy -c "Set :NSLocalNetworkUsageDescription 'Showrunner Media Studio connects to local NAS shares and local Showrunner services on your network.'" "${PLIST}" 2>/dev/null || \
+	/usr/libexec/PlistBuddy -c "Add :NSLocalNetworkUsageDescription string 'Showrunner Media Studio connects to local NAS shares and local Showrunner services on your network.'" "${PLIST}"
 printf 'bundle version & Info.plist configured: %s (repo version %s)\n' "${NUM_VERSION}" "${VERSION}"
 
 # --- 1b. the bundled Studio runtime (self-contained Node server) ------------

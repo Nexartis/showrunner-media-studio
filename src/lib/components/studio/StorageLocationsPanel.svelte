@@ -2,6 +2,7 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { formatBytes } from '$lib/utils/format';
+	import { notifyStorageRecovered } from '$lib/studio/storage-recovery';
 	import type {
 		DiscoveredVolume,
 		StorageKind,
@@ -240,6 +241,7 @@
 				statusError = data.message ?? data.error ?? 'Could not reconnect NAS share.';
 			} else {
 				statusNotice = data.message ?? `Reconnected ${loc.label}.`;
+				notifyStorageRecovered({ locationId: loc.id, label: loc.label });
 			}
 		} finally {
 			busyId = null;

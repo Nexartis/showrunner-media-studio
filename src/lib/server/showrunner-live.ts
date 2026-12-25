@@ -28,6 +28,8 @@ export interface LiveCommandResult {
 	message?: string;
 	/** True when `content/list` succeeded while `assignments` returned HTTP 403 (degraded partial read). */
 	assignmentsUnavailable?: boolean;
+	/** True when page 0 succeeded but later pagination hit a deadline or transient upstream error. */
+	partialPagination?: boolean;
 	checkedAt: string;
 	teamPreview: boolean;
 }
@@ -41,6 +43,10 @@ export interface LiveCommandOptions {
 	accessToken?: string | null;
 	/** Optional explicit desktop session path (used by tests and isolated runtimes). */
 	sessionPath?: string;
+	/** Already-refreshed desktop session (skips duplicate ensureFreshDesktopSession in multi-source fan-out). */
+	resolvedSession?: StoredDesktopShowrunnerSession | null;
+	/** Total wall-clock budget across initial fetch + pagination (default 28_000 ms). */
+	deadlineMs?: number;
 	fetchFn?: typeof fetch;
 }
 
@@ -382,12 +388,15 @@ export function mapLiveCommand(
 }
 
 const SHOWRUNNER_LIVE_MAX_BODY_BYTES = 8 * 1024 * 1024;
-const SHOWRUNNER_LIVE_TIMEOUT_MS = 15_000;
+const SHOWRUNNER_LIVE_PAGE0_TIMEOUT_MS = 20_000;
+const SHOWRUNNER_LIVE_EXTRA_PAGE_TIMEOUT_MS = 10_000;
+const SHOWRUNNER_LIVE_DEFAULT_DEADLINE_MS = 28_000;
 
 export async function fetchLiveShowrunnerCommand(
 	options: LiveCommandOptions = {}
 ): Promise<LiveCommandResult> {
 	const mode = options.mode ?? 'local';
+	const deadlineAt = Date.now() + Math.max(5_000, options.deadlineMs ?? SHOWRUNNER_LIVE_DEFAULT_DEADLINE_MS);
 	// Authentication is the first cloud gate: never resolve (or reject) a site
 	// origin before we know the caller even has a bearer.
 	if (mode === 'cloud' && !(options.accessToken?.trim() ?? '')) {
@@ -402,7 +411,7 @@ export async function fetchLiveShowrunnerCommand(
 	);
 	let desktopSession: StoredDesktopShowrunnerSession | null = null;
 	if (mode === 'local' && !hasExplicitEnvCreds) {
-		desktopSession = readStoredDesktopSession(options.sessionPath);
+		desktopSession = options.resolvedSession ?? readStoredDesktopSession(options.sessionPath);
 	}
 	const effectiveBaseUrl =
 		options.baseUrl ?? (mode === 'local' ? desktopSession?.showrunnerBaseUrl : undefined);
@@ -419,13 +428,15 @@ export async function fetchLiveShowrunnerCommand(
 		headers = { accept: 'application/json', authorization: `Bearer ${token}` };
 		transport = 'bearer';
 	} else if (desktopSession && desktopSession.showrunnerBaseUrl) {
-		const ensured = await ensureFreshDesktopSession({
-			session: desktopSession,
-			sessionPath: options.sessionPath,
-			fetchFn
-		});
-		if (ensured.ok) {
-			desktopSession = ensured.session;
+		if (!options.resolvedSession) {
+			const ensured = await ensureFreshDesktopSession({
+				session: desktopSession,
+				sessionPath: options.sessionPath,
+				fetchFn
+			});
+			if (ensured.ok) {
+				desktopSession = ensured.session;
+			}
 		}
 		headers = buildDesktopAuthHeaders(desktopSession);
 		transport = 'bearer';
@@ -447,15 +458,22 @@ export async function fetchLiveShowrunnerCommand(
 
 	const fetchJsonEndpoint = async (
 		url: string,
-		requestHeaders: Record<string, string>
+		requestHeaders: Record<string, string>,
+		perAttemptMaxMs = SHOWRUNNER_LIVE_PAGE0_TIMEOUT_MS,
+		maxAttempts = 2
 	): Promise<Response> =>
 		withRetry(
 			async () => {
+				const remaining = deadlineAt - Date.now();
+				if (remaining <= 400) {
+					throw new Error('Showrunner request budget exceeded.');
+				}
+				const timeoutMs = Math.min(perAttemptMaxMs, Math.max(1_000, remaining));
 				const res = await fetchFn(url, {
 					headers: requestHeaders,
 					redirect: 'error',
 					cache: 'no-store',
-					signal: AbortSignal.timeout(SHOWRUNNER_LIVE_TIMEOUT_MS)
+					signal: AbortSignal.timeout(timeoutMs)
 				});
 				if (!res.ok) {
 					const info = classifyHttpStatus(res.status, res.headers.get('retry-after'), url);
@@ -470,7 +488,7 @@ export async function fetchLiveShowrunnerCommand(
 				}
 				return res;
 			},
-			{ maxAttempts: 3, baseDelayMs: 600, maxDelayMs: 5_000 }
+			{ maxAttempts, baseDelayMs: 500, maxDelayMs: 3_000 }
 		);
 
 	const requestBoth = async (requestHeaders: Record<string, string>) =>
@@ -573,92 +591,145 @@ export async function fetchLiveShowrunnerCommand(
 		}
 		const allContents: LiveContent[] = [...contentBody.data];
 		const seenDids = new Set(allContents.map((c) => didEquivalenceKey(c.did)).filter(Boolean));
-		// Paginate automatically when a Showrunner fills the initial 200-row page
-		// (e.g., active channels like musicvideoshow.ai), stopping early on short pages.
-		const PAGE_SIZE = 200;
-		const MAX_EXTRA_PAGES = 2;
-		if (contentBody.data.length >= PAGE_SIZE) {
-			for (let page = 1; page <= MAX_EXTRA_PAGES; page += 1) {
-				const offset = page * PAGE_SIZE;
-				const pageRes = await fetchJsonEndpoint(
-					`${base.baseUrl}/api/showrunner/content/list?limit=${PAGE_SIZE}&offset=${offset}`,
-					headers
-				);
-				if (desktopSession) {
-					desktopSession = absorbDesktopSetCookieRotation(
-						pageRes,
-						desktopSession,
-						options.sessionPath
-					);
-					headers = buildDesktopAuthHeaders(desktopSession);
-				}
-				if (!pageRes.ok) {
-					throw new Error(`Showrunner content page ${page} returned HTTP ${pageRes.status}.`);
-				}
-				const pageBody = (await readBoundedJsonResponse(
-					pageRes,
-					SHOWRUNNER_LIVE_MAX_BODY_BYTES
-				)) as { success?: boolean; data?: LiveContent[] };
-				if (!pageBody.success || !Array.isArray(pageBody.data) || pageBody.data.length === 0) {
-					break;
-				}
-				let added = 0;
-				for (const row of pageBody.data) {
-					const rowKey = didEquivalenceKey(row.did);
-					if (rowKey && seenDids.has(rowKey)) continue;
-					if (rowKey) seenDids.add(rowKey);
-					allContents.push(row);
-					added += 1;
-				}
-				if (pageBody.data.length < PAGE_SIZE || added === 0) break;
-			}
-		}
-		// Paginate assignments across all pages too so older branded_approved rows
-		// beyond page 0 never fall back to `draft` and re-enter the branding review queue.
 		const allAssignments: LiveAssignment[] = [...(assignmentBody.data ?? [])];
 		const seenAssignmentDids = new Set(
 			allAssignments.map((a) => didEquivalenceKey(a.contentDid)).filter(Boolean)
 		);
+		const PAGE_SIZE = 200;
+		const MAX_EXTRA_PAGES = 2;
 		const MAX_EXTRA_ASSIGNMENT_PAGES = 10;
-		if ((assignmentBody.data?.length ?? 0) >= PAGE_SIZE) {
-			for (let page = 1; page <= MAX_EXTRA_ASSIGNMENT_PAGES; page += 1) {
+		let partialPagination = false;
+
+		// Run content/list and assignments extra-page pagination concurrently within the
+		// shared wall-clock budget. If page 0 succeeded and a later page times out or
+		// exceeds the budget, return partial results cleanly rather than failing the whole load.
+		const paginateContents = async () => {
+			if ((contentBody.data?.length ?? 0) < PAGE_SIZE) return;
+			for (let page = 1; page <= MAX_EXTRA_PAGES; page += 1) {
+				if (deadlineAt - Date.now() <= 1_000) {
+					partialPagination = true;
+					break;
+				}
 				const offset = page * PAGE_SIZE;
-				const aRes = await fetchJsonEndpoint(
-					`${base.baseUrl}/api/showrunner/assignments?limit=${PAGE_SIZE}&offset=${offset}`,
-					headers
-				);
-				if (desktopSession) {
-					desktopSession = absorbDesktopSetCookieRotation(
-						aRes,
-						desktopSession,
-						options.sessionPath
+				try {
+					const pageRes = await fetchJsonEndpoint(
+						`${base.baseUrl}/api/showrunner/content/list?limit=${PAGE_SIZE}&offset=${offset}`,
+						headers,
+						SHOWRUNNER_LIVE_EXTRA_PAGE_TIMEOUT_MS,
+						2
 					);
-					headers = buildDesktopAuthHeaders(desktopSession);
+					if (desktopSession) {
+						desktopSession = absorbDesktopSetCookieRotation(
+							pageRes,
+							desktopSession,
+							options.sessionPath
+						);
+						headers = buildDesktopAuthHeaders(desktopSession);
+					}
+					if (!pageRes.ok) {
+						partialPagination = true;
+						break;
+					}
+					const pageBody = (await readBoundedJsonResponse(
+						pageRes,
+						SHOWRUNNER_LIVE_MAX_BODY_BYTES
+					)) as { success?: boolean; data?: LiveContent[] };
+					if (!pageBody.success || !Array.isArray(pageBody.data) || pageBody.data.length === 0) {
+						break;
+					}
+					let added = 0;
+					for (const row of pageBody.data) {
+						const rowKey = didEquivalenceKey(row.did);
+						if (rowKey && seenDids.has(rowKey)) continue;
+						if (rowKey) seenDids.add(rowKey);
+						allContents.push(row);
+						added += 1;
+					}
+					if (pageBody.data.length < PAGE_SIZE || added === 0) break;
+				} catch {
+					partialPagination = true;
+					break;
 				}
-				if (!aRes.ok) {
-					throw new Error(`Showrunner assignments page ${page} returned HTTP ${aRes.status}.`);
-				}
-				const aBody = (await readBoundedJsonResponse(aRes, SHOWRUNNER_LIVE_MAX_BODY_BYTES)) as {
-					success?: boolean;
-					data?: LiveAssignment[];
-				};
-				if (!aBody.success || !Array.isArray(aBody.data) || aBody.data.length === 0) break;
-				let added = 0;
-				for (const row of aBody.data) {
-					const rowKey = didEquivalenceKey(row.contentDid);
-					if (rowKey && seenAssignmentDids.has(rowKey)) continue;
-					if (rowKey) seenAssignmentDids.add(rowKey);
-					allAssignments.push(row);
-					added += 1;
-				}
-				if (aBody.data.length < PAGE_SIZE || added === 0) break;
 			}
-		}
+		};
+
+		const paginateAssignments = async () => {
+			if ((assignmentBody.data?.length ?? 0) < PAGE_SIZE) return;
+			// Fetch in bounded 2-page batches to cut sequential latency in half while stopping early.
+			for (let page = 1; page <= MAX_EXTRA_ASSIGNMENT_PAGES; page += 2) {
+				if (deadlineAt - Date.now() <= 1_000) {
+					partialPagination = true;
+					break;
+				}
+				const batchPages = [page];
+				if (page + 1 <= MAX_EXTRA_ASSIGNMENT_PAGES) batchPages.push(page + 1);
+				const batchResults = await Promise.all(
+					batchPages.map(async (p) => {
+						const offset = p * PAGE_SIZE;
+						try {
+							const aRes = await fetchJsonEndpoint(
+								`${base.baseUrl}/api/showrunner/assignments?limit=${PAGE_SIZE}&offset=${offset}`,
+								headers,
+								SHOWRUNNER_LIVE_EXTRA_PAGE_TIMEOUT_MS,
+								2
+							);
+							if (desktopSession) {
+								desktopSession = absorbDesktopSetCookieRotation(
+									aRes,
+									desktopSession,
+									options.sessionPath
+								);
+								headers = buildDesktopAuthHeaders(desktopSession);
+							}
+							if (!aRes.ok) return { ok: false as const, rows: [] as LiveAssignment[] };
+							const aBody = (await readBoundedJsonResponse(
+								aRes,
+								SHOWRUNNER_LIVE_MAX_BODY_BYTES
+							)) as { success?: boolean; data?: LiveAssignment[] };
+							if (!aBody.success || !Array.isArray(aBody.data)) {
+								return { ok: true as const, rows: [] as LiveAssignment[] };
+							}
+							return { ok: true as const, rows: aBody.data };
+						} catch {
+							return { ok: false as const, rows: [] as LiveAssignment[] };
+						}
+					})
+				);
+				let stop = false;
+				for (const res of batchResults) {
+					if (!res.ok) {
+						partialPagination = true;
+						stop = true;
+						break;
+					}
+					if (res.rows.length === 0) {
+						stop = true;
+						break;
+					}
+					let added = 0;
+					for (const row of res.rows) {
+						const rowKey = didEquivalenceKey(row.contentDid);
+						if (rowKey && seenAssignmentDids.has(rowKey)) continue;
+						if (rowKey) seenAssignmentDids.add(rowKey);
+						allAssignments.push(row);
+						added += 1;
+					}
+					if (res.rows.length < PAGE_SIZE || added === 0) {
+						stop = true;
+						break;
+					}
+				}
+				if (stop) break;
+			}
+		};
+
+		await Promise.all([paginateContents(), paginateAssignments()]);
 
 		return {
 			source: 'live',
 			transport,
 			items: mapLiveCommand(allContents, allAssignments),
+			...(partialPagination ? { partialPagination: true } : {}),
 			...(assignmentsForbiddenOnly
 				? {
 						assignmentsUnavailable: true,

@@ -7,6 +7,26 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-25
+
+### Added
+
+- **Resilient Data Store Manager & Zero-Click Storage Recovery:** Added server-side `DataStoreManager` (`online | warming_up | reconnecting | offline | permission_required`) with single-flight macOS SMB auto-reconnect, sleep/wake wall-clock detection, adaptive backoff, TCC permission circuit breaker, live `/api/local/storage/events` SSE stream, and 1-click macOS Privacy & Security deep-link (`Open macOS Privacy Settings`).
+- **Self-Healing Channel Attach & Reconciliation:** Added paginated `/airings` reconciliation with 401 token refresh, `200 OK` canonical `playlistDid` confirmation, `preDispatch: true` inline retry preservation, and bounded background attach recovery (`reconcile_only` vs `post`) so operators never get stuck on transient `Attach failed` badges.
+- **Unbranded Station Assets Promotion:** Added `POST /station-assets/admit` (with strict media-root containment and video extension allowlist) and 1-click **Move to Unbranded Asset** in Brand & Label so station bumpers and idents move cleanly into Show Compiler without lower-third overlays.
+- **Offline Drive Hygiene:** Show Compiler now flags unmounted external-drive clips (`localAvailable`, `playable`, `offlineVolume`), hides unreadable clips by default, and provides 1-click **Remove unreadable** pruning.
+- **macOS TCC Usage Descriptions:** Desktop app bundles now embed `NSNetworkVolumesUsageDescription`, `NSRemovableVolumesUsageDescription`, and `NSLocalNetworkUsageDescription` in `Info.plist`.
+
+### Changed
+
+- **Database & SMB Latency Optimizations:** Added SQLite WAL/`NORMAL`/`temp_store=MEMORY`/`cache_size`/`mmap_size` tuning, 9 missing foreign-key indexes, case-insensitive creator email index, 256-entry LRU prepared statement cache, N+1 query elimination in catalog intelligence, bounded concurrency `stat()` probing, 6s working-storage positive TTL + 15s read-only grace window, and 3.5s single-flight mount-table caching.
+- **Render-Aware Auto-Pilot & Bounded Pagination:** Background Auto-Pilot intake and downloads automatically yield during active broadcast renders or wheel uploads and resume once settled; Showrunner/OCME source fetches run in parallel with SingleFlight deduplication, bounded caches, and strict protection against caching truncated `partialPagination` results.
+- **Client Media & Polling Deduplication:** Deduplicated Show Compiler broadcast polling, lazy-loaded external drive/Master branded summaries, and added epoch-invalidated `/api/branding/media` Range lookup caching with RFC 9110 suffix-range support.
+
+### Fixed
+
+- Fixed SSE listener and `keepAlive` timer cleanup in `/api/local/storage/events`, infinite `$effect` reload guard on storage recovery in `HomeDashboard`, parameterized AppleScript SMB mount invocation, and pre-admit stale-revision checks on station-asset promotion.
+
 ## [1.1.0] - 2026-12-18
 
 ### Added
