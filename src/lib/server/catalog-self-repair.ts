@@ -687,19 +687,32 @@ export async function repairCanonicalDids(opts: {
 			return t.length >= 4 && a.length >= 2 ? `${t}::${a}` : '';
 		};
 
+		const canonicalProdDidOf = (
+			did: unknown,
+			entityType: 'content' | 'media' | 'creator'
+		): string | undefined => {
+			if (typeof did !== 'string') return undefined;
+			const trimmed = did.trim();
+			if (!trimmed) return undefined;
+			const parsed = parseOcmeWebvhDid(trimmed);
+			if (
+				!parsed ||
+				!parsed.isScidFirst ||
+				parsed.domain !== CANONICAL_PROD_DID_DOMAIN ||
+				parsed.entityType !== entityType
+			) {
+				return undefined;
+			}
+			return trimmed;
+		};
+
 		const recordCanonicalBrandedFallback = (row: Record<string, unknown>) => {
-			const cd = typeof row.contentDid === 'string' ? row.contentDid.trim() : '';
-			if (!isCanonicalScidDid(cd)) return;
+			const cd = canonicalProdDidOf(row.contentDid, 'content');
+			if (!cd) return;
 			const key = normalizeTitleArtistKey(row.title, row.creatorName ?? row.artist);
 			if (!key) return;
-			const md =
-				typeof row.mediaDid === 'string' && isCanonicalScidDid(row.mediaDid.trim())
-					? row.mediaDid.trim()
-					: undefined;
-			const crd =
-				typeof row.creatorDid === 'string' && isCanonicalScidDid(row.creatorDid.trim())
-					? row.creatorDid.trim()
-					: undefined;
+			const md = canonicalProdDidOf(row.mediaDid, 'media');
+			const crd = canonicalProdDidOf(row.creatorDid, 'creator');
 			const existing = canonicalBrandedByTitleArtist.get(key);
 			if (!existing) {
 				canonicalBrandedByTitleArtist.set(key, {
@@ -711,7 +724,17 @@ export async function repairCanonicalDids(opts: {
 				canonicalBrandedByTitleArtist.set(key, 'ambiguous');
 			} else if (existing !== 'ambiguous') {
 				if (!existing.mediaDid && md) existing.mediaDid = md;
-				if (!existing.creatorDid && crd) existing.creatorDid = crd;
+				if (crd) {
+					if (!existing.creatorDid) existing.creatorDid = crd;
+					else if (!areWebvhDidsEquivalent(existing.creatorDid, crd)) {
+						existing.creatorDid = undefined;
+						const cKey = didEquivalenceKey(cd);
+						if (cKey) {
+							conflictingCreators.add(cKey);
+							creatorDidByContentKey.delete(cKey);
+						}
+					}
+				}
 			}
 		};
 
@@ -1002,11 +1025,17 @@ export async function repairCanonicalDids(opts: {
 				items?: Array<Record<string, unknown>>;
 				[key: string]: unknown;
 			}>(indexPath);
-			// Recheck ownership after the remote lookups while holding the catalog lock.
+			// Recheck ownership and fallback index after remote lookups while holding the catalog lock.
+			canonicalBrandedByTitleArtist.clear();
 			for (const source of [freshCatalog, freshIndex]) {
 				if (!Array.isArray(source?.items)) continue;
 				for (const row of source.items) {
 					if (row && typeof row === 'object') harvestRow(row);
+				}
+			}
+			if (Array.isArray(freshIndex?.items)) {
+				for (const row of freshIndex.items) {
+					if (row && typeof row === 'object') recordCanonicalBrandedFallback(row);
 				}
 			}
 			if (freshCatalog && Array.isArray(freshCatalog.items)) {
@@ -1031,10 +1060,26 @@ export async function repairCanonicalDids(opts: {
 									mediaDidsUpgraded += 1;
 									itemChanged = true;
 								}
-								if (fallback.creatorDid && (!item.creatorDid || isLegacyProdDid(item.creatorDid))) {
-									item.creatorDid = fallback.creatorDid;
-									if (item.creatorDid) creatorDidsUpgraded += 1;
-									itemChanged = true;
+								const targetContentKey = didEquivalenceKey(fallback.contentDid);
+								if (
+									kind !== 'bumper' &&
+									fallback.creatorDid &&
+									(!targetContentKey || !conflictingCreators.has(targetContentKey))
+								) {
+									const existingCreator =
+										typeof item.creatorDid === 'string' ? item.creatorDid.trim() : '';
+									if (!existingCreator) {
+										item.creatorDid = fallback.creatorDid;
+										creatorDidsBackfilled += 1;
+										itemChanged = true;
+									} else if (
+										isLegacyProdDid(existingCreator) &&
+										areWebvhDidsEquivalent(existingCreator, fallback.creatorDid)
+									) {
+										item.creatorDid = fallback.creatorDid;
+										creatorDidsUpgraded += 1;
+										itemChanged = true;
+									}
 								}
 							}
 						}
