@@ -326,4 +326,223 @@ describe('catalog-self-repair', () => {
 			expect.arrayContaining(['c1', 'c2'])
 		);
 	});
+
+	it('upgrades a legacy unbranded CID via an unambiguous canonical branded (title, artist) match but skips ambiguous ones', async () => {
+		const outDir = mkdtempSync(join(tmpdir(), 'studio-branded-fallback-'));
+		tempDirs.push(outDir);
+		const cache = join(outDir, 'showrunner-cache');
+		mkdirSync(cache);
+		const legacySweet = 'did:webvh:prod.ocmeregistry.com:content:upload-QmLegacySweetTea';
+		const canonSweet =
+			'did:webvh:QmaYjdEwoZPt5QDxQDYDWLneb4xYYbxGZw3SBrHRHxz2on:did.ocmeregistry.com:content:upload-QmPX6Xw16zaJJzVziEzD9SdPbMNMg1QCyMaCCyfLmeUbNU';
+		const canonSweetMedia =
+			'did:webvh:QmdTmbnLZhDT1kxtHWcobAD3TWDx651F3R8kmW9UhGgQwG:did.ocmeregistry.com:media:upload-QmXDDahbxXGQBw9iMBLjLr5WH4o6nU4Jjde2Z89fq6i12U';
+		const canonSweetCreator =
+			'did:webvh:QmXeZwrJ8GyCubDZFv9pxcNMGE4s2u7CAgPu2p5hYdTFpj:did.ocmeregistry.com:creator:000000002e1fd6c3';
+		const legacyAmbig = 'did:webvh:prod.ocmeregistry.com:content:upload-QmLegacyAmbig';
+		const canonAmbig1 = `did:webvh:${makeScid('ambig-content-1')}:did.ocmeregistry.com:content:upload-QmAmbig1`;
+		const canonAmbig2 = `did:webvh:${makeScid('ambig-content-2')}:did.ocmeregistry.com:content:upload-QmAmbig2`;
+
+		writeFileSync(
+			join(outDir, 'catalog-v2.json'),
+			JSON.stringify({
+				items: [
+					{
+						id: 'drive-sweet',
+						kind: 'clip',
+						title: 'Sweet Tea And Eggnog',
+						artist: 'Hillbilly Hellfire',
+						contentDid: legacySweet,
+						mediaDid: '',
+						creatorDid: ''
+					},
+					{
+						id: 'drive-ambig',
+						kind: 'clip',
+						title: 'Duplicate Song',
+						artist: 'Same Artist',
+						contentDid: legacyAmbig,
+						mediaDid: '',
+						creatorDid: ''
+					}
+				]
+			})
+		);
+		writeFileSync(
+			join(cache, 'library-index.json'),
+			JSON.stringify({
+				items: [
+					{
+						key: 'sweet-branded',
+						title: 'Sweet Tea And Eggnog (Branded)',
+						creatorName: 'Hillbilly Hellfire',
+						contentDid: canonSweet,
+						mediaDid: canonSweetMedia,
+						creatorDid: canonSweetCreator
+					},
+					{
+						key: 'ambig-1',
+						title: 'Duplicate Song (Branded)',
+						creatorName: 'Same Artist',
+						contentDid: canonAmbig1
+					},
+					{
+						key: 'ambig-2',
+						title: 'Duplicate Song (Branded)',
+						creatorName: 'Same Artist',
+						contentDid: canonAmbig2
+					}
+				]
+			})
+		);
+
+		const res = await repairCanonicalDids({ outDir, localOnly: true, force: true });
+		expect(res.ok).toBe(true);
+		expect(res.creatorDidsBackfilled).toBe(1);
+		expect(res.creatorDidsUpgraded).toBe(0);
+		const saved = JSON.parse(readFileSync(join(outDir, 'catalog-v2.json'), 'utf8')) as {
+			items: Array<Record<string, string>>;
+		};
+		const sweet = saved.items.find((i) => i.id === 'drive-sweet')!;
+		expect(sweet.contentDid).toBe(canonSweet);
+		expect(sweet.mediaDid).toBe(canonSweetMedia);
+		expect(sweet.creatorDid).toBe(canonSweetCreator);
+
+		const ambig = saved.items.find((i) => i.id === 'drive-ambig')!;
+		expect(ambig.contentDid).toBe(legacyAmbig);
+	});
+
+	it('rejects non-prod, wrong-entity-type, bumper-creator, and non-equivalent creator DIDs in branded title/artist fallback', async () => {
+		const outDir = mkdtempSync(join(tmpdir(), 'studio-branded-fallback-isolation-'));
+		tempDirs.push(outDir);
+		const cache = join(outDir, 'showrunner-cache');
+		mkdirSync(cache);
+
+		const legacyDevTarget = 'did:webvh:prod.ocmeregistry.com:content:upload-QmLegacyDevTarget';
+		const legacyLocalTarget = 'did:webvh:prod.ocmeregistry.com:content:upload-QmLegacyLocalTarget';
+		const legacyWrongEntity = 'did:webvh:prod.ocmeregistry.com:content:upload-QmLegacyWrongEntity';
+		const legacyBumper = 'did:webvh:prod.ocmeregistry.com:content:upload-QmLegacyBumper';
+		const legacyOtherCreator = 'did:webvh:prod.ocmeregistry.com:content:upload-QmLegacyOtherCreator';
+		const existingLegacyCreator = 'did:webvh:prod.ocmeregistry.com:creator:original-owner';
+
+		const devScidContent = `did:webvh:${makeScid('dev-content')}:dev.ocmeregistry.com:content:upload-QmDev`;
+		const localScidContent = `did:webvh:${makeScid('local-content')}:local-did.ocmeregistry.com:content:upload-QmLocal`;
+		const wrongEntityContent = `did:webvh:${makeScid('wrong-entity')}:did.ocmeregistry.com:media:upload-QmNotContent`;
+		const prodBumperContent = `did:webvh:${makeScid('prod-bumper-content')}:did.ocmeregistry.com:content:upload-QmBumper`;
+		const prodBumperCreator = `did:webvh:${makeScid('prod-bumper-creator')}:did.ocmeregistry.com:creator:bumper-creator`;
+		const prodOtherContent = `did:webvh:${makeScid('prod-other-content')}:did.ocmeregistry.com:content:upload-QmOther`;
+		const prodOtherWrongMedia = `did:webvh:${makeScid('prod-other-wrong-media')}:did.ocmeregistry.com:content:upload-QmNotMedia`;
+		const prodOtherCreator = `did:webvh:${makeScid('prod-other-creator')}:did.ocmeregistry.com:creator:different-owner`;
+
+		writeFileSync(
+			join(outDir, 'catalog-v2.json'),
+			JSON.stringify({
+				items: [
+					{
+						id: 'prod-vs-dev',
+						kind: 'clip',
+						title: 'Dev Plane Song',
+						artist: 'Dev Artist',
+						contentDid: legacyDevTarget,
+						mediaDid: '',
+						creatorDid: ''
+					},
+					{
+						id: 'prod-vs-local',
+						kind: 'clip',
+						title: 'Local Plane Song',
+						artist: 'Local Artist',
+						contentDid: legacyLocalTarget,
+						mediaDid: '',
+						creatorDid: ''
+					},
+					{
+						id: 'wrong-entity',
+						kind: 'clip',
+						title: 'Wrong Entity Song',
+						artist: 'Entity Artist',
+						contentDid: legacyWrongEntity,
+						mediaDid: '',
+						creatorDid: ''
+					},
+					{
+						id: 'bumper-item',
+						kind: 'bumper',
+						title: 'Station Bumper One',
+						artist: 'Station Host',
+						contentDid: legacyBumper,
+						mediaDid: '',
+						creatorDid: ''
+					},
+					{
+						id: 'preserve-creator',
+						kind: 'clip',
+						title: 'Existing Owner Track',
+						artist: 'Owner Band',
+						contentDid: legacyOtherCreator,
+						mediaDid: '',
+						creatorDid: existingLegacyCreator
+					}
+				]
+			})
+		);
+		writeFileSync(
+			join(cache, 'library-index.json'),
+			JSON.stringify({
+				items: [
+					{
+						key: 'dev-row',
+						title: 'Dev Plane Song (Branded)',
+						creatorName: 'Dev Artist',
+						contentDid: devScidContent
+					},
+					{
+						key: 'local-row',
+						title: 'Local Plane Song (Branded)',
+						creatorName: 'Local Artist',
+						contentDid: localScidContent
+					},
+					{
+						key: 'wrong-entity-row',
+						title: 'Wrong Entity Song (Branded)',
+						creatorName: 'Entity Artist',
+						contentDid: wrongEntityContent
+					},
+					{
+						key: 'bumper-row',
+						title: 'Station Bumper One (Branded)',
+						creatorName: 'Station Host',
+						contentDid: prodBumperContent,
+						creatorDid: prodBumperCreator
+					},
+					{
+						key: 'other-owner-row',
+						title: 'Existing Owner Track (Branded)',
+						creatorName: 'Owner Band',
+						contentDid: prodOtherContent,
+						mediaDid: prodOtherWrongMedia,
+						creatorDid: prodOtherCreator
+					}
+				]
+			})
+		);
+
+		const res = await repairCanonicalDids({ outDir, localOnly: true, force: true });
+		expect(res.ok).toBe(true);
+		const saved = JSON.parse(readFileSync(join(outDir, 'catalog-v2.json'), 'utf8')) as {
+			items: Array<Record<string, string>>;
+		};
+		expect(saved.items.find((i) => i.id === 'prod-vs-dev')?.contentDid).toBe(legacyDevTarget);
+		expect(saved.items.find((i) => i.id === 'prod-vs-local')?.contentDid).toBe(legacyLocalTarget);
+		expect(saved.items.find((i) => i.id === 'wrong-entity')?.contentDid).toBe(legacyWrongEntity);
+		expect(saved.items.find((i) => i.id === 'bumper-item')).toMatchObject({
+			contentDid: prodBumperContent,
+			creatorDid: ''
+		});
+		expect(saved.items.find((i) => i.id === 'preserve-creator')).toMatchObject({
+			contentDid: prodOtherContent,
+			mediaDid: '',
+			creatorDid: existingLegacyCreator
+		});
+	});
 });

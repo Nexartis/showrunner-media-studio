@@ -6,11 +6,14 @@
 // `src/hooks.server.ts` so the desktop setup guide can inspect and recover
 // storage, Showrunner auth, and legacy catalog DIDs even before SQLite opens.
 
-import { spawnSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
+import { promisify } from 'node:util';
 import * as env from '$app/env/private';
 import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
+
+const execFileAsync = promisify(execFile);
 import { getAgentBackendPublicView } from '$lib/server/agent-os/agent-backend';
 import {
 	getLastCatalogRepair,
@@ -34,6 +37,7 @@ import {
 	reconnectNasStorageLocation
 } from '$lib/server/storage-locations';
 import {
+	getWorkingStorageDiagnostics,
 	getWorkingStorageLastErrorCode,
 	isWorkingStorageCheckTimedOut,
 	workingStorageAvailable,
@@ -79,6 +83,43 @@ interface ReadinessCheck {
 	autoRepairable?: boolean;
 }
 
+interface StorageSetupChecklistStep {
+	id: string;
+	label: string;
+	ok: boolean;
+	hint?: string;
+}
+
+interface ReadinessStorageSnapshot {
+	mode: 'custom_working_storage' | 'built_in_mac';
+	label: string;
+	kind: 'local' | 'external' | 'nas';
+	online: boolean;
+	status: 'online' | 'warming_up' | 'permission_required' | 'offline' | 'restart_pending';
+	totalBytes: number | null;
+	freeBytes: number | null;
+	usedBytes: number | null;
+	usedPercent: number | null;
+	mountedLocationsCount: number;
+	configuredLocationsCount: number;
+	restartRequired: boolean;
+	lastVerifiedAt: string | null;
+	setupChecklist: StorageSetupChecklistStep[];
+}
+
+interface ReadinessConfigSnapshot {
+	mediaEngineLabel: string;
+	mediaEngineOk: boolean;
+	showrunnerName: string | null;
+	showrunnerAccount: string | null;
+	showrunnerConnected: boolean;
+	codriveProvider: string | null;
+	codriveReady: boolean;
+	autopilotEnabled: boolean | null;
+	catalogHealthy: boolean;
+	catalogTotal: number;
+}
+
 interface ReadinessReport {
 	ok: true;
 	desktopRuntime: boolean;
@@ -87,6 +128,8 @@ interface ReadinessReport {
 	autoRepairableCount: number;
 	checkedAt: string;
 	checks: ReadinessCheck[];
+	storageSnapshot: ReadinessStorageSnapshot;
+	configSnapshot: ReadinessConfigSnapshot;
 }
 
 let cachedFfmpeg: {
@@ -95,54 +138,54 @@ let cachedFfmpeg: {
 	drawtext: boolean;
 } | null = null;
 
-function probeMediaEngine(): {
+async function probeMediaEngine(): Promise<{
 	available: boolean;
 	hardwareAcceleration: 'videotoolbox' | 'nvenc' | 'vaapi' | 'software' | 'unknown';
 	drawtext: boolean;
-} {
-	if (cachedFfmpeg) return cachedFfmpeg;
+}> {
+	if (cachedFfmpeg?.available) return cachedFfmpeg;
 	if (typeof process === 'undefined' || typeof process.platform !== 'string') {
 		return { available: false, hardwareAcceleration: 'unknown', drawtext: false };
 	}
 	const binary = process.env.MEDIA_STUDIO_FFMPEG_PATH?.trim() || 'ffmpeg';
 	try {
-		const encodersRes = spawnSync(binary, ['-hide_banner', '-encoders'], {
-			encoding: 'utf8',
-			timeout: 1500
-		});
-		const filtersRes = spawnSync(binary, ['-hide_banner', '-filters'], {
-			encoding: 'utf8',
-			timeout: 1500
-		});
-		const available = encodersRes.status === 0;
-		const encoders = available ? (encodersRes.stdout ?? '') : '';
-		const filters = filtersRes.status === 0 ? (filtersRes.stdout ?? '') : '';
+		const [encodersRes, filtersRes] = await Promise.all([
+			execFileAsync(binary, ['-hide_banner', '-encoders'], {
+				encoding: 'utf8',
+				timeout: 2500,
+				maxBuffer: 2 * 1024 * 1024
+			}),
+			execFileAsync(binary, ['-hide_banner', '-filters'], {
+				encoding: 'utf8',
+				timeout: 2500,
+				maxBuffer: 2 * 1024 * 1024
+			}).catch(() => ({ stdout: '' }))
+		]);
+		const encoders = encodersRes.stdout ?? '';
+		const filters = filtersRes.stdout ?? '';
 		const drawtext = /\bdrawtext\b/u.test(filters);
 		let hardwareAcceleration: 'videotoolbox' | 'nvenc' | 'vaapi' | 'software' | 'unknown' =
 			'unknown';
-		if (available) {
-			if (process.platform === 'darwin') {
-				hardwareAcceleration = /\bh264_videotoolbox\b/u.test(encoders)
-					? 'videotoolbox'
-					: 'software';
-			} else if (process.platform === 'linux') {
-				const vaapiDevice = process.env.MEDIA_STUDIO_VAAPI_DEVICE?.trim() || '/dev/dri/renderD128';
-				if (/\bh264_nvenc\b/u.test(encoders) && existsSync('/dev/nvidiactl')) {
-					hardwareAcceleration = 'nvenc';
-				} else if (/\bh264_vaapi\b/u.test(encoders) && existsSync(vaapiDevice)) {
-					hardwareAcceleration = 'vaapi';
-				} else {
-					hardwareAcceleration = 'software';
-				}
+		if (process.platform === 'darwin') {
+			hardwareAcceleration = /\bh264_videotoolbox\b/u.test(encoders) ? 'videotoolbox' : 'software';
+		} else if (process.platform === 'linux') {
+			const vaapiDevice = process.env.MEDIA_STUDIO_VAAPI_DEVICE?.trim() || '/dev/dri/renderD128';
+			if (/\bh264_nvenc\b/u.test(encoders) && existsSync('/dev/nvidiactl')) {
+				hardwareAcceleration = 'nvenc';
+			} else if (/\bh264_vaapi\b/u.test(encoders) && existsSync(vaapiDevice)) {
+				hardwareAcceleration = 'vaapi';
 			} else {
 				hardwareAcceleration = 'software';
 			}
+		} else {
+			hardwareAcceleration = 'software';
 		}
-		cachedFfmpeg = { available, hardwareAcceleration, drawtext };
+		cachedFfmpeg = { available: true, hardwareAcceleration, drawtext };
+		return cachedFfmpeg;
 	} catch {
-		cachedFfmpeg = { available: false, hardwareAcceleration: 'unknown', drawtext: false };
+		// Never permanently cache a transient failure (e.g. macOS Gatekeeper cold scan)
+		return { available: false, hardwareAcceleration: 'unknown', drawtext: false };
 	}
-	return cachedFfmpeg;
 }
 
 function runtimeMap(platformEnv?: Record<string, unknown>): Record<string, unknown> {
@@ -155,8 +198,8 @@ async function buildReadinessReport(platformEnv?: Record<string, unknown>): Prom
 	const desktopRuntime = runtime.MEDIA_STUDIO_DESKTOP_RUNTIME === '1';
 	const checks: ReadinessCheck[] = [];
 
-	// 1. Media engine (FFmpeg + drawtext + hardware encoder)
-	const ffmpeg = probeMediaEngine();
+	// 1. Media engine (FFmpeg + drawtext + hardware encoder — async non-blocking)
+	const ffmpeg = await probeMediaEngine();
 	const accelLabel =
 		ffmpeg.hardwareAcceleration === 'videotoolbox'
 			? 'Apple VideoToolbox'
@@ -191,6 +234,27 @@ async function buildReadinessReport(platformEnv?: Record<string, unknown>): Prom
 
 	// 2. Working storage
 	let storageOnline = true;
+	const wsDiag = getWorkingStorageDiagnostics();
+	let storageSnapshot: ReadinessStorageSnapshot = {
+		mode: 'built_in_mac',
+		label: 'Local workspace storage',
+		kind: 'local',
+		online: true,
+		status: 'online',
+		totalBytes: null,
+		freeBytes: null,
+		usedBytes: null,
+		usedPercent: null,
+		mountedLocationsCount: 0,
+		configuredLocationsCount: 0,
+		restartRequired: false,
+		lastVerifiedAt: wsDiag.lastVerifiedAt,
+		setupChecklist: [
+			{ id: 'volume', label: 'Storage volume mounted', ok: true },
+			{ id: 'permissions', label: 'File access verified', ok: true },
+			{ id: 'marker', label: 'Workspace ready', ok: true }
+		]
+	};
 	if (desktopRuntime) {
 		let ws: Awaited<ReturnType<typeof workingStorageStatus>> | null = null;
 		let wsError: string | null = null;
@@ -199,7 +263,7 @@ async function buildReadinessReport(platformEnv?: Record<string, unknown>): Prom
 			const mounts = await readMountTableAsync();
 			const [locList, status] = await Promise.all([
 				listStorageLocationStatusesAsync(mounts),
-				workingStorageStatus()
+				workingStorageStatus(mounts)
 			]);
 			locations = locList;
 			ws = status;
@@ -208,7 +272,31 @@ async function buildReadinessReport(platformEnv?: Record<string, unknown>): Prom
 			storageOnline = false;
 		}
 
+		const configuredLocationsCount = locations.filter((l) => l.enabled).length;
+		const mountedLocationsCount = locations.filter((l) => l.enabled && l.online).length;
+		const diagAfter = getWorkingStorageDiagnostics();
+
 		if (wsError) {
+			storageSnapshot = {
+				mode: 'custom_working_storage',
+				label: 'Working storage',
+				kind: 'local',
+				online: false,
+				status: 'offline',
+				totalBytes: null,
+				freeBytes: null,
+				usedBytes: null,
+				usedPercent: null,
+				mountedLocationsCount,
+				configuredLocationsCount,
+				restartRequired: false,
+				lastVerifiedAt: diagAfter.lastVerifiedAt,
+				setupChecklist: [
+					{ id: 'config', label: 'Storage configuration readable', ok: false, hint: wsError },
+					{ id: 'volume', label: 'Working storage mounted', ok: false },
+					{ id: 'marker', label: 'Workspace identity verified', ok: false }
+				]
+			};
 			checks.push({
 				id: 'working_storage',
 				title: 'Working storage',
@@ -222,18 +310,81 @@ async function buildReadinessReport(platformEnv?: Record<string, unknown>): Prom
 			const activeId = ws.activeId ?? ws.selectedId;
 			const loc = activeId ? locations.find((entry) => entry.id === activeId) : undefined;
 			storageOnline = ws.online;
+			const mountedButUnreadable = Boolean(loc?.online);
+			const timedOut = !ws.online && mountedButUnreadable && isWorkingStorageCheckTimedOut();
+			const errorCode = !ws.online && mountedButUnreadable ? getWorkingStorageLastErrorCode() : null;
+			const transientIo = Boolean(
+				errorCode &&
+					new Set(['EMFILE', 'ENFILE', 'EIO', 'ESTALE', 'EBUSY', 'EAGAIN', 'ETIMEDOUT']).has(
+						errorCode
+					)
+			);
+			const permissionDenied = Boolean(errorCode === 'EACCES' || errorCode === 'EPERM');
+			const isMac = typeof process !== 'undefined' && process.platform === 'darwin';
+
+			storageSnapshot = {
+				mode: 'custom_working_storage',
+				label: loc?.label ?? 'Selected working storage',
+				kind: loc?.kind ?? 'local',
+				online: ws.online,
+				status: ws.online
+					? ws.restartRequired
+						? 'restart_pending'
+						: 'online'
+					: timedOut || transientIo
+						? 'warming_up'
+						: mountedButUnreadable && isMac && permissionDenied
+							? 'permission_required'
+							: 'offline',
+				totalBytes: loc?.totalBytes ?? null,
+				freeBytes: loc?.freeBytes ?? null,
+				usedBytes: loc?.usedBytes ?? null,
+				usedPercent: loc?.usedPercent ?? null,
+				mountedLocationsCount,
+				configuredLocationsCount,
+				restartRequired: ws.restartRequired,
+				lastVerifiedAt: diagAfter.lastVerifiedAt,
+				setupChecklist: [
+					{
+						id: 'volume',
+						label: loc?.kind === 'nas' ? 'NAS share mounted in macOS' : 'Working drive mounted',
+						ok: Boolean(loc?.online),
+						...(!loc?.online
+							? { hint: 'Mount the drive in Finder or click Reconnect drive below.' }
+							: {})
+					},
+					{
+						id: 'permissions',
+						label: isMac ? 'macOS Network / Volume permission granted' : 'Read/write access verified',
+						ok: ws.online || (mountedButUnreadable && !permissionDenied && !timedOut),
+						...((permissionDenied || timedOut) && mountedButUnreadable
+							? {
+									hint: isMac
+										? 'Click Allow on the macOS network volume prompt (or enable Studio in System Settings → Privacy & Security → Files & Folders).'
+										: 'Verify read/write access to the mounted volume.'
+								}
+							: {})
+					},
+					{
+						id: 'marker',
+						label: 'Studio workspace identity verified',
+						ok: ws.online,
+						...(!ws.online && mountedButUnreadable && !permissionDenied && !timedOut
+							? { hint: 'Re-select the working drive in Storage settings to confirm the workspace marker.' }
+							: {})
+					},
+					{
+						id: 'resilience',
+						label: 'Persistent master hash cache & auto-retry active',
+						ok: ws.online && !ws.restartRequired,
+						...(ws.restartRequired
+							? { hint: 'Restart Studio once to activate your newly chosen working storage.' }
+							: {})
+					}
+				]
+			};
+
 			if (!ws.online) {
-				const mountedButUnreadable = Boolean(loc?.online);
-				const timedOut = mountedButUnreadable && isWorkingStorageCheckTimedOut();
-				const errorCode = mountedButUnreadable ? getWorkingStorageLastErrorCode() : null;
-				const transientIo = Boolean(
-					errorCode &&
-						new Set(['EMFILE', 'ENFILE', 'EIO', 'ESTALE', 'EBUSY', 'EAGAIN', 'ETIMEDOUT']).has(
-							errorCode
-						)
-				);
-				const permissionDenied = Boolean(errorCode === 'EACCES' || errorCode === 'EPERM');
-				const isMac = typeof process !== 'undefined' && process.platform === 'darwin';
 				checks.push({
 					id: 'working_storage',
 					title: 'Working storage',
@@ -249,15 +400,14 @@ async function buildReadinessReport(platformEnv?: Record<string, unknown>): Prom
 									: `${loc!.label} is mounted, but the Studio workspace marker could not be verified.`
 								: `${loc?.label ?? 'Selected working storage'} is offline.`,
 					detail: timedOut
-						? `The drive is mounted, likely saturated by an active render, copy, or upload. It will clear automatically once the burst finishes. (${ws.activePath ?? loc!.path})`
+						? `The drive is mounted, likely saturated by an active render, copy, or macOS permission dialog. Studio will automatically retry and clear once ready.`
 						: transientIo
-							? `The share is mounted, but a transient I/O or open-file limit error (${errorCode}) interrupted verification — typically caused by another heavy backup or scan sharing the same SMB session. Pause concurrent NAS jobs and click Re-check all. (${ws.activePath ?? loc!.path})`
+							? `The share is mounted, but a transient I/O or open-file limit error (${errorCode}) interrupted verification — typically caused by another heavy backup or scan sharing the same SMB session. Studio will retry automatically.`
 							: mountedButUnreadable
 								? isMac && permissionDenied
-									? `Click Allow on the macOS prompt for Showrunner Media Studio to access network or removable volumes (or enable it under System Settings → Privacy & Security → Files & Folders), then click Re-check all. (${ws.activePath ?? loc!.path})`
-									: `Verify read/write access and the workspace marker inside ${ws.activePath ?? loc!.path}, then click Re-check all.`
-								: (ws.activePath ??
-									'Reconnect the drive or NAS share so media reads and renders can resume.'),
+									? `Click Allow on the macOS prompt for Showrunner Media Studio to access network or removable volumes (or enable it under System Settings → Privacy & Security → Files & Folders), then click Re-check all.`
+									: `Verify read/write access and the workspace marker on ${loc?.label ?? 'working storage'}, then click Re-check all.`
+								: 'Reconnect the drive or NAS share so media reads and renders can resume.',
 					action:
 						!mountedButUnreadable && loc && loc.kind === 'nas' && loc.smbUrl
 							? { kind: 'reconnect_storage', label: 'Reconnect drive', storageId: loc.id }
@@ -282,14 +432,39 @@ async function buildReadinessReport(platformEnv?: Record<string, unknown>): Prom
 					title: 'Working storage',
 					required: true,
 					status: 'ok',
-					summary: `${loc?.label ?? 'Working storage'} is online.`,
-					detail: ws.activePath ?? undefined
+					summary: `${loc?.label ?? 'Working storage'} is online.`
 				});
 			}
 		} else {
 			const hasExternal = locations.some(
 				(entry) => entry.enabled && (entry.kind === 'nas' || entry.kind === 'external')
 			);
+			storageSnapshot = {
+				mode: 'built_in_mac',
+				label: 'Built-in Mac storage',
+				kind: 'local',
+				online: true,
+				status: 'online',
+				totalBytes: null,
+				freeBytes: null,
+				usedBytes: null,
+				usedPercent: null,
+				mountedLocationsCount,
+				configuredLocationsCount,
+				restartRequired: false,
+				lastVerifiedAt: diagAfter.lastVerifiedAt,
+				setupChecklist: [
+					{ id: 'volume', label: 'Built-in Mac storage active', ok: true },
+					{
+						id: 'external',
+						label: 'Dedicated NAS or external drive configured',
+						ok: hasExternal,
+						...(!hasExternal
+							? { hint: 'Recommended before staging large HD/4K broadcast libraries.' }
+							: {})
+					}
+				]
+			};
 			checks.push({
 				id: 'working_storage',
 				title: 'Working storage',
@@ -352,6 +527,7 @@ async function buildReadinessReport(platformEnv?: Record<string, unknown>): Prom
 	}
 
 	// 4. Catalog cloud links & creator metadata health
+	let catalogTotal = 0;
 	if (!storageOnline) {
 		checks.push({
 			id: 'catalog_health',
@@ -362,7 +538,8 @@ async function buildReadinessReport(platformEnv?: Record<string, unknown>): Prom
 		});
 	} else {
 		const outDir = resolveShowCompilerOutDir(runtime);
-		const health = inspectCatalogHealth(outDir);
+		const health = inspectCatalogHealth(outDir, { checkDiskExistence: false });
+		catalogTotal = health.catalogTotal;
 		const lastRepair = getLastCatalogRepair(outDir);
 		const recentlyRepaired = Boolean(
 			lastRepair &&
@@ -460,6 +637,19 @@ async function buildReadinessReport(platformEnv?: Record<string, unknown>): Prom
 	const autoRepairableCount = checks.filter(
 		(check) => check.status !== 'ok' && check.autoRepairable === true
 	).length;
+	const catalogCheck = checks.find((c) => c.id === 'catalog_health');
+	const configSnapshot: ReadinessConfigSnapshot = {
+		mediaEngineLabel: ffmpeg.available ? `FFmpeg · ${accelLabel}` : 'FFmpeg unavailable',
+		mediaEngineOk: ffmpeg.available && ffmpeg.drawtext,
+		showrunnerName: pub.connected ? (pub.showrunnerName || pub.showrunnerBaseUrl || 'Showrunner') : null,
+		showrunnerAccount: pub.connected ? (pub.email ?? null) : null,
+		showrunnerConnected: Boolean(pub.connected && !pub.needsReconnect),
+		codriveProvider: backend.ready ? backend.provider : null,
+		codriveReady: backend.ready,
+		autopilotEnabled,
+		catalogHealthy: catalogCheck?.status === 'ok',
+		catalogTotal
+	};
 
 	return {
 		ok: true,
@@ -468,7 +658,9 @@ async function buildReadinessReport(platformEnv?: Record<string, unknown>): Prom
 		needsAttentionCount,
 		autoRepairableCount,
 		checkedAt: new Date().toISOString(),
-		checks
+		checks,
+		storageSnapshot,
+		configSnapshot
 	};
 }
 

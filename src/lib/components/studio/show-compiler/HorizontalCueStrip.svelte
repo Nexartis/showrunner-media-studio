@@ -385,7 +385,11 @@
 							{item?.title || item?.name || cue.id}
 						</strong>
 						<span class="card-artist">
-							{item?.creatorName || item?.artist || (cue.kind === 'bumper' ? 'Station Bumper' : 'Unknown creator')}
+							{#if !item}
+								Missing from library
+							{:else}
+								{item.creatorName || item.artist || (cue.kind === 'bumper' ? 'Station Bumper' : 'Unknown creator')}
+							{/if}
 							{#if zoom >= 1.25 && item?.genre} · {item.genre}{/if}
 							{#if zoom >= 1.5 && item?.bpm} · {item.bpm} BPM{/if}
 						</span>

@@ -10,6 +10,7 @@
 	import StudioWorkspace from './StudioWorkspace.svelte';
 	import MetadataCorrectionsDrawer from './show-compiler/MetadataCorrectionsDrawer.svelte';
 	import CompilationInsightsPanel from './show-compiler/CompilationInsightsPanel.svelte';
+	import CompilationBuilderStudio from './show-compiler/CompilationBuilderStudio.svelte';
 	import ConceptArchitectDrawer from './show-compiler/ConceptArchitectDrawer.svelte';
 	import ShowCompilerModals, {
 		type ActiveCompilerModal
@@ -78,7 +79,7 @@
 		resolveBoundaryTransition
 	} from '$lib/show-compiler/transition-templates';
 
-	type SubView = 'order' | 'bumper' | 'review';
+	type SubView = 'order' | 'builder' | 'bumper' | 'review';
 	type LibrarySource =
 		'local' | 'recent_30d' | 'bumpers' | 'external_drive' | 'published' | 'private' | 'cached';
 	type PlayerSource = 'playlist' | 'review' | 'rendered';
@@ -1634,9 +1635,19 @@
 			return;
 		}
 		const sameIndex = playerIndex === index;
-		const nextItem = catalogById.get(activeItems[index]?.id ?? '');
-		videoError = '';
+		const cueId = activeItems[index]?.id ?? '';
+		const nextItem = catalogById.get(cueId);
 		playerIndex = index;
+		if (!nextItem) {
+			playerCurrentTime = 0;
+			playerDuration = 0;
+			pendingAutoplay = false;
+			videoError =
+				'This clip is missing from the synced local library — approve & sync it in Brand & Label, or remove it from the running order.';
+			scrollActiveRowIntoView('[data-oaei-target="compiler-cue-row"].active');
+			return;
+		}
+		videoError = '';
 		if (sameIndex && !wasAuditioning) {
 			if (videoEl) {
 				if (videoEl.paused) {
@@ -3547,6 +3558,7 @@
 		label="Show Compiler modes"
 		tabs={[
 			{ id: 'order', label: 'Running Order' },
+			{ id: 'builder', label: 'Source Builder' },
 			{ id: 'bumper', label: 'AI Bumper' },
 			{ id: 'review', label: 'Clip Review' }
 		]}
@@ -3887,7 +3899,21 @@
 		</div>
 	{/if}
 
-	{#if subView === 'bumper'}
+	{#if subView === 'builder'}
+		<div class="subview-body">
+			<CompilationBuilderStudio
+				{comps}
+				onStatus={(msg, tone) => setStatus(msg, tone === 'err' ? 'error' : (tone ?? 'info'))}
+				onMaterialized={(compId) => {
+					void loadAll().then(() => {
+						activeCompId = compId;
+						subView = 'order';
+						onNavigateStation?.('compiler', { tab: 'order' });
+					});
+				}}
+			/>
+		</div>
+	{:else if subView === 'bumper'}
 		<div class="subview-body">
 			<StudioWorkspace
 				embedded={true}
@@ -5114,7 +5140,11 @@
 													</span>
 												</span>
 												<span class="cue-sub">
-													{item?.creatorName || item?.artist || 'Unknown creator'}
+													{#if !item}
+														Missing from library · approve in Brand &amp; Label or remove
+													{:else}
+														{item.creatorName || item.artist || 'Unknown creator'}
+													{/if}
 													{#if item?.genre}
 														· {item.genre}{/if}
 													{#if corr?.review?.state === 'sent_back'}

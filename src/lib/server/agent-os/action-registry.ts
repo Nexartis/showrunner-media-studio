@@ -1615,24 +1615,43 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 					}
 				}
 
+				const nextTitle = args.title ?? current.label.title;
+				const nextArtist = args.artist ?? current.label.artist;
+				const nextTemplate = args.template ?? current.label.template ?? 'collection-standard';
+				const nextTags = args.contentTags ?? current.contentTags;
+				const renderKeyChanged =
+					nextTitle.trim() !== current.label.title.trim() ||
+					nextArtist.trim() !== current.label.artist.trim() ||
+					normalizedHandle !== current.label.handle ||
+					platform !== (current.label.platform || 'X') ||
+					nextTemplate !== (current.label.template ?? 'collection-standard') ||
+					JSON.stringify([...nextTags].sort()) !== JSON.stringify([...current.contentTags].sort());
+
+				const effectiveDecision =
+					renderKeyChanged && (args.decision === undefined || args.decision === 'approved') && current.decision === 'approved'
+						? 'pending'
+						: (args.decision ?? current.decision);
 				const saved = saveBrandingReview(runtimeEnv, {
 					sourceSha256: current.sourceSha256,
 					sourcePath: current.filePath,
-					title: args.title ?? current.label.title,
-					artist: args.artist ?? current.label.artist,
+					title: nextTitle,
+					artist: nextArtist,
 					handle: normalizedHandle,
 					platform,
-					template: args.template ?? current.label.template ?? 'collection-standard',
+					template: nextTemplate,
 					...(args.isPremiere !== undefined ? { isPremiere: args.isPremiere } : {}),
 					...(args.contentTags !== undefined ? { contentTags: args.contentTags } : {}),
 					...(args.dismissedFlags !== undefined ? { dismissedFlags: args.dismissedFlags } : {}),
-					decision: args.decision ?? current.decision,
+					...(effectiveDecision === 'approved' && !renderKeyChanged && current.renderId
+						? { reviewedRender: current.renderId }
+						: {}),
+					decision: effectiveDecision,
 					note: args.note ?? current.note,
 					reviewerName: agentLabel,
 					expectedUpdatedAt: current.updatedAt
 				});
 
-				if (saved.decision === 'approved') {
+				if (saved.decision === 'approved' && saved.approvedRender) {
 					getShowrunnerAutopilot().scheduleBrandedUploadSync();
 				}
 
@@ -3144,6 +3163,11 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 			timeoutMs: 3_600_000,
 			schema: z.object({
 				scope: z.enum(['showrunner_cloud', 'on_disk', 'all']).optional().default('showrunner_cloud'),
+				sortOrder: z
+					.enum(['chronological_asc', 'newest_first', 'shortest_first'])
+					.optional()
+					.describe('chronological_asc prioritizes musicvideoshow.ai oldest-to-newest historical catalog'),
+				sourceFilter: z.string().max(120).optional().describe('Optional source substring filter, e.g. musicvideoshow.ai'),
 				limit: z.number().int().min(1).max(300).optional().default(20),
 				concurrency: z.number().int().min(1).max(4).optional().default(2),
 				includeWhisper: z.boolean().optional().default(true),
@@ -3487,7 +3511,7 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 					method: 'PUT',
 					body: JSON.stringify({
 						revision: state.revision,
-						comps: state.comps.map((c) => (c.id === args.compId ? updatedComp : c))
+						updates: [{ before: comp, after: updatedComp }]
 					})
 				});
 				ctx.hub.dispatchUiCommand({
@@ -3675,49 +3699,41 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 					if (!args.compId || !args.title) {
 						throw new Error('compId and title are required to rename a compilation.');
 					}
-					if (!state.comps.some((c) => c.id === args.compId)) {
+					const targetComp = state.comps.find((c) => c.id === args.compId);
+					if (!targetComp) {
 						throw new Error(`Compilation ${args.compId} not found.`);
 					}
+					const updatedComp = {
+						...targetComp,
+						name: args.title,
+						title: args.title,
+						...(args.targetMinutes !== undefined ? { targetMinutes: args.targetMinutes } : {})
+					};
 					data = await callCompilerEngine(ctx, 'state', {
 						method: 'PUT',
 						body: JSON.stringify({
 							revision: state.revision,
-							comps: state.comps.map((c) =>
-								c.id === args.compId
-									? {
-											...c,
-											name: args.title,
-											title: args.title,
-											...(args.targetMinutes !== undefined
-												? { targetMinutes: args.targetMinutes }
-												: {})
-										}
-									: c
-							)
+							updates: [{ before: targetComp, after: updatedComp }]
 						})
 					});
 				} else {
 					if (!args.compId || (args.targetMinutes === undefined && !args.title)) {
 						throw new Error('compId and targetMinutes (or title) are required.');
 					}
-					if (!state.comps.some((c) => c.id === args.compId)) {
+					const targetComp = state.comps.find((c) => c.id === args.compId);
+					if (!targetComp) {
 						throw new Error(`Compilation ${args.compId} not found.`);
 					}
+					const updatedComp = {
+						...targetComp,
+						...(args.targetMinutes !== undefined ? { targetMinutes: args.targetMinutes } : {}),
+						...(args.title ? { name: args.title, title: args.title } : {})
+					};
 					data = await callCompilerEngine(ctx, 'state', {
 						method: 'PUT',
 						body: JSON.stringify({
 							revision: state.revision,
-							comps: state.comps.map((c) =>
-								c.id === args.compId
-									? {
-											...c,
-											...(args.targetMinutes !== undefined
-												? { targetMinutes: args.targetMinutes }
-												: {}),
-											...(args.title ? { name: args.title, title: args.title } : {})
-										}
-									: c
-							)
+							updates: [{ before: targetComp, after: updatedComp }]
 						})
 					});
 				}
@@ -3794,6 +3810,7 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 			description:
 				'Sync newly approved/branded local intake videos into the Show Compiler catalog (`POST /sync-local`), and optionally refresh the unified Contextual Catalog Store (`POST /contextual-catalog/sync`).',
 			authorityTier: 'codrive_safe',
+			timeoutMs: 120_000,
 			drivesUi: true,
 			spotlightTarget: () => ({
 				target: 'station-compiler',
@@ -4059,7 +4076,7 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 					method: 'PUT',
 					body: JSON.stringify({
 						revision: state.revision,
-						comps: state.comps.map((c) => (c.id === args.compId ? nextComp : c))
+						updates: [{ before: comp, after: nextComp }]
 					})
 				});
 				ctx.hub.dispatchUiCommand({
@@ -4392,6 +4409,123 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 		}),
 
 		makeAction({
+			name: 'compiler_builder_pool',
+			family: 'compiler',
+			description:
+				'Read, update, or evaluate the shared Compilation Builder Source Pool (live playability, Brand & Label approval, Whisper/Visual v2 deep-analysis coverage, safety/explicitness, upload date window, creator/mood/trailer exclusions, and required formats). Syncs live with the Studio Builder UI in Co-Drive mode.',
+			authorityTier: 'codrive_safe',
+			drivesUi: true,
+			timeoutMs: 60_000,
+			spotlightTarget: () => ({
+				target: 'compiler-builder-studio',
+				caption: 'Compilation Builder & Source Pool'
+			}),
+			schema: z.object({
+				action: z.enum(['get', 'update', 'evaluate']).optional().default('evaluate'),
+				persistConfig: z.boolean().optional().default(false),
+				refreshCatalog: z.boolean().optional().default(false),
+				onlyPlayableOnDisk: z.boolean().optional(),
+				requireApproved: z.boolean().optional(),
+				requireDeepAnalyzed: z.boolean().optional(),
+				sourceIds: z.array(z.string().max(120)).max(24).optional(),
+				uploadedAfter: z.string().max(48).nullable().optional(),
+				uploadedBefore: z.string().max(48).nullable().optional(),
+				explicitMax: z.enum(['clean', 'mild', 'all']).optional(),
+				excludeTrailers: z.boolean().optional(),
+				excludeMoods: z.array(z.string().max(48)).max(24).optional(),
+				excludeTags: z.array(z.string().max(48)).max(24).optional(),
+				excludeCreators: z.array(z.string().max(120)).max(40).optional(),
+				requiredFormats: z.record(z.string(), z.number().int().min(1).max(12)).optional(),
+				mustIncludeIds: z.array(z.string().max(240)).max(40).optional(),
+				hideSourceLocations: z.boolean().optional(),
+				excludeCompIds: z.union([z.literal('all_existing'), z.array(z.string().regex(/^comp-\d{2}$/u))]).optional(),
+				includeRemoteCandidates: z.boolean().optional().default(true),
+				limit: z.number().int().min(1).max(200).optional().default(60)
+			}),
+			async execute(args, ctx) {
+				if (args.action === 'get') {
+					const data = await callCompilerEngine<Record<string, any>>(ctx, 'builder-config');
+					return {
+						layer1: `Loaded shared Builder Pool config (onlyPlayableOnDisk=${data.config?.onlyPlayableOnDisk}, explicitMax=${data.config?.explicitMax}, excludeTrailers=${data.config?.excludeTrailers}).`,
+						data
+					};
+				}
+				if (args.action === 'update') {
+					const data = await callCompilerEngine<Record<string, any>>(ctx, 'builder-config', {
+						method: 'PUT',
+						body: JSON.stringify(args)
+					});
+					ctx.hub.dispatchUiCommand({
+						agentId: ctx.agentId,
+						agentLabel: ctx.agentLabel,
+						type: 'refresh_station',
+						payload: { station: 'compiler' }
+					});
+					return {
+						layer1: `Updated shared Builder Pool config (onlyPlayableOnDisk=${data.config?.onlyPlayableOnDisk}, explicitMax=${data.config?.explicitMax}, excludeCreators=${(data.config?.excludeCreators ?? []).join(', ') || 'none'}).`,
+						data
+					};
+				}
+				const data = await callCompilerEngine<Record<string, any>>(ctx, 'builder-pool', {
+					method: 'POST',
+					body: JSON.stringify(args)
+				});
+				if (args.persistConfig) {
+					ctx.hub.dispatchUiCommand({
+						agentId: ctx.agentId,
+						agentLabel: ctx.agentLabel,
+						type: 'refresh_station',
+						payload: { station: 'compiler' }
+					});
+				}
+				const eligibleList = Array.isArray(data.eligible) ? data.eligible.slice(0, args.limit) : [];
+				const remoteList = Array.isArray(data.remoteEligible) ? data.remoteEligible.slice(0, 25) : [];
+				return {
+					layer1: `Builder Pool: ${data.eligibleCount ?? 0} playable eligible (${data.deepCoverage?.deepAnalyzed ?? 0} deep-analyzed, ${data.deepCoverage?.withTranscript ?? 0} with Whisper transcript), ${data.remoteEligibleCount ?? 0} remote candidates; excluded: ${JSON.stringify(data.excludedCounts ?? {})}.`,
+					data: {
+						config: data.config,
+						eligibleCount: data.eligibleCount,
+						remoteEligibleCount: data.remoteEligibleCount,
+						deepCoverage: data.deepCoverage,
+						excludedCounts: data.excludedCounts,
+						excludedSample: data.excludedSample,
+						sourcesBreakdown: data.sourcesBreakdown,
+						eligible: eligibleList.map((i: any) => ({
+							key: i.key,
+							localCatalogId: i.localCatalogId,
+							contentDid: i.contentDid,
+							title: i.title,
+							creatorName: i.creatorName,
+							format: i.format,
+							durationSeconds: i.durationSeconds,
+							uploadedAt: i.uploadedAt,
+							deepAnalyzed: i.deepAnalyzed,
+							hasTranscript: i.hasTranscript,
+							explicitFlag: i.explicitFlag,
+							energyBand: i.energyBand,
+							bpm: i.bpm,
+							moods: i.moods,
+							themes: i.themes,
+							seasons: i.seasons,
+							custodyStatus: i.custody?.status ?? null
+						})),
+						remoteEligible: remoteList.map((i: any) => ({
+							key: i.key,
+							contentDid: i.contentDid,
+							title: i.title,
+							creatorName: i.creatorName,
+							format: i.format,
+							durationSeconds: i.durationSeconds,
+							uploadedAt: i.uploadedAt,
+							primarySourceName: i.primarySourceName,
+							deepAnalyzed: i.deepAnalyzed
+						}))
+					}
+				};
+			}
+		}),
+
+		makeAction({
 			name: 'compiler_draft_from_concept',
 			family: 'compiler',
 			description:
@@ -4430,6 +4564,19 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 				excludeCompIds: z.array(z.string().regex(/^comp-\d{2}$/u)).optional(),
 				preferredThemes: z.array(z.string().max(48)).optional(),
 				preferredMoods: z.array(z.string().max(48)).optional(),
+				onlyPlayableOnDisk: z.boolean().optional(),
+				requireApproved: z.boolean().optional(),
+				requireDeepAnalyzed: z.boolean().optional(),
+				sourceIds: z.array(z.string().max(120)).optional(),
+				uploadedAfter: z.string().max(48).nullable().optional(),
+				uploadedBefore: z.string().max(48).nullable().optional(),
+				explicitMax: z.enum(['clean', 'mild', 'all']).optional(),
+				excludeTrailers: z.boolean().optional(),
+				excludeMoods: z.array(z.string().max(48)).optional(),
+				excludeTags: z.array(z.string().max(48)).optional(),
+				excludeCreators: z.array(z.string().max(120)).optional(),
+				requiredFormats: z.record(z.string(), z.number().int().min(1).max(12)).optional(),
+				mustIncludeIds: z.array(z.string().max(240)).optional(),
 				refreshCatalog: z.boolean().optional().default(false)
 			}),
 			async execute(args, ctx) {
@@ -4517,6 +4664,19 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 				restedMinDays: z.number().int().min(7).max(365).optional().default(30),
 				maxPerArtist: z.number().int().min(1).max(3).optional().default(1),
 				excludeCompIds: z.array(z.string().regex(/^comp-\d{2}$/u)).optional(),
+				onlyPlayableOnDisk: z.boolean().optional(),
+				requireApproved: z.boolean().optional(),
+				requireDeepAnalyzed: z.boolean().optional(),
+				sourceIds: z.array(z.string().max(120)).optional(),
+				uploadedAfter: z.string().max(48).nullable().optional(),
+				uploadedBefore: z.string().max(48).nullable().optional(),
+				explicitMax: z.enum(['clean', 'mild', 'all']).optional(),
+				excludeTrailers: z.boolean().optional(),
+				excludeMoods: z.array(z.string().max(48)).optional(),
+				excludeTags: z.array(z.string().max(48)).optional(),
+				excludeCreators: z.array(z.string().max(120)).optional(),
+				requiredFormats: z.record(z.string(), z.number().int().min(1).max(12)).optional(),
+				mustIncludeIds: z.array(z.string().max(240)).optional(),
 				challengersPerRound: z.number().int().min(3).max(12).optional().default(7),
 				maxAnalyzePerRound: z.number().int().min(2).max(20).optional().default(10)
 			}),
@@ -5707,7 +5867,7 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 									method: 'PUT',
 									body: JSON.stringify({
 										revision: state.revision,
-										comps: state.comps.map((c) => (c.id === args.compId ? { ...comp, items } : c))
+										updates: [{ before: comp, after: { ...comp, items } }]
 									})
 								});
 							}

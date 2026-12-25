@@ -8,7 +8,7 @@
 // Showrunner, deduplicates legacy index entries, and safely backfills blank
 // `creatorDid` fields only when the same content has an unambiguous creator binding.
 
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import {
@@ -208,10 +208,32 @@ async function readJsonFileSafe<T>(filePath: string): Promise<T | null> {
 	}
 }
 
-export function inspectCatalogHealth(outDir: string): CatalogHealthSnapshot {
+const catalogHealthCache = new Map<string, { sig: string; snapshot: CatalogHealthSnapshot }>();
+
+function fileStatSig(filePath: string): string {
+	try {
+		const st = statSync(filePath);
+		return `${st.size}:${st.mtimeMs}`;
+	} catch {
+		return 'missing';
+	}
+}
+
+export function inspectCatalogHealth(
+	outDir: string,
+	options: { checkDiskExistence?: boolean } = {}
+): CatalogHealthSnapshot {
+	const checkDiskExistence = options.checkDiskExistence !== false;
 	const root = resolve(outDir);
 	const catalogPath = join(root, 'catalog-v2.json');
 	const indexPath = join(root, 'showrunner-cache', 'library-index.json');
+	const statePath = join(root, 'state-v2.json');
+	const cacheKey = `${root}::${checkDiskExistence ? 'disk' : 'fast'}`;
+	const sig = `${fileStatSig(catalogPath)}|${fileStatSig(indexPath)}|${fileStatSig(statePath)}`;
+	const cached = catalogHealthCache.get(cacheKey);
+	if (cached && cached.sig === sig && !checkDiskExistence) {
+		return cached.snapshot;
+	}
 	const catalogExists = existsSync(catalogPath);
 	const catalog = readJsonFileSyncSafe<{ items?: Array<Record<string, unknown>> }>(catalogPath);
 	const index = readJsonFileSyncSafe<{ items?: Array<Record<string, unknown>> }>(indexPath);
@@ -249,7 +271,7 @@ export function inspectCatalogHealth(outDir: string): CatalogHealthSnapshot {
 			if (hasLegacyContent || hasLegacyMedia) {
 				activeCompLegacyDids += 1;
 			}
-			if (itemPath && !existsSync(itemPath)) {
+			if (checkDiskExistence && itemPath && !existsSync(itemPath)) {
 				activeCompMissingOnDisk += 1;
 				if (contentDid.startsWith('did:') || mediaDid.startsWith('did:')) {
 					activeCompCloudBackedMissing += 1;
@@ -273,7 +295,7 @@ export function inspectCatalogHealth(outDir: string): CatalogHealthSnapshot {
 		legacyIndexContentDids +
 		legacyIndexMediaDids;
 
-	return {
+	const snapshot: CatalogHealthSnapshot = {
 		catalogExists,
 		catalogTotal: catalogItems.length,
 		legacyContentDids,
@@ -289,6 +311,8 @@ export function inspectCatalogHealth(outDir: string): CatalogHealthSnapshot {
 		totalLegacyDids,
 		needsRepair: totalLegacyDids > 0 || missingCreatorDids > 0
 	};
+	catalogHealthCache.set(cacheKey, { sig, snapshot });
+	return snapshot;
 }
 
 function normalizeOrigin(raw: string): string {
@@ -647,6 +671,72 @@ export async function repairCanonicalDids(opts: {
 		const mediaByContentKey = new Map<string, CanonicalAssignmentRecord>();
 		const creatorDidByContentKey = new Map<string, string>();
 		const conflictingCreators = new Set<string>();
+		const canonicalBrandedByTitleArtist = new Map<
+			string,
+			{ contentDid: string; mediaDid?: string; creatorDid?: string } | 'ambiguous'
+		>();
+
+		const normalizeTitleArtistKey = (title: unknown, artist: unknown): string => {
+			const t = String(title ?? '')
+				.toLowerCase()
+				.replace(/\(\s*branded\s*\)/giu, '')
+				.replace(/[^a-z0-9]+/gu, '');
+			const a = String(artist ?? '')
+				.toLowerCase()
+				.replace(/[^a-z0-9]+/gu, '');
+			return t.length >= 4 && a.length >= 2 ? `${t}::${a}` : '';
+		};
+
+		const canonicalProdDidOf = (
+			did: unknown,
+			entityType: 'content' | 'media' | 'creator'
+		): string | undefined => {
+			if (typeof did !== 'string') return undefined;
+			const trimmed = did.trim();
+			if (!trimmed) return undefined;
+			const parsed = parseOcmeWebvhDid(trimmed);
+			if (
+				!parsed ||
+				!parsed.isScidFirst ||
+				parsed.domain !== CANONICAL_PROD_DID_DOMAIN ||
+				parsed.entityType !== entityType
+			) {
+				return undefined;
+			}
+			return trimmed;
+		};
+
+		const recordCanonicalBrandedFallback = (row: Record<string, unknown>) => {
+			const cd = canonicalProdDidOf(row.contentDid, 'content');
+			if (!cd) return;
+			const key = normalizeTitleArtistKey(row.title, row.creatorName ?? row.artist);
+			if (!key) return;
+			const md = canonicalProdDidOf(row.mediaDid, 'media');
+			const crd = canonicalProdDidOf(row.creatorDid, 'creator');
+			const existing = canonicalBrandedByTitleArtist.get(key);
+			if (!existing) {
+				canonicalBrandedByTitleArtist.set(key, {
+					contentDid: cd,
+					...(md ? { mediaDid: md } : {}),
+					...(crd ? { creatorDid: crd } : {})
+				});
+			} else if (existing !== 'ambiguous' && !areWebvhDidsEquivalent(existing.contentDid, cd)) {
+				canonicalBrandedByTitleArtist.set(key, 'ambiguous');
+			} else if (existing !== 'ambiguous') {
+				if (!existing.mediaDid && md) existing.mediaDid = md;
+				if (crd) {
+					if (!existing.creatorDid) existing.creatorDid = crd;
+					else if (!areWebvhDidsEquivalent(existing.creatorDid, crd)) {
+						existing.creatorDid = undefined;
+						const cKey = didEquivalenceKey(cd);
+						if (cKey) {
+							conflictingCreators.add(cKey);
+							creatorDidByContentKey.delete(cKey);
+						}
+					}
+				}
+			}
+		};
 
 		const recordCanonicalDid = (did: unknown) => {
 			if (typeof did !== 'string' || !did.trim()) return;
@@ -702,7 +792,10 @@ export async function repairCanonicalDids(opts: {
 			if (item && typeof item === 'object') harvestRow(item);
 		}
 		for (const entry of Array.isArray(initialIndex?.items) ? initialIndex.items : []) {
-			if (entry && typeof entry === 'object') harvestRow(entry);
+			if (entry && typeof entry === 'object') {
+				harvestRow(entry);
+				recordCanonicalBrandedFallback(entry);
+			}
 		}
 
 		// Phase B: remote read-only Showrunner lookups (never throws; never writes upstream).
@@ -932,11 +1025,17 @@ export async function repairCanonicalDids(opts: {
 				items?: Array<Record<string, unknown>>;
 				[key: string]: unknown;
 			}>(indexPath);
-			// Recheck ownership after the remote lookups while holding the catalog lock.
+			// Recheck ownership and fallback index after remote lookups while holding the catalog lock.
+			canonicalBrandedByTitleArtist.clear();
 			for (const source of [freshCatalog, freshIndex]) {
 				if (!Array.isArray(source?.items)) continue;
 				for (const row of source.items) {
 					if (row && typeof row === 'object') harvestRow(row);
+				}
+			}
+			if (Array.isArray(freshIndex?.items)) {
+				for (const row of freshIndex.items) {
+					if (row && typeof row === 'object') recordCanonicalBrandedFallback(row);
 				}
 			}
 			if (freshCatalog && Array.isArray(freshCatalog.items)) {
@@ -948,7 +1047,42 @@ export async function repairCanonicalDids(opts: {
 					const contentDid = typeof item.contentDid === 'string' ? item.contentDid.trim() : '';
 					if (contentDid) {
 						const cKey = didEquivalenceKey(contentDid);
-						const bestContent = preferScidDid(contentDid, canonicalByKey.get(cKey), true);
+						let bestContent = preferScidDid(contentDid, canonicalByKey.get(cKey), true);
+						if ((!bestContent || bestContent === contentDid) && isLegacyProdDid(contentDid)) {
+							// Fallback for legacy unbranded upload CIDs superseded by an unambiguous
+							// canonical SCID branded entry for the exact same (title, artist).
+							const taKey = normalizeTitleArtistKey(item.title, item.creatorName ?? item.artist);
+							const fallback = taKey ? canonicalBrandedByTitleArtist.get(taKey) : undefined;
+							if (fallback && fallback !== 'ambiguous') {
+								bestContent = fallback.contentDid;
+								if (fallback.mediaDid && (!item.mediaDid || isLegacyProdDid(item.mediaDid))) {
+									item.mediaDid = fallback.mediaDid;
+									mediaDidsUpgraded += 1;
+									itemChanged = true;
+								}
+								const targetContentKey = didEquivalenceKey(fallback.contentDid);
+								if (
+									kind !== 'bumper' &&
+									fallback.creatorDid &&
+									(!targetContentKey || !conflictingCreators.has(targetContentKey))
+								) {
+									const existingCreator =
+										typeof item.creatorDid === 'string' ? item.creatorDid.trim() : '';
+									if (!existingCreator) {
+										item.creatorDid = fallback.creatorDid;
+										creatorDidsBackfilled += 1;
+										itemChanged = true;
+									} else if (
+										isLegacyProdDid(existingCreator) &&
+										areWebvhDidsEquivalent(existingCreator, fallback.creatorDid)
+									) {
+										item.creatorDid = fallback.creatorDid;
+										creatorDidsUpgraded += 1;
+										itemChanged = true;
+									}
+								}
+							}
+						}
 						if (bestContent && bestContent !== contentDid) {
 							item.contentDid = bestContent;
 							contentDidsUpgraded += 1;

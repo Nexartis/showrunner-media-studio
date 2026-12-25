@@ -8,19 +8,25 @@
 // remote sources, check historical play records, draft themed compilations,
 // and pull missing remote clips on demand.
 
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { didEquivalenceKey } from '../did/ocme-did';
 import { listSignalDocs } from '../../../packages/signal-core/src/index';
 import { writeJsonAtomic } from './atomic-file';
 import { listBrandingReviews, type BrandingReviewItem } from './branding-service';
 import { expandBrandingContentTagAliases } from './branding-reviews';
+import {
+	catalogIntelligenceDbPath,
+	getCatalogIntelligenceStore,
+	type DeepCatalogRecord
+} from './catalog-intelligence/store';
 import { listCreatorAttributions, normalizeCreatorKey } from './creator-attributions';
 import {
 	findEnrichedMetadata,
 	readEnrichedMetadataLibrary,
 	type EnrichedClipMetadata
 } from './enriched-metadata-store';
+import { resolveArtifactRoot } from './media-boundary';
 import { fetchUnifiedMultiSourceCatalog } from './multi-source-catalog';
 import { isEmbeddedSignalMode } from './research-validation';
 import {
@@ -37,11 +43,15 @@ import { getEmbeddedSignalRuntime } from './signal-runtime';
 import {
 	CONTEXTUAL_CATALOG_SCHEMA,
 	extractRichNarrativeFacets,
+	type AssetCustodyInfo,
+	type AssetCustodyStatus,
 	type ContextualAvailability,
 	type ContextualCatalogItem,
 	type ContextualCatalogSourceSummary,
 	type ContextualCatalogStore,
-	type RemotePendingItem
+	type ExplicitLevel,
+	type RemotePendingItem,
+	type UnplayableReason
 } from '../show-compiler/concept-drafter';
 import type {
 	BroadcastTransitionTemplateId,
@@ -52,18 +62,26 @@ import type {
 
 const CONTEXTUAL_CATALOG_TTL_MS = 10 * 60_000;
 
+const cachedCatalogByPath = new Map<string, { sig: string; store: ContextualCatalogStore }>();
+const inFlightSyncByOutDir = new Map<string, Promise<ContextualCatalogStore>>();
+
 export function contextualCatalogPath(outDir: string): string {
 	return join(outDir, 'contextual-catalog-v1.json');
 }
 
 export function readCachedContextualCatalog(outDir: string): ContextualCatalogStore | null {
 	const file = contextualCatalogPath(outDir);
-	if (!existsSync(file)) return null;
 	try {
+		const st = statSync(file);
+		const sig = `${st.dev}:${st.ino}:${st.size}:${st.mtimeMs}:${st.ctimeMs}`;
+		const hit = cachedCatalogByPath.get(file);
+		if (hit && hit.sig === sig) return hit.store;
 		const parsed = JSON.parse(readFileSync(file, 'utf8')) as ContextualCatalogStore;
 		if (parsed?.schema !== CONTEXTUAL_CATALOG_SCHEMA || !Array.isArray(parsed.items)) return null;
+		cachedCatalogByPath.set(file, { sig, store: parsed });
 		return parsed;
 	} catch {
+		cachedCatalogByPath.delete(file);
 		return null;
 	}
 }
@@ -104,6 +122,12 @@ function buildSearchText(item: {
 	visualTone?: string | null;
 	visualPacing?: string | null;
 	dominantPalette?: string | null;
+	oneLinePitch?: string | null;
+	artStyle?: string | null;
+	transcriptSnippet?: string | null;
+	lyricalThemes?: string[];
+	visualMotifs?: string[];
+	idealShowSlots?: string[];
 }): string {
 	return [
 		item.title,
@@ -119,9 +143,15 @@ function buildSearchText(item: {
 		...item.priorEpisodes,
 		...(item.editorialTags ?? []),
 		...(item.cinematicNotes ?? []),
+		...(item.lyricalThemes ?? []),
+		...(item.visualMotifs ?? []),
+		...(item.idealShowSlots ?? []).map((s) => s.replace(/_/gu, ' ')),
 		item.visualTone ? item.visualTone.replace(/_/gu, ' ') : '',
 		item.visualPacing ?? '',
 		item.dominantPalette ? item.dominantPalette.replace(/_/gu, ' ') : '',
+		item.artStyle ?? '',
+		item.oneLinePitch ?? '',
+		item.transcriptSnippet ?? '',
 		item.signalSummary ?? '',
 		...item.sourceNames
 	]
@@ -131,15 +161,96 @@ function buildSearchText(item: {
 		.trim();
 }
 
+function probeLocalPlayability(
+	filePath: string | null | undefined,
+	volumeOnlineCache?: Map<string, boolean>
+): {
+	playable: boolean;
+	reason: UnplayableReason | null;
+} {
+	if (!filePath || typeof filePath !== 'string') {
+		return { playable: false, reason: 'missing_file' };
+	}
+	const volMatch = filePath.match(/^(\/Volumes\/[^/]+)/u);
+	if (volMatch) {
+		const volRoot = volMatch[1]!;
+		let volMounted = volumeOnlineCache?.get(volRoot);
+		if (volMounted === undefined) {
+			volMounted = existsSync(volRoot);
+			volumeOnlineCache?.set(volRoot, volMounted);
+		}
+		if (!volMounted) {
+			return { playable: false, reason: 'offline_drive' };
+		}
+	}
+	try {
+		const st = statSync(filePath);
+		if (st.isFile() && st.size > 0) {
+			return { playable: true, reason: null };
+		}
+		return { playable: false, reason: 'missing_file' };
+	} catch {
+		if (filePath.includes('/showrunner-cache/') || filePath.includes('\\showrunner-cache\\')) {
+			return { playable: false, reason: 'evicted_cache' };
+		}
+		return { playable: false, reason: 'missing_file' };
+	}
+}
+
+function computeAssetCustody(item: ContextualCatalogItem): AssetCustodyInfo {
+	const hasContentDid = Boolean(item.contentDid);
+	const inCloud =
+		hasContentDid &&
+		(item.sourceIds.some((s) => s.startsWith('showrunner:') || s.startsWith('ocmeco:')) ||
+			item.primarySourceType === 'showrunner' ||
+			item.primarySourceType === 'ocmeco' ||
+			Boolean(item.remoteStatus));
+	const cloudBranded =
+		item.remoteStatus === 'branded_approved' || item.remoteStatus === 'branded';
+	const onDiskPlayable = item.playableOnDisk === true;
+	const needsCloudSync =
+		onDiskPlayable &&
+		!inCloud &&
+		(item.kind === 'bumper' || item.reviewDecision === 'approved' || Boolean(item.brandedPath));
+	const needsOcmeRegistration = onDiskPlayable && !hasContentDid;
+
+	let status: AssetCustodyStatus;
+	if (inCloud && onDiskPlayable) {
+		status = 'complete';
+	} else if (inCloud && !onDiskPlayable) {
+		status = item.localCatalogId ? 'offline' : 'cloud_only';
+	} else if (!inCloud && onDiskPlayable && !hasContentDid) {
+		status = 'local_only_needs_ocme';
+	} else if (!inCloud && onDiskPlayable) {
+		status = 'missing_cloud_backup';
+	} else {
+		status = 'offline';
+	}
+
+	return {
+		status,
+		inCloud,
+		cloudBranded,
+		hasContentDid,
+		onDiskPlayable,
+		needsCloudSync,
+		needsOcmeRegistration
+	};
+}
+
 export interface SyncContextualCatalogOptions {
 	outDir: string;
+	/** Optional artifact root override for locating `catalog-intelligence.db`. */
+	artifactRoot?: string;
 	runtimeEnv?: Record<string, unknown>;
-	/** Enriched local catalog items from `loadEnrichedCatalog()` (catalog-v2.json + intelligence + history). */
-	localCatalogItems: Array<Record<string, any>>;
+	/** Enriched local catalog items (or lazy loader called only on cache miss/sync). */
+	localCatalogItems: Array<Record<string, any>> | (() => Promise<Array<Record<string, any>>>);
 	/** When true, forces live refresh of remote sources & broadcast history. */
 	forceRefresh?: boolean;
 	/** Skip remote fetches (used in offline/unit tests). */
 	skipRemote?: boolean;
+	/** Skip host branding review scan (used in isolated unit tests). */
+	skipBranding?: boolean;
 }
 
 /**
@@ -148,8 +259,13 @@ export interface SyncContextualCatalogOptions {
 export async function syncContextualCatalog(
 	options: SyncContextualCatalogOptions
 ): Promise<ContextualCatalogStore> {
-	const { outDir, localCatalogItems } = options;
+	const { outDir } = options;
+	const localCatalogItems =
+		typeof options.localCatalogItems === 'function'
+			? await options.localCatalogItems()
+			: options.localCatalogItems;
 	const runtimeEnv = options.runtimeEnv ?? ({ ...process.env } as Record<string, unknown>);
+	const volumeOnlineCache = new Map<string, boolean>();
 
 	// 1. Load cached or refreshed Broadcast History
 	let historySnapshot: BroadcastHistorySnapshot | null = await readCachedBroadcastHistory(outDir);
@@ -165,11 +281,13 @@ export async function syncContextualCatalog(
 	}
 
 	// 2. Load local Branding Review inventory (catches downloaded/branded items awaiting approval)
-	let brandingItems: BrandingReviewItem[];
-	try {
-		brandingItems = listBrandingReviews(runtimeEnv).items.filter((i) => !i.isTest);
-	} catch {
-		brandingItems = [];
+	let brandingItems: BrandingReviewItem[] = [];
+	if (!options.skipBranding) {
+		try {
+			brandingItems = listBrandingReviews(runtimeEnv).items.filter((i) => !i.isTest);
+		} catch {
+			brandingItems = [];
+		}
 	}
 
 	// 3. Load Creator Attribution Registry + SIGNAL Dossiers
@@ -222,8 +340,46 @@ export async function syncContextualCatalog(
 		}
 	}
 
-	// 3b. Load cumulative Living Enriched Metadata Library
+	// 3b. Load cumulative Living Enriched Metadata Library + SQLite catalog-intelligence.db
 	const enrichedLibrary = readEnrichedMetadataLibrary(outDir);
+	const artifactRoot = options.artifactRoot ?? resolveArtifactRoot(runtimeEnv);
+	const deepByKey = new Map<string, DeepCatalogRecord>();
+	const deepByDid = new Map<string, DeepCatalogRecord>();
+	const deepBySha = new Map<string, DeepCatalogRecord>();
+	const deepByLocalId = new Map<string, DeepCatalogRecord>();
+	const deepDbPath = catalogIntelligenceDbPath(artifactRoot);
+	if (existsSync(deepDbPath)) {
+		try {
+			const deepStore = getCatalogIntelligenceStore(deepDbPath);
+			for (const rec of deepStore.listAll()) {
+				deepByKey.set(rec.itemKey, rec);
+				if (rec.contentDid) {
+					deepByDid.set(rec.contentDid, rec);
+					const eq = didEquivalenceKey(rec.contentDid);
+					if (eq && !deepByDid.has(eq)) deepByDid.set(eq, rec);
+				}
+				if (rec.sha256) deepBySha.set(rec.sha256, rec);
+				if (rec.localCatalogId) deepByLocalId.set(rec.localCatalogId, rec);
+			}
+		} catch {
+			// Best-effort SQLite deep intelligence hydration
+		}
+	}
+
+	const lookupDeepRecord = (item: ContextualCatalogItem): DeepCatalogRecord | null => {
+		if (deepByKey.has(item.key)) return deepByKey.get(item.key)!;
+		if (item.contentDid) {
+			const eq = didEquivalenceKey(item.contentDid);
+			const hit = (eq ? deepByDid.get(eq) : undefined) ?? deepByDid.get(item.contentDid);
+			if (hit) return hit;
+		}
+		if (item.sha256 && deepBySha.has(item.sha256)) return deepBySha.get(item.sha256)!;
+		if (item.localCatalogId && deepByLocalId.has(item.localCatalogId)) {
+			return deepByLocalId.get(item.localCatalogId)!;
+		}
+		return null;
+	};
+
 	const applyEnrichedMetadata = (
 		item: ContextualCatalogItem,
 		rawIntel?: Record<string, any> | null
@@ -233,43 +389,75 @@ export async function syncContextualCatalog(
 			contentDid: item.contentDid,
 			localCatalogId: item.localCatalogId
 		});
+		const deep = lookupDeepRecord(item);
+
+		// Hydrate Audio DSP from catalog-intelligence.db when raw item lacks it
+		if (item.integratedLufs === null && typeof deep?.integratedLufs === 'number') {
+			item.integratedLufs = deep.integratedLufs;
+		}
+		if (item.bpm === null && typeof deep?.bpm === 'number') {
+			item.bpm = deep.bpm;
+		}
+		if (item.energy === null && typeof deep?.energy === 'number') {
+			item.energy = deep.energy;
+		}
+		if (!item.energyBand && deep?.energyBand) {
+			item.energyBand = deep.energyBand as EnergyBand;
+		}
+		if (!item.openingCadence && deep?.openingCadence) {
+			item.openingCadence = deep.openingCadence as OpeningCadence;
+		}
+		if (!item.endingCadence && deep?.endingCadence) {
+			item.endingCadence = deep.endingCadence as EndingCadence;
+		}
+		if (!item.recommendedExitTemplate && deep?.recommendedExitTemplate) {
+			item.recommendedExitTemplate = deep.recommendedExitTemplate;
+		}
+
 		const visualAnalysisVersion = Math.max(
 			typeof rawIntel?.visualAnalysisVersion === 'number' ? rawIntel.visualAnalysisVersion : 0,
-			enriched?.visualAnalysisVersion ?? 0
+			enriched?.visualAnalysisVersion ?? 0,
+			deep?.visualAnalysisVersion ?? 0
 		);
 		item.visualAnalysisVersion = visualAnalysisVersion;
 		item.visualPacing =
 			(rawIntel?.visualPacing as ContextualCatalogItem['visualPacing']) ??
 			enriched?.visualPacing ??
+			(deep?.visualPacing as ContextualCatalogItem['visualPacing']) ??
 			null;
 		item.visualTone =
 			(rawIntel?.visualTone as ContextualCatalogItem['visualTone']) ??
 			enriched?.visualTone ??
+			(deep?.visualTone as ContextualCatalogItem['visualTone']) ??
 			null;
 		item.colorSaturation =
 			(rawIntel?.colorSaturation as ContextualCatalogItem['colorSaturation']) ??
 			enriched?.colorSaturation ??
+			(deep?.colorSaturation as ContextualCatalogItem['colorSaturation']) ??
 			null;
 		item.dominantPalette =
 			(rawIntel?.dominantPalette as ContextualCatalogItem['dominantPalette']) ??
 			enriched?.dominantPalette ??
+			(deep?.dominantPalette as ContextualCatalogItem['dominantPalette']) ??
 			null;
 		item.cutsPerMinute =
 			typeof rawIntel?.cutsPerMinute === 'number'
 				? rawIntel.cutsPerMinute
-				: (enriched?.cutsPerMinute ?? null);
+				: (enriched?.cutsPerMinute ?? deep?.cutsPerMinute ?? null);
 		item.averageLuminance =
 			typeof rawIntel?.averageLuminance === 'number'
 				? rawIntel.averageLuminance
-				: (enriched?.averageLuminance ?? null);
+				: (enriched?.averageLuminance ?? deep?.averageLuminance ?? null);
 		item.averageSaturation =
 			typeof rawIntel?.averageSaturation === 'number'
 				? rawIntel.averageSaturation
-				: (enriched?.averageSaturation ?? null);
+				: (enriched?.averageSaturation ?? deep?.averageSaturation ?? null);
 		item.speechVsMusicHint =
 			(rawIntel?.speechVsMusicHint as ContextualCatalogItem['speechVsMusicHint']) ??
 			enriched?.speechVsMusicHint ??
+			(deep?.speechVsMusicHint as ContextualCatalogItem['speechVsMusicHint']) ??
 			null;
+
 		if (enriched) {
 			if (enriched.formatHint && item.format === 'music_video') {
 				item.format = enriched.formatHint;
@@ -282,11 +470,41 @@ export async function syncContextualCatalog(
 			item.moods = [...new Set([...item.moods, ...enriched.moods])].sort();
 			item.seasons = [...new Set([...item.seasons, ...enriched.seasons])].sort();
 		} else {
-			item.editorialTags = [];
-			item.cinematicNotes = [];
-			item.suitability = [];
-			item.enrichmentCount = 0;
+			item.editorialTags = item.editorialTags ?? [];
+			item.cinematicNotes = item.cinematicNotes ?? [];
+			item.suitability = item.suitability ?? [];
+			item.enrichmentCount = item.enrichmentCount ?? 0;
 		}
+
+		// Hydrate Deep Whisper Transcript, Keyframe Contact Sheet & Director Dossier
+		const transcriptWordCount = deep?.transcriptWordCount ?? 0;
+		const transcriptSnippet = deep?.transcriptText
+			? deep.transcriptText.replace(/\s+/gu, ' ').trim().slice(0, 600)
+			: null;
+		const hasTranscript = Boolean(deep?.analyzedTranscriptAt || transcriptWordCount > 0);
+		const hasContactSheet = Boolean(deep?.contactSheetPath && existsSync(deep.contactSheetPath));
+
+		item.transcriptWordCount = transcriptWordCount;
+		item.transcriptSnippet = transcriptSnippet;
+		item.hasTranscript = hasTranscript;
+		item.hasContactSheet = hasContactSheet;
+		item.explicitFlag = (deep?.explicitFlag as ExplicitLevel | undefined) ?? null;
+		item.idealShowSlots = deep?.idealShowSlots ? [...deep.idealShowSlots] : [];
+		item.artStyle = deep?.artStyle ?? null;
+		item.oneLinePitch = deep?.oneLinePitch ?? null;
+		item.lyricalThemes = deep?.lyricalThemes ? [...deep.lyricalThemes] : [];
+		item.visualMotifs = deep?.visualMotifs ? [...deep.visualMotifs] : [];
+		if (deep) {
+			if (deep.moods.length > 0) item.moods = [...new Set([...item.moods, ...deep.moods])].sort();
+			if (deep.themes.length > 0) item.themes = [...new Set([...item.themes, ...deep.themes])].sort();
+			if (deep.seasons.length > 0) item.seasons = [...new Set([...item.seasons, ...deep.seasons])].sort();
+			if (deep.tags.length > 0) item.tags = [...new Set([...item.tags, ...deep.tags])];
+		}
+		item.deepAnalyzed =
+			visualAnalysisVersion >= 2 &&
+			(Boolean(deep?.analyzedDspAt) || item.energy !== null || item.bpm !== null) &&
+			(Boolean(deep && deep.dossierTier !== 'none') || hasTranscript);
+
 		item.searchText = buildSearchText(item);
 	};
 
@@ -481,6 +699,14 @@ export async function syncContextualCatalog(
 			null;
 		const platform = attr?.platform ?? (handle?.match(/^([A-Za-z]+):/u)?.[1] ?? null);
 
+		const rawPath = typeof raw.path === 'string' ? raw.path : null;
+		const diskProbe = probeLocalPlayability(rawPath, volumeOnlineCache);
+		const availability: ContextualAvailability = diskProbe.playable
+			? 'local_ready'
+			: contentDid
+				? 'remote_downloadable'
+				: 'local_ready';
+
 		const unifiedItem: ContextualCatalogItem = {
 			key,
 			localCatalogId: String(raw.id),
@@ -501,9 +727,11 @@ export async function syncContextualCatalog(
 			width: typeof raw.width === 'number' ? raw.width : null,
 			height: typeof raw.height === 'number' ? raw.height : null,
 			hasAudio: raw.hasAudio !== false,
-			availability: 'local_ready',
-			localPath: typeof raw.path === 'string' ? raw.path : null,
-			brandedPath: typeof raw.path === 'string' ? raw.path : null,
+			availability,
+			localPath: rawPath,
+			brandedPath: rawPath,
+			playableOnDisk: diskProbe.playable,
+			unplayableReason: diskProbe.reason,
 			reviewDecision: 'approved',
 			researchStatus: sig ? 'verified' : null,
 			safetyStatus: typeof raw.safetyStatus === 'string' ? raw.safetyStatus : null,
@@ -555,9 +783,12 @@ export async function syncContextualCatalog(
 			if (!existing.handle && b.label.handle) existing.handle = b.label.handle;
 			if (!existing.brandedPath && b.brandedPath) existing.brandedPath = b.brandedPath;
 			if (!existing.researchStatus && b.researchStatus) existing.researchStatus = b.researchStatus;
-			if (b.showrunnerName && !existing.sourceNames.includes(b.showrunnerName)) {
-				existing.sourceNames.push(b.showrunnerName);
+			if (b.decision === 'held' || b.decision === 'needs_correction') {
+				existing.reviewDecision = b.decision;
+				existing.playableOnDisk = false;
+				existing.unplayableReason = b.decision;
 			}
+			if (!existing.uploadedAt && b.modifiedAt) existing.uploadedAt = b.modifiedAt;
 			continue;
 		}
 		const hist = lookupHistory(contentDid, title, creatorName);
@@ -577,6 +808,16 @@ export async function syncContextualCatalog(
 		const contentTags = b.contentTags ?? [];
 		const isTaggedShortFilm =
 			contentTags.includes('short_film') || contentTags.includes('episodic_short');
+		const brandingProbe = probeLocalPlayability(b.brandedPath ?? b.filePath, volumeOnlineCache);
+		const brandingUnplayableReason: UnplayableReason | null =
+			b.decision === 'held'
+				? 'held'
+				: b.decision === 'needs_correction'
+					? 'needs_correction'
+					: !b.brandedPath
+						? 'unbranded'
+						: brandingProbe.reason;
+		const brandingPlayable = brandingProbe.playable && brandingUnplayableReason === null;
 		const item: ContextualCatalogItem = {
 			key,
 			localCatalogId: null,
@@ -600,6 +841,8 @@ export async function syncContextualCatalog(
 			availability: 'local_pending_approval',
 			localPath: b.filePath,
 			brandedPath: b.brandedPath ?? null,
+			playableOnDisk: brandingPlayable,
+			unplayableReason: brandingUnplayableReason,
 			reviewDecision: b.decision,
 			researchStatus: b.researchStatus,
 			safetyStatus: b.analysis?.safetyStatus ?? null,
@@ -661,7 +904,8 @@ export async function syncContextualCatalog(
 
 		const existing = findExisting(contentDid, null, title, creatorName);
 		if (existing) {
-			if (!existing.contentDid && contentDid) {
+			const discoveredNewDid = !existing.contentDid && Boolean(contentDid);
+			if (discoveredNewDid && contentDid) {
 				existing.contentDid = contentDid;
 				didToKey.set(contentDid, existing.key);
 				const dk = didLookupKey(contentDid);
@@ -683,6 +927,9 @@ export async function syncContextualCatalog(
 				existing.primarySourceBaseUrl = sourceBaseUrl;
 			}
 			if (!existing.remoteStatus && remoteStatus) existing.remoteStatus = remoteStatus;
+			if (!existing.uploadedAt && typeof r.createdAt === 'string') {
+				existing.uploadedAt = r.createdAt;
+			}
 			if (!existing.sourceIds.includes(sourceId)) existing.sourceIds.push(sourceId);
 			if (!existing.sourceNames.includes(sourceName)) existing.sourceNames.push(sourceName);
 			if (tags.length > 0) {
@@ -706,7 +953,11 @@ export async function syncContextualCatalog(
 			existing.themes = [...new Set([...existing.themes, ...reRich.themes])].sort();
 			existing.moods = [...new Set([...existing.moods, ...reRich.moods])].sort();
 			existing.seasons = [...new Set([...existing.seasons, ...reRich.seasons])].sort();
-			existing.searchText = buildSearchText(existing);
+			if (discoveredNewDid) {
+				applyEnrichedMetadata(existing, null);
+			} else {
+				existing.searchText = buildSearchText(existing);
+			}
 			continue;
 		}
 
@@ -762,6 +1013,8 @@ export async function syncContextualCatalog(
 			availability,
 			localPath: null,
 			brandedPath: null,
+			playableOnDisk: false,
+			unplayableReason: null,
 			reviewDecision: null,
 			researchStatus: sig ? 'verified' : null,
 			safetyStatus: null,
@@ -802,7 +1055,12 @@ export async function syncContextualCatalog(
 		registerItem(item);
 	}
 
-	const items = [...byKey.values()].sort((a, b) => {
+	const items = [...byKey.values()]
+		.map((item) => {
+			item.custody = computeAssetCustody(item);
+			return item;
+		})
+		.sort((a, b) => {
 		const rank: Record<ContextualAvailability, number> = {
 			local_ready: 0,
 			local_pending_approval: 1,
@@ -837,13 +1095,126 @@ export async function syncContextualCatalog(
 						i.format
 					) || i.narrativeWeight >= 0.55
 			).length,
-			withSignalDossier: items.filter((i) => Boolean(i.signalDossierSlug)).length
+			withSignalDossier: items.filter((i) => Boolean(i.signalDossierSlug)).length,
+			playableOnDisk: items.filter((i) => i.playableOnDisk === true).length,
+			offlineLocal: items.filter((i) => Boolean(i.localCatalogId) && i.playableOnDisk !== true).length,
+			deepAnalyzed: items.filter((i) => i.deepAnalyzed === true).length,
+			withTranscript: items.filter((i) => i.hasTranscript === true).length,
+			needsCloudSync: items.filter((i) => i.custody?.needsCloudSync === true).length
 		},
 		items
 	};
 
-	await writeJsonAtomic(contextualCatalogPath(outDir), store);
+	const filePath = contextualCatalogPath(outDir);
+	await writeJsonAtomic(filePath, store);
+	try {
+		const st = statSync(filePath);
+		cachedCatalogByPath.set(filePath, {
+			sig: `${st.dev}:${st.ino}:${st.size}:${st.mtimeMs}:${st.ctimeMs}`,
+			store
+		});
+	} catch {
+		// ignore
+	}
 	return store;
+}
+
+/**
+ * Updates deep-intelligence fields in the cached contextual catalog directly from
+ * `catalog-intelligence.db` WITHOUT discarding remote items or cloud custody provenance.
+ */
+export async function rehydrateDeepMetadataInPlace(
+	outDir: string,
+	artifactRoot: string
+): Promise<ContextualCatalogStore | null> {
+	const cached = readCachedContextualCatalog(outDir);
+	if (!cached) return null;
+	const deepDbPath = catalogIntelligenceDbPath(artifactRoot);
+	if (!existsSync(deepDbPath)) return cached;
+
+	const deepByKey = new Map<string, DeepCatalogRecord>();
+	const deepByDid = new Map<string, DeepCatalogRecord>();
+	const deepBySha = new Map<string, DeepCatalogRecord>();
+	const deepByLocalId = new Map<string, DeepCatalogRecord>();
+	try {
+		const deepStore = getCatalogIntelligenceStore(deepDbPath);
+		for (const rec of deepStore.listAll()) {
+			deepByKey.set(rec.itemKey, rec);
+			if (rec.contentDid) {
+				deepByDid.set(rec.contentDid, rec);
+				const eq = didEquivalenceKey(rec.contentDid);
+				if (eq && !deepByDid.has(eq)) deepByDid.set(eq, rec);
+			}
+			if (rec.sha256) deepBySha.set(rec.sha256, rec);
+			if (rec.localCatalogId) deepByLocalId.set(rec.localCatalogId, rec);
+		}
+	} catch {
+		return cached;
+	}
+
+	const items = cached.items.map((orig) => {
+		const item = { ...orig };
+		const eq = item.contentDid ? didEquivalenceKey(item.contentDid) : '';
+		const deep =
+			deepByKey.get(item.key) ??
+			(eq ? deepByDid.get(eq) : undefined) ??
+			(item.contentDid ? deepByDid.get(item.contentDid) : undefined) ??
+			(item.sha256 ? deepBySha.get(item.sha256) : undefined) ??
+			(item.localCatalogId ? deepByLocalId.get(item.localCatalogId) : undefined) ??
+			null;
+		if (!deep) return item;
+		if (item.integratedLufs === null && typeof deep.integratedLufs === 'number') item.integratedLufs = deep.integratedLufs;
+		if (item.bpm === null && typeof deep.bpm === 'number') item.bpm = deep.bpm;
+		if (item.energy === null && typeof deep.energy === 'number') item.energy = deep.energy;
+		if (!item.energyBand && deep.energyBand) item.energyBand = deep.energyBand as EnergyBand;
+		item.visualAnalysisVersion = Math.max(item.visualAnalysisVersion ?? 0, deep.visualAnalysisVersion ?? 0);
+		if (!item.visualPacing && deep.visualPacing) item.visualPacing = deep.visualPacing as ContextualCatalogItem['visualPacing'];
+		if (!item.visualTone && deep.visualTone) item.visualTone = deep.visualTone as ContextualCatalogItem['visualTone'];
+		if (!item.dominantPalette && deep.dominantPalette) item.dominantPalette = deep.dominantPalette as ContextualCatalogItem['dominantPalette'];
+		item.transcriptWordCount = deep.transcriptWordCount ?? item.transcriptWordCount ?? 0;
+		item.transcriptSnippet = deep.transcriptText
+			? deep.transcriptText.replace(/\s+/gu, ' ').trim().slice(0, 600)
+			: (item.transcriptSnippet ?? null);
+		item.hasTranscript = Boolean(deep.analyzedTranscriptAt || (item.transcriptWordCount ?? 0) > 0);
+		item.hasContactSheet = Boolean(deep.contactSheetPath && existsSync(deep.contactSheetPath));
+		item.explicitFlag = (deep.explicitFlag as ExplicitLevel | undefined) ?? item.explicitFlag ?? null;
+		item.idealShowSlots = deep.idealShowSlots.length > 0 ? [...deep.idealShowSlots] : (item.idealShowSlots ?? []);
+		item.artStyle = deep.artStyle ?? item.artStyle ?? null;
+		item.oneLinePitch = deep.oneLinePitch ?? item.oneLinePitch ?? null;
+		item.lyricalThemes = deep.lyricalThemes.length > 0 ? [...deep.lyricalThemes] : (item.lyricalThemes ?? []);
+		item.visualMotifs = deep.visualMotifs.length > 0 ? [...deep.visualMotifs] : (item.visualMotifs ?? []);
+		item.deepAnalyzed =
+			(item.visualAnalysisVersion ?? 0) >= 2 &&
+			(Boolean(deep.analyzedDspAt) || item.energy !== null || item.bpm !== null) &&
+			(deep.dossierTier !== 'none' || Boolean(item.hasTranscript));
+		item.searchText = buildSearchText(item);
+		return item;
+	});
+
+	const updated: ContextualCatalogStore = {
+		...cached,
+		syncedAt: new Date().toISOString(),
+		totals: {
+			...cached.totals,
+			withIntelligence: items.filter((i) => i.energy !== null || i.bpm !== null).length,
+			withVisualAnalysis: items.filter((i) => (i.visualAnalysisVersion ?? 0) >= 2).length,
+			deepAnalyzed: items.filter((i) => i.deepAnalyzed === true).length,
+			withTranscript: items.filter((i) => i.hasTranscript === true).length
+		},
+		items
+	};
+	const filePath = contextualCatalogPath(outDir);
+	await writeJsonAtomic(filePath, updated);
+	try {
+		const st = statSync(filePath);
+		cachedCatalogByPath.set(filePath, {
+			sig: `${st.dev}:${st.ino}:${st.size}:${st.mtimeMs}:${st.ctimeMs}`,
+			store: updated
+		});
+	} catch {
+		// ignore
+	}
+	return updated;
 }
 
 export async function getOrSyncContextualCatalog(
@@ -858,7 +1229,14 @@ export async function getOrSyncContextualCatalog(
 			}
 		}
 	}
-	return syncContextualCatalog(options);
+	const inflightKey = `${options.outDir}::${options.forceRefresh ? 'force' : 'normal'}`;
+	const existing = inFlightSyncByOutDir.get(inflightKey);
+	if (existing) return existing;
+	const task = syncContextualCatalog(options).finally(() => {
+		inFlightSyncByOutDir.delete(inflightKey);
+	});
+	inFlightSyncByOutDir.set(inflightKey, task);
+	return task;
 }
 
 /**

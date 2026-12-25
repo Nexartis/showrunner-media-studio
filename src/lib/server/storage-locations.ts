@@ -9,7 +9,7 @@
 
 import { execFile, execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import {
 	lstat as lstatAsync,
 	readdir as readdirAsync,
@@ -161,6 +161,14 @@ function resolveWithExistingAncestor(resolved: string): string {
 	}
 }
 
+let cachedCanonicalHome: string | null = null;
+function canonicalHomeComparable(): string {
+	if (!cachedCanonicalHome) {
+		cachedCanonicalHome = normalizeForCompare(resolveWithExistingAncestor(resolve(homedir())));
+	}
+	return cachedCanonicalHome;
+}
+
 export function validateStoragePath(
 	rawPath: string
 ): { ok: true; path: string } | { ok: false; error: string } {
@@ -173,7 +181,7 @@ export function validateStoragePath(
 	}
 	const resolved = resolve(trimmed);
 	const canonical = resolveWithExistingAncestor(resolved);
-	const home = normalizeForCompare(resolveWithExistingAncestor(resolve(homedir())));
+	const home = canonicalHomeComparable();
 	const forbiddenExact = new Set([...FORBIDDEN_EXACT_ROOTS].map(normalizeForCompare));
 	const forbiddenPrefixes = FORBIDDEN_PREFIX_ROOTS.map(normalizeForCompare);
 	for (const candidate of [resolved, canonical]) {
@@ -270,16 +278,25 @@ function sanitizeLocation(raw: Partial<StorageLocation>): StorageLocation | null
 	};
 }
 
+let cachedLocationsEntry: { cfgPath: string; sig: string; locations: StorageLocation[] } | null = null;
+
 export function readStorageLocations(): StorageLocation[] {
 	const cfgPath = storageConfigPath();
-	if (!existsSync(cfgPath)) return [];
 	try {
+		const st = statSync(cfgPath);
+		const sig = `${st.dev}:${st.ino}:${st.size}:${st.mtimeMs}:${st.ctimeMs}`;
+		if (cachedLocationsEntry && cachedLocationsEntry.cfgPath === cfgPath && cachedLocationsEntry.sig === sig) {
+			return cachedLocationsEntry.locations.map((loc) => ({ ...loc, roles: [...loc.roles] }));
+		}
 		const parsed = JSON.parse(readFileSync(cfgPath, 'utf8')) as Partial<StorageConfigFile>;
 		if (!Array.isArray(parsed.locations)) return [];
-		return parsed.locations
+		const locations = parsed.locations
 			.map((loc) => sanitizeLocation(loc))
 			.filter((loc): loc is StorageLocation => Boolean(loc));
+		cachedLocationsEntry = { cfgPath, sig, locations };
+		return locations.map((loc) => ({ ...loc, roles: [...loc.roles] }));
 	} catch {
+		cachedLocationsEntry = null;
 		return [];
 	}
 }

@@ -35,6 +35,30 @@
 		autoRepairable?: boolean;
 	}
 
+	interface StorageChecklistStep {
+		id: string;
+		label: string;
+		ok: boolean;
+		hint?: string;
+	}
+
+	interface ReadinessStorageSnapshot {
+		mode: 'custom_working_storage' | 'built_in_mac';
+		label: string;
+		kind: 'local' | 'external' | 'nas';
+		online: boolean;
+		status: 'online' | 'warming_up' | 'permission_required' | 'offline' | 'restart_pending';
+		totalBytes: number | null;
+		freeBytes: number | null;
+		usedBytes: number | null;
+		usedPercent: number | null;
+		mountedLocationsCount: number;
+		configuredLocationsCount: number;
+		restartRequired: boolean;
+		lastVerifiedAt: string | null;
+		setupChecklist: StorageChecklistStep[];
+	}
+
 	interface ReadinessReport {
 		ok: boolean;
 		desktopRuntime: boolean;
@@ -43,6 +67,7 @@
 		autoRepairableCount: number;
 		checkedAt: string;
 		checks: ReadinessCheck[];
+		storageSnapshot?: ReadinessStorageSnapshot;
 		message?: string;
 		sessionRefreshed?: boolean;
 		repair?: {
@@ -57,26 +82,37 @@
 	interface Props {
 		refreshVersion?: number;
 		openGuideRequest?: number;
+		openStepId?: ReadinessCheck['id'] | null;
+		externalNotice?: string;
+		onDismissExternalNotice?: () => void;
 		onOpenConnect?: () => void;
 		onOpenStorage?: () => void;
 		onOpenCodriveSettings?: () => void;
 		onOpenAutomation?: () => void;
 		onConnectionRefreshed?: () => void;
 		onCatalogRepaired?: () => void;
+		onStatusRecovered?: () => void;
+		onReportChange?: (next: ReadinessReport | null) => void;
 	}
 
 	let {
 		refreshVersion = 0,
 		openGuideRequest = 0,
+		openStepId = null,
+		externalNotice = '',
+		onDismissExternalNotice,
 		onOpenConnect,
 		onOpenStorage,
 		onOpenCodriveSettings,
 		onOpenAutomation,
 		onConnectionRefreshed,
-		onCatalogRepaired
+		onCatalogRepaired,
+		onStatusRecovered,
+		onReportChange
 	}: Props = $props();
 
 	const AUTO_REPAIR_STORAGE_KEY = 'showrunner.studio.readiness.autoRepaired.v1';
+	const RETRY_DELAYS_MS = [6_000, 15_000, 30_000, 45_000];
 
 	let report = $state<ReadinessReport | null>(null);
 	let loading = $state(false);
@@ -84,12 +120,29 @@
 	let busyActionKey = $state<string | null>(null);
 	let feedback = $state('');
 	let feedbackTone = $state<'ok' | 'warn' | 'info'>('info');
-	let dismissed = $state(false);
+	let trayOpen = $state(false);
+	let dismissedSignature = $state('');
 	let guideOpen = $state(false);
 	let activeStepIndex = $state(0);
 	let dialogEl = $state<HTMLDialogElement | null>(null);
+	let dockEl = $state<HTMLDivElement | null>(null);
+	let triggerBtnEl = $state<HTMLButtonElement | null>(null);
 	let lastHandledOpenRequest = 0;
 	let feedbackTimer: ReturnType<typeof setTimeout> | null = null;
+	let autoRetryTimer: ReturnType<typeof setTimeout> | null = null;
+	let activeFetchController: AbortController | null = null;
+	let fetchSeq = 0;
+	let autoRetryAttempt = $state(0);
+	let wasDegraded = false;
+
+	function formatStorageBytes(bytes: number | null | undefined): string {
+		if (bytes === null || bytes === undefined || !Number.isFinite(bytes) || bytes <= 0) return '—';
+		const tb = bytes / 1e12;
+		if (tb >= 1) return `${tb.toFixed(2)} TB`;
+		const gb = bytes / 1e9;
+		if (gb >= 1) return `${gb.toFixed(1)} GB`;
+		return `${Math.round(bytes / 1e6)} MB`;
+	}
 
 	function setTransientFeedback(message: string, tone: 'ok' | 'warn' | 'info', autoClearMs = 0) {
 		if (feedbackTimer) {
@@ -106,8 +159,38 @@
 		}
 	}
 
-	function firstIssueIndex(data: ReadinessReport | null): number {
+	function clearAutoRetry() {
+		if (autoRetryTimer) {
+			clearTimeout(autoRetryTimer);
+			autoRetryTimer = null;
+		}
+	}
+
+	function scheduleTransientRetry(data: ReadinessReport) {
+		clearAutoRetry();
+		const storageWarming = data.storageSnapshot?.status === 'warming_up';
+		const hasTransientWarn = data.checks.some(
+			(c) => c.id === 'working_storage' && c.status === 'warn'
+		);
+		if (!storageWarming && !hasTransientWarn) {
+			autoRetryAttempt = 0;
+			return;
+		}
+		if (autoRetryAttempt >= RETRY_DELAYS_MS.length) return;
+		const delay = RETRY_DELAYS_MS[autoRetryAttempt]!;
+		autoRetryAttempt += 1;
+		autoRetryTimer = setTimeout(() => {
+			autoRetryTimer = null;
+			void fetchReadiness(undefined, false);
+		}, delay);
+	}
+
+	function firstIssueIndex(data: ReadinessReport | null, preferredId?: ReadinessCheck['id'] | null): number {
 		if (!data?.checks.length) return 0;
+		if (preferredId) {
+			const idx = data.checks.findIndex((c) => c.id === preferredId);
+			if (idx >= 0) return idx;
+		}
 		const reqIdx = data.checks.findIndex((c) => c.required && c.status !== 'ok');
 		if (reqIdx >= 0) return reqIdx;
 		const anyIdx = data.checks.findIndex((c) => c.status !== 'ok');
@@ -115,16 +198,45 @@
 	}
 
 	async function fetchReadiness(signal?: AbortSignal, allowAutoRepair = false): Promise<void> {
+		activeFetchController?.abort();
+		const controller = new AbortController();
+		activeFetchController = controller;
+		const seq = ++fetchSeq;
+		const abortHandler = () => controller.abort();
+		signal?.addEventListener('abort', abortHandler, { once: true });
 		loading = true;
 		try {
-			const res = await fetch('/api/local/readiness', { cache: 'no-store', signal });
-			if (!res.ok) return;
+			const res = await fetch('/api/local/readiness', { cache: 'no-store', signal: controller.signal });
+			if (!res.ok) {
+				if (seq === fetchSeq && autoRetryAttempt < RETRY_DELAYS_MS.length) {
+					const delay = RETRY_DELAYS_MS[autoRetryAttempt]!;
+					autoRetryAttempt += 1;
+					clearAutoRetry();
+					autoRetryTimer = setTimeout(() => {
+						autoRetryTimer = null;
+						void fetchReadiness(undefined, false);
+					}, delay);
+				}
+				return;
+			}
 			const data = (await res.json()) as ReadinessReport;
-			if (!data || !Array.isArray(data.checks)) return;
+			if (seq !== fetchSeq || !data || !Array.isArray(data.checks)) return;
+			const prevReady = report?.ready;
 			report = data;
+			onReportChange?.(data);
 			if (!guideOpen) {
 				activeStepIndex = firstIssueIndex(data);
 			}
+			if (wasDegraded && data.ready && prevReady === false) {
+				wasDegraded = false;
+				autoRetryAttempt = 0;
+				setTransientFeedback('Storage and studio checks are back online.', 'ok', 5000);
+				onStatusRecovered?.();
+			} else if (!data.ready) {
+				wasDegraded = true;
+			}
+			scheduleTransientRetry(data);
+
 			if (
 				allowAutoRepair &&
 				data.desktopRuntime &&
@@ -145,12 +257,14 @@
 		} catch (error) {
 			if ((error as { name?: string })?.name === 'AbortError') return;
 		} finally {
-			loading = false;
+			signal?.removeEventListener('abort', abortHandler);
+			if (seq === fetchSeq) loading = false;
 		}
 	}
 
 	async function runRepair(force: boolean): Promise<void> {
 		if (repairing) return;
+		clearAutoRetry();
 		repairing = true;
 		setTransientFeedback('Checking and repairing studio links…', 'info');
 		try {
@@ -166,7 +280,9 @@
 				return;
 			}
 			report = data;
+			onReportChange?.(data);
 			activeStepIndex = firstIssueIndex(data);
+			scheduleTransientRetry(data);
 			const upgraded =
 				(data.repair?.catalogUpgraded ?? 0) + (data.repair?.libraryIndexUpgraded ?? 0);
 			const backfilled = data.repair?.creatorDidsBackfilled ?? 0;
@@ -182,12 +298,13 @@
 				setTransientFeedback(
 					`Upgraded ${upgraded} catalog ${upgraded === 1 ? 'link' : 'links'}${backfilled > 0 ? ` and ${backfilled} creator ID${backfilled === 1 ? '' : 's'}` : ''}.`,
 					'ok',
-					7000
+					6000
 				);
 			} else if (data.sessionRefreshed) {
 				setTransientFeedback('Showrunner session refreshed.', 'ok', 5000);
 			} else if (data.ready) {
 				setTransientFeedback('', 'info');
+				onStatusRecovered?.();
 			} else if (force) {
 				setTransientFeedback('No additional automatic fixes found. Review highlighted step.', 'warn');
 			} else {
@@ -204,21 +321,25 @@
 		const key = `${checkId}:${action.kind}`;
 		if (action.kind === 'open_storage') {
 			guideOpen = false;
+			trayOpen = false;
 			onOpenStorage?.();
 			return;
 		}
 		if (action.kind === 'connect_showrunner') {
 			guideOpen = false;
+			trayOpen = false;
 			onOpenConnect?.();
 			return;
 		}
 		if (action.kind === 'open_codrive') {
 			guideOpen = false;
+			trayOpen = false;
 			onOpenCodriveSettings?.();
 			return;
 		}
 		if (action.kind === 'open_automation') {
 			guideOpen = false;
+			trayOpen = false;
 			onOpenAutomation?.();
 			return;
 		}
@@ -244,11 +365,12 @@
 				const data = (await res.json().catch(() => null)) as ReadinessReport | null;
 				if (data && Array.isArray(data.checks)) {
 					report = data;
-					activeStepIndex = firstIssueIndex(data);
+					activeStepIndex = firstIssueIndex(data, 'working_storage');
 				}
 				if (res.ok && data?.ok) {
 					setTransientFeedback('Working storage reconnected.', 'ok', 6000);
 					onCatalogRepaired?.();
+					onStatusRecovered?.();
 				} else {
 					setTransientFeedback(
 						data?.message || 'Could not reconnect storage. Open Storage settings to check the mount.',
@@ -263,9 +385,10 @@
 		}
 	}
 
-	function openGuide(stepIndex?: number) {
+	function openGuide(preferredStep?: ReadinessCheck['id'] | null) {
+		trayOpen = false;
 		if (report) {
-			activeStepIndex = stepIndex ?? firstIssueIndex(report);
+			activeStepIndex = firstIssueIndex(report, preferredStep);
 		}
 		guideOpen = true;
 		void fetchReadiness(undefined, false);
@@ -280,13 +403,15 @@
 		void fetchReadiness(controller.signal, true);
 		return () => {
 			controller.abort();
+			clearAutoRetry();
 			if (feedbackTimer) clearTimeout(feedbackTimer);
 		};
 	});
 
 	$effect(() => {
 		if (refreshVersion <= 0) return;
-		dismissed = false;
+		dismissedSignature = '';
+		autoRetryAttempt = 0;
 		const controller = new AbortController();
 		void fetchReadiness(controller.signal, false);
 		return () => controller.abort();
@@ -295,7 +420,7 @@
 	$effect(() => {
 		if (openGuideRequest > lastHandledOpenRequest) {
 			lastHandledOpenRequest = openGuideRequest;
-			openGuide();
+			openGuide(openStepId);
 		}
 	});
 
@@ -308,76 +433,222 @@
 		}
 	});
 
+	$effect(() => {
+		if (!trayOpen) return;
+		const onKeyDown = (e: KeyboardEvent) => {
+			if (e.key === 'Escape') {
+				e.preventDefault();
+				trayOpen = false;
+				triggerBtnEl?.focus();
+			}
+		};
+		const onPointerDown = (e: PointerEvent) => {
+			if (dockEl && !dockEl.contains(e.target as Node)) {
+				trayOpen = false;
+			}
+		};
+		window.addEventListener('keydown', onKeyDown);
+		window.addEventListener('pointerdown', onPointerDown);
+		return () => {
+			window.removeEventListener('keydown', onKeyDown);
+			window.removeEventListener('pointerdown', onPointerDown);
+		};
+	});
+
 	const requiredChecks = $derived((report?.checks ?? []).filter((c) => c.required));
 	const requiredOkCount = $derived(requiredChecks.filter((c) => c.status === 'ok').length);
+	const issueChecks = $derived((report?.checks ?? []).filter((c) => c.status !== 'ok'));
 	const primaryBlocker = $derived(
-		(report?.checks ?? []).find((c) => c.required && c.status !== 'ok') ??
-			(report?.checks ?? []).find((c) => c.status !== 'ok') ??
-			null
+		issueChecks.find((c) => c.required) ?? issueChecks[0] ?? null
 	);
 	const activeCheck = $derived((report?.checks ?? [])[activeStepIndex] ?? null);
-	const showBanner = $derived(
+
+	// Hash only persistent issues + external notices so auto-clearing transient feedback never resurrects dismissed issues.
+	const alertSignature = $derived.by(() => {
+		const parts = issueChecks.map((c) => `${c.id}:${c.status}:${c.summary}`);
+		if (externalNotice) parts.push(`notice:${externalNotice}`);
+		return parts.join('|');
+	});
+
+	const totalNoticeCount = $derived(
+		issueChecks.length + (externalNotice ? 1 : 0) + (feedback && issueChecks.length === 0 ? 1 : 0)
+	);
+
+	const pillTone = $derived<'danger' | 'warn' | 'ok' | 'info'>(
+		issueChecks.some((c) => c.status === 'action_required')
+			? 'danger'
+			: issueChecks.length > 0
+				? 'warn'
+				: repairing || feedbackTone === 'info'
+					? 'info'
+					: 'ok'
+	);
+
+	const showPill = $derived(
 		Boolean(
-			report?.desktopRuntime &&
-				!dismissed &&
-				(repairing || !report.ready || Boolean(feedback))
+			(report?.desktopRuntime || Boolean(externalNotice) || Boolean(feedback)) &&
+				totalNoticeCount > 0 &&
+				alertSignature !== dismissedSignature
 		)
 	);
+
+	function dismissAllCurrent(): void {
+		dismissedSignature = alertSignature;
+		trayOpen = false;
+		feedback = '';
+		if (externalNotice) onDismissExternalNotice?.();
+	}
 
 	function statusLabel(status: ReadinessStatus, required: boolean): string {
 		if (status === 'ok') return 'Ready';
 		if (status === 'action_required') return required ? 'Action required' : 'Attention';
-		return 'Recommended';
+		return 'Checking';
 	}
 </script>
 
-{#if showBanner && report}
-	<div
-		class="readiness-banner"
-		class:tone-ok={!repairing && report.ready && feedbackTone === 'ok'}
-		class:tone-info={repairing || (report.ready && feedbackTone === 'info')}
-		role="status"
-		aria-live="polite"
-	>
-		<div class="readiness-banner-copy">
-			<span class="readiness-dot" aria-hidden="true"></span>
-			{#if feedback}
-				<span class="readiness-banner-text">{feedback}</span>
-			{:else if primaryBlocker}
-				<span class="readiness-banner-text">
-					<strong>{primaryBlocker.title}:</strong>
-					{primaryBlocker.summary}
-				</span>
-			{/if}
-		</div>
-		<div class="readiness-banner-actions">
-			{#if !repairing && primaryBlocker?.action && !report.ready}
-				<button
-					type="button"
-					class="readiness-btn readiness-btn-primary"
-					disabled={busyActionKey !== null}
-					onclick={() => primaryBlocker.action && executeAction(primaryBlocker.action, primaryBlocker.id)}
-				>
-					{busyActionKey === `${primaryBlocker.id}:${primaryBlocker.action.kind}`
-						? 'Working…'
-						: primaryBlocker.action.label}
-				</button>
-			{/if}
+<!-- Single Consolidated Minimal System Health Pill & Dismissible Tray -->
+{#if showPill}
+	<div bind:this={dockEl} class="health-dock" role="region" aria-label="Studio notifications and system status">
+		{#if trayOpen}
+			<div id="studio-health-tray" class="health-tray" role="dialog" aria-label="System alerts and quick fixes">
+				<div class="tray-header">
+					<div>
+						<strong>System status &amp; alerts</strong>
+						<span class="tray-sub">
+							{totalNoticeCount} {totalNoticeCount === 1 ? 'item' : 'items'}
+							{#if autoRetryAttempt > 0 && report?.storageSnapshot?.status === 'warming_up'}
+								· Auto-retrying…
+							{/if}
+						</span>
+					</div>
+					<div class="tray-header-actions">
+						<button
+							type="button"
+							class="readiness-btn readiness-btn-ghost"
+							disabled={loading || repairing}
+							onclick={() => {
+								autoRetryAttempt = 0;
+								void fetchReadiness(undefined, false);
+							}}
+						>
+							{loading ? 'Checking…' : 'Retry'}
+						</button>
+						<button
+							type="button"
+							class="readiness-btn readiness-btn-ghost"
+							onclick={() => openGuide(primaryBlocker?.id ?? 'working_storage')}
+						>
+							Setup guide
+						</button>
+						<button
+							type="button"
+							class="readiness-dismiss"
+							aria-label="Dismiss all current alerts"
+							title="Dismiss"
+							onclick={dismissAllCurrent}
+						>
+							×
+						</button>
+					</div>
+				</div>
+
+				<ul class="tray-list">
+					{#if externalNotice}
+						<li class="tray-item">
+							<span class="row-indicator is-warn" aria-hidden="true"></span>
+							<div class="tray-item-copy">
+								<span class="row-title">Studio notice</span>
+								<span class="tray-item-text">{externalNotice}</span>
+							</div>
+							<button
+								type="button"
+								class="readiness-btn readiness-btn-ghost"
+								onclick={() => onDismissExternalNotice?.()}
+							>
+								Dismiss
+							</button>
+						</li>
+					{/if}
+					{#if feedback}
+						<li class="tray-item">
+							<span
+								class="row-indicator"
+								class:is-ok={feedbackTone === 'ok'}
+								class:is-warn={feedbackTone === 'warn'}
+								aria-hidden="true"
+							></span>
+							<div class="tray-item-copy">
+								<span class="row-title">Status update</span>
+								<span class="tray-item-text">{feedback}</span>
+							</div>
+						</li>
+					{/if}
+					{#each issueChecks as issue (issue.id)}
+						<li class="tray-item">
+							<span
+								class="row-indicator"
+								class:is-warn={issue.status === 'warn'}
+								class:is-required={issue.status === 'action_required'}
+								aria-hidden="true"
+							></span>
+							<div class="tray-item-copy">
+								<span class="row-title">{issue.title}</span>
+								<span class="tray-item-text">{issue.summary}</span>
+								{#if issue.detail}
+									<span class="tray-item-detail">{issue.detail}</span>
+								{/if}
+							</div>
+							{#if issue.action}
+								<button
+									type="button"
+									class="readiness-btn readiness-btn-primary"
+									disabled={busyActionKey !== null}
+									onclick={() => issue.action && executeAction(issue.action, issue.id)}
+								>
+									{busyActionKey === `${issue.id}:${issue.action.kind}`
+										? 'Working…'
+										: issue.action.label}
+								</button>
+							{/if}
+						</li>
+					{/each}
+				</ul>
+			</div>
+		{/if}
+
+		<div class="health-pill tone-{pillTone}">
 			<button
+				bind:this={triggerBtnEl}
 				type="button"
-				class="readiness-btn readiness-btn-ghost"
-				onclick={() => openGuide()}
+				class="health-pill-trigger"
+				aria-expanded={trayOpen}
+				aria-controls="studio-health-tray"
+				onclick={() => (trayOpen = !trayOpen)}
 			>
-				Setup guide
+				<span class="readiness-dot" aria-hidden="true"></span>
+				<span class="pill-text" role="status">
+					{#if externalNotice}
+						{externalNotice}
+						{#if totalNoticeCount > 1}
+							<span class="pill-count">+{totalNoticeCount - 1}</span>
+						{/if}
+					{:else if feedback && issueChecks.length === 0}
+						{feedback}
+					{:else if primaryBlocker}
+						<strong>{primaryBlocker.title}</strong>
+						{#if totalNoticeCount > 1}
+							<span class="pill-count">+{totalNoticeCount - 1}</span>
+						{/if}
+					{/if}
+				</span>
+				<span class="pill-chevron">{trayOpen ? '▾' : '▴'}</span>
 			</button>
 			<button
 				type="button"
-				class="readiness-dismiss"
-				aria-label="Dismiss readiness banner"
-				onclick={() => {
-					dismissed = true;
-					feedback = '';
-				}}
+				class="pill-dismiss"
+				aria-label="Dismiss notification pill"
+				title="Dismiss"
+				onclick={dismissAllCurrent}
 			>
 				×
 			</button>
@@ -400,7 +671,7 @@
 	<div class="readiness-modal">
 		<header class="readiness-header">
 			<div>
-				<h2 id="startup-readiness-title">Studio setup &amp; readiness</h2>
+				<h2 id="startup-readiness-title">Studio &amp; Storage Setup Guide</h2>
 				<p class="readiness-subtitle">
 					{#if report}
 						{#if requiredChecks.length > 0}
@@ -473,6 +744,49 @@
 					{#if activeCheck.detail}
 						<p class="readiness-focus-detail">{activeCheck.detail}</p>
 					{/if}
+
+					{#if activeCheck.id === 'working_storage' && report.storageSnapshot}
+						{@const snap = report.storageSnapshot}
+						<div class="storage-guide-card">
+							<div class="storage-guide-head">
+								<div>
+									<strong>{snap.label}</strong>
+									<span class="storage-guide-meta">
+										{snap.kind.toUpperCase()} · {snap.mountedLocationsCount}/{snap.configuredLocationsCount} configured drives online
+									</span>
+								</div>
+								{#if snap.freeBytes !== null && snap.totalBytes !== null}
+									<span class="storage-guide-cap">
+										{formatStorageBytes(snap.freeBytes)} free of {formatStorageBytes(snap.totalBytes)}
+										{#if snap.usedPercent !== null}({snap.usedPercent}%){/if}
+									</span>
+								{/if}
+							</div>
+							{#if snap.usedPercent !== null}
+								<div class="cap-bar" aria-label="Storage utilization">
+									<div
+										class="cap-fill"
+										class:high={snap.usedPercent >= 88}
+										style={`width: ${Math.min(100, Math.max(2, snap.usedPercent))}%`}
+									></div>
+								</div>
+							{/if}
+							<ol class="storage-checklist">
+								{#each snap.setupChecklist as step (step.id)}
+									<li class="checklist-row">
+										<span class="check-mark" class:ok={step.ok}>{step.ok ? '✓' : '!'}</span>
+										<div class="checklist-copy">
+											<span>{step.label}</span>
+											{#if step.hint}
+												<span class="checklist-hint">{step.hint}</span>
+											{/if}
+										</div>
+									</li>
+								{/each}
+							</ol>
+						</div>
+					{/if}
+
 					{#if activeCheck.action || activeCheck.secondaryAction}
 						<div class="readiness-focus-actions">
 							{#if activeCheck.action}
@@ -540,7 +854,10 @@
 					type="button"
 					class="readiness-btn readiness-btn-ghost"
 					disabled={loading || repairing}
-					onclick={() => void fetchReadiness(undefined, false)}
+					onclick={() => {
+						autoRetryAttempt = 0;
+						void fetchReadiness(undefined, false);
+					}}
 				>
 					{loading ? 'Checking…' : 'Re-check all'}
 				</button>
@@ -585,35 +902,176 @@
 </dialog>
 
 <style>
-	.readiness-banner {
+	.health-dock {
+		position: fixed;
+		bottom: var(--space-4);
+		left: 50%;
+		transform: translateX(-50%);
+		z-index: var(--z-toast);
+		display: flex;
+		flex-direction: column;
+		align-items: center;
+		gap: var(--space-2);
+		max-width: min(36rem, calc(100vw - var(--space-6)));
+	}
+
+	.health-pill {
+		display: inline-flex;
+		align-items: center;
+		background: var(--color-surface-glass-strong);
+		border: 1px solid var(--color-border-strong);
+		border-radius: var(--radius-full);
+		box-shadow: var(--shadow-pill);
+		overflow: hidden;
+		font-size: var(--text-xs);
+	}
+
+	.health-pill.tone-danger {
+		border-color: var(--color-status-danger-border);
+		color: var(--color-status-danger);
+	}
+
+	.health-pill.tone-warn {
+		border-color: var(--color-status-warn-border);
+		color: var(--color-status-warn);
+	}
+
+	.health-pill.tone-ok {
+		border-color: var(--color-status-ok-border);
+		color: var(--color-status-ok);
+	}
+
+	.health-pill.tone-info {
+		border-color: var(--color-accent-interactive-border);
+		color: var(--color-accent-interactive);
+	}
+
+	.health-pill-trigger {
+		display: inline-flex;
+		align-items: center;
+		gap: var(--space-2);
+		padding: var(--space-2) var(--space-3);
+		background: transparent;
+		border: 0;
+		color: inherit;
+		font: inherit;
+		cursor: pointer;
+	}
+
+	.pill-text {
+		color: var(--color-text-primary);
+		display: inline-flex;
+		align-items: center;
+		gap: var(--space-2);
+		max-width: 24rem;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+
+	.pill-count {
+		padding: 0 var(--space-2);
+		border-radius: var(--radius-full);
+		background: var(--color-surface-overlay);
+		color: var(--color-text-secondary);
+		font-family: var(--font-mono);
+		font-size: var(--text-2xs);
+	}
+
+	.pill-chevron {
+		color: var(--color-text-muted);
+		font-size: var(--text-2xs);
+	}
+
+	.pill-dismiss {
+		border: 0;
+		border-left: 1px solid var(--color-border-subtle);
+		background: transparent;
+		color: var(--color-text-muted);
+		padding: var(--space-2) var(--space-3);
+		cursor: pointer;
+		font-size: var(--text-sm);
+		line-height: var(--leading-none);
+	}
+
+	.pill-dismiss:hover {
+		background: var(--color-surface-overlay);
+		color: var(--color-text-primary);
+	}
+
+	.health-tray {
+		width: min(34rem, calc(100vw - var(--space-6)));
+		background: var(--color-surface-glass-strong);
+		border: 1px solid var(--color-border-strong);
+		border-radius: var(--radius-xl);
+		box-shadow: var(--shadow-dock);
+		padding: var(--space-3);
+		display: flex;
+		flex-direction: column;
+		gap: var(--space-2);
+	}
+
+	.tray-header {
 		display: flex;
 		align-items: center;
 		justify-content: space-between;
-		gap: var(--space-3);
-		padding: var(--space-2) var(--space-5);
-		background: var(--color-status-warn-soft);
-		color: var(--color-status-warn);
-		border-bottom: 1px solid var(--color-status-warn-border);
+		gap: var(--space-2);
+		padding-bottom: var(--space-2);
+		border-bottom: 1px solid var(--color-border-subtle);
 		font-size: var(--text-xs);
-		flex-wrap: wrap;
 	}
-	.readiness-banner.tone-ok {
-		background: var(--color-status-ok-soft);
-		color: var(--color-status-ok);
-		border-bottom-color: var(--color-status-ok-border);
+
+	.tray-sub {
+		display: block;
+		color: var(--color-text-muted);
+		font-size: var(--text-2xs);
 	}
-	.readiness-banner.tone-info {
-		background: var(--color-accent-interactive-soft);
-		color: var(--color-accent-interactive);
-		border-bottom-color: var(--color-accent-interactive-border);
-	}
-	.readiness-banner-copy {
+
+	.tray-header-actions {
 		display: flex;
 		align-items: center;
-		gap: var(--space-2);
-		min-width: 0;
-		flex: 1 1 auto;
+		gap: var(--space-1);
 	}
+
+	.tray-list {
+		list-style: none;
+		margin: 0;
+		padding: 0;
+		display: flex;
+		flex-direction: column;
+		gap: var(--space-2);
+		max-height: 18rem;
+		overflow-y: auto;
+	}
+
+	.tray-item {
+		display: flex;
+		align-items: flex-start;
+		gap: var(--space-2);
+		padding: var(--space-2);
+		border-radius: var(--radius-md);
+		background: var(--color-surface-raised);
+		border: 1px solid var(--color-border-subtle);
+	}
+
+	.tray-item-copy {
+		display: flex;
+		flex-direction: column;
+		gap: var(--space-1);
+		flex: 1 1 auto;
+		min-width: 0;
+	}
+
+	.tray-item-text {
+		font-size: var(--text-xs);
+		color: var(--color-text-primary);
+	}
+
+	.tray-item-detail {
+		font-size: var(--text-caption);
+		color: var(--color-text-muted);
+	}
+
 	.readiness-dot {
 		width: var(--space-2);
 		height: var(--space-2);
@@ -621,16 +1079,7 @@
 		background: currentColor;
 		flex-shrink: 0;
 	}
-	.readiness-banner-text {
-		color: var(--color-text-primary);
-		line-height: var(--leading-snug);
-	}
-	.readiness-banner-actions {
-		display: flex;
-		align-items: center;
-		gap: var(--space-2);
-		flex-shrink: 0;
-	}
+
 	.readiness-btn {
 		display: inline-flex;
 		align-items: center;
@@ -692,7 +1141,7 @@
 		background: var(--color-surface-card);
 		color: var(--color-text-primary);
 		box-shadow: var(--shadow-lg);
-		width: min(40rem, calc(100vw - var(--space-6)));
+		width: min(42rem, calc(100vw - var(--space-6)));
 		max-height: calc(100vh - var(--space-8));
 		margin: auto;
 	}
@@ -848,6 +1297,90 @@
 		line-height: var(--leading-normal);
 		word-break: break-word;
 	}
+
+	.storage-guide-card {
+		display: flex;
+		flex-direction: column;
+		gap: var(--space-2);
+		padding: var(--space-3);
+		border-radius: var(--radius-md);
+		background: var(--color-surface-inset);
+		border: 1px solid var(--color-border-subtle);
+		margin-top: var(--space-1);
+	}
+	.storage-guide-head {
+		display: flex;
+		justify-content: space-between;
+		align-items: center;
+		gap: var(--space-2);
+		flex-wrap: wrap;
+		font-size: var(--text-xs);
+	}
+	.storage-guide-meta {
+		display: block;
+		color: var(--color-text-muted);
+		font-size: var(--text-2xs);
+	}
+	.storage-guide-cap {
+		font-family: var(--font-mono);
+		font-size: var(--text-caption);
+		color: var(--color-text-secondary);
+	}
+	.cap-bar {
+		height: var(--space-2);
+		border-radius: var(--radius-full);
+		background: var(--color-surface-overlay);
+		overflow: hidden;
+	}
+	.cap-fill {
+		height: 100%;
+		background: var(--color-accent-interactive);
+		border-radius: var(--radius-full);
+	}
+	.cap-fill.high {
+		background: var(--color-status-warn);
+	}
+	.storage-checklist {
+		list-style: none;
+		margin: 0;
+		padding: 0;
+		display: flex;
+		flex-direction: column;
+		gap: var(--space-2);
+	}
+	.checklist-row {
+		display: flex;
+		align-items: flex-start;
+		gap: var(--space-2);
+		font-size: var(--text-xs);
+	}
+	.check-mark {
+		width: var(--space-4);
+		height: var(--space-4);
+		border-radius: var(--radius-full);
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		font-size: var(--text-2xs);
+		font-weight: var(--weight-bold);
+		background: var(--color-status-warn-soft);
+		color: var(--color-status-warn);
+		flex-shrink: 0;
+	}
+	.check-mark.ok {
+		background: var(--color-status-ok-soft);
+		color: var(--color-status-ok);
+	}
+	.checklist-copy {
+		display: flex;
+		flex-direction: column;
+		gap: var(--space-1);
+	}
+	.checklist-hint {
+		font-size: var(--text-caption);
+		color: var(--color-text-muted);
+	}
+
 	.readiness-focus-actions {
 		display: flex;
 		flex-wrap: wrap;
@@ -886,6 +1419,7 @@
 		border-radius: var(--radius-full);
 		background: var(--color-text-muted);
 		flex-shrink: 0;
+		margin-top: var(--space-1);
 	}
 	.row-indicator.is-ok {
 		background: var(--color-status-ok);

@@ -31,6 +31,7 @@ vi.mock('../../src/lib/server/branding-service', () => ({
 	listBrandingReviews: fixture.reviews,
 	saveBrandingReview: fixture.save,
 	listRebrandJobs: () => [],
+	reapStalledRebrandJobs: () => [],
 	onRebrandJobCompleted: fixture.completion,
 	startRebrandJob: fixture.render,
 	validateBrandingReviews: fixture.validate,

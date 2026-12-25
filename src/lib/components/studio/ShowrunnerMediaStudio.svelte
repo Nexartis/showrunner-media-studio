@@ -133,6 +133,7 @@
 	import MasterDeliverWorkspace from './MasterDeliverWorkspace.svelte';
 	import ShowCompilerWorkspace from './ShowCompilerWorkspace.svelte';
 	import ShowrunnerWorkspace from './ShowrunnerWorkspace.svelte';
+	import MediaVaultCustodyPanel from './MediaVaultCustodyPanel.svelte';
 	import BrandingReview from './BrandingReview.svelte';
 	import SignalMagazineWorkspace from './SignalMagazineWorkspace.svelte';
 	import HomeDashboard from './HomeDashboard.svelte';
@@ -317,8 +318,8 @@
 	}
 
 	let currentStation = $state<ShowrunnerStation>(DEFAULT_STATION);
-	let inboxSubTab = $state<'downloads' | 'submissions' | 'ingest'>('submissions');
-	let compilerSubView = $state<'order' | 'bumper' | 'review'>('order');
+	let inboxSubTab = $state<'downloads' | 'submissions' | 'ingest' | 'vault'>('submissions');
+	let compilerSubView = $state<'order' | 'builder' | 'bumper' | 'review'>('order');
 	let masterSubTab = $state<'final-review' | 'splitsheets' | 'wheels'>('final-review');
 	let signalSubTab = $state<'research' | 'composer' | 'flipper'>('research');
 	let settingsSubTab = $state<
@@ -350,7 +351,11 @@
 	let djMixDraftState = $state({ dirty: false, busy: false });
 	let stationNotice = $state('');
 	let readinessVersion = $state(0);
+	let sharedReadinessReport = $state<any>(null);
 	let setupGuideRequest = $state(0);
+	let setupGuideStepId = $state<
+		'media_engine' | 'working_storage' | 'showrunner_connection' | 'catalog_health' | 'codrive_and_automation' | null
+	>(null);
 	let admittedUrl = '';
 	let telemetryController: OperatorTelemetryController | null = null;
 	let agentOsStream: EventSource | null = null;
@@ -368,8 +373,9 @@
 	const mountedStations: Record<string, number> = {};
 	let inboxPendingSubSwap = false;
 
-	function inboxBranchKey(tab: typeof inboxSubTab): 'ingest' | 'workspace' {
+	function inboxBranchKey(tab: typeof inboxSubTab): 'ingest' | 'vault' | 'workspace' {
 		if (tab === 'ingest') return 'ingest';
+		if (tab === 'vault') return 'vault';
 		return 'workspace';
 	}
 
@@ -890,7 +896,7 @@
 			return { station: 'home' };
 		if (raw === 'command') {
 			if (tab === 'splitsheets') return { station: 'master', masterSubTab: 'splitsheets' };
-			if (tab === 'downloads' || tab === 'ingest') {
+			if (tab === 'downloads' || tab === 'ingest' || tab === 'vault') {
 				return { station: 'inbox', inboxSubTab: tab };
 			}
 			return { station: 'inbox', inboxSubTab: 'submissions' };
@@ -913,7 +919,7 @@
 			if (tab === 'review') return { station: 'compiler', compilerSubView: 'review' };
 			return {
 				station: 'inbox',
-				...(tab === 'downloads' || tab === 'ingest' || tab === 'submissions'
+				...(tab === 'downloads' || tab === 'ingest' || tab === 'submissions' || tab === 'vault'
 					? { inboxSubTab: tab }
 					: {})
 			};
@@ -925,7 +931,7 @@
 			if (finalReview) return { station: 'master', masterSubTab: 'final-review' };
 			return {
 				station: 'compiler',
-				...(tab === 'bumper' || tab === 'order' || tab === 'review'
+				...(tab === 'bumper' || tab === 'builder' || tab === 'order' || tab === 'review'
 					? { compilerSubView: tab }
 					: tab === 'nle'
 						? { compilerSubView: 'order' as const }
@@ -1638,7 +1644,35 @@
 	/>
 
 	<div class="studio-main-column">
-		{#if stationNotice}
+		{#if !remote}
+			<StartupReadiness
+				refreshVersion={readinessVersion}
+				openGuideRequest={setupGuideRequest}
+				openStepId={setupGuideStepId}
+				externalNotice={stationNotice}
+				onDismissExternalNotice={() => (stationNotice = '')}
+				onOpenConnect={() => (desktopConnectOpen = true)}
+				onOpenStorage={() => setStation('settings', { tab: 'storage' })}
+				onOpenCodriveSettings={() => openConnectAgentModal('brain')}
+				onOpenAutomation={() => setStation('settings', { tab: 'automation' })}
+				onConnectionRefreshed={() => void probeDesktopConnection(true)}
+				onReportChange={(next) => (sharedReadinessReport = next)}
+				onStatusRecovered={() => {
+					window.dispatchEvent(
+						new CustomEvent('agent-os:ui-command', {
+							detail: { type: 'refresh_station', payload: { station: currentStation } }
+						})
+					);
+				}}
+				onCatalogRepaired={() => {
+					window.dispatchEvent(
+						new CustomEvent('agent-os:ui-command', {
+							detail: { type: 'refresh_station', payload: { station: 'compiler' } }
+						})
+					);
+				}}
+			/>
+		{:else if stationNotice}
 			<div class="station-notice" role="status">
 				<span>{stationNotice}</span>
 				<button
@@ -1652,22 +1686,6 @@
 			</div>
 		{/if}
 		{#if !remote}
-			<StartupReadiness
-				refreshVersion={readinessVersion}
-				openGuideRequest={setupGuideRequest}
-				onOpenConnect={() => (desktopConnectOpen = true)}
-				onOpenStorage={() => setStation('settings', { tab: 'storage' })}
-				onOpenCodriveSettings={() => openConnectAgentModal('brain')}
-				onOpenAutomation={() => setStation('settings', { tab: 'automation' })}
-				onConnectionRefreshed={() => void probeDesktopConnection(true)}
-				onCatalogRepaired={() => {
-					window.dispatchEvent(
-						new CustomEvent('agent-os:ui-command', {
-							detail: { type: 'refresh_station', payload: { station: 'compiler' } }
-						})
-					);
-				}}
-			/>
 			{#if !codriveOpen && codrivePendingPrompts > 0}
 				<div class="codrive-approval-strip" role="status">
 					<span>
@@ -1723,9 +1741,12 @@
 							{#if !remote}
 								<button
 									class="home-settings"
-									title="Inspect startup readiness and setup guide"
+									title="Inspect startup readiness and storage setup guide"
 									type="button"
-									onclick={() => (setupGuideRequest += 1)}>Setup guide</button
+									onclick={() => {
+										setupGuideStepId = null;
+										setupGuideRequest += 1;
+									}}>Setup guide</button
 								>
 								<button
 									class="home-settings"
@@ -1739,8 +1760,17 @@
 					<div class="station-subbody">
 						<HomeDashboard
 							showDirector={!remote}
+							sharedReadiness={sharedReadinessReport}
+							sharedHealth={health}
+							onRecheckReadiness={() => (readinessVersion += 1)}
 							onNavigateStation={(st, options) => setStation(st as ShowrunnerStation, options)}
 							onOpenCodrive={remote ? undefined : openCodrive}
+							onOpenStorageGuide={remote
+								? undefined
+								: () => {
+										setupGuideStepId = 'working_storage';
+										setupGuideRequest += 1;
+									}}
 						/>
 					</div>
 				{:else if currentStation === 'inbox'}
@@ -1755,13 +1785,16 @@
 									? { badge: downloadSummary.activeCount }
 									: {})
 							},
-							{ id: 'ingest', label: 'Ingest' }
+							{ id: 'ingest', label: 'Ingest' },
+							{ id: 'vault', label: 'Media Vault' }
 						]}
 						activeId={inboxSubTab}
 						onSelect={(id) => setStation('inbox', { tab: id })}
 					/>
 					<div class="station-subbody">
-						{#if inboxSubTab === 'ingest'}
+						{#if inboxSubTab === 'vault'}
+							<MediaVaultCustodyPanel />
+						{:else if inboxSubTab === 'ingest'}
 							<ShowrunnerWorkspace
 								initialTab="ingest"
 								onNavigateStation={(st, options) => setStation(st as ShowrunnerStation, options)}
