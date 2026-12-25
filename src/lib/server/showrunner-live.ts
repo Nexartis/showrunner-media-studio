@@ -28,6 +28,8 @@ export interface LiveCommandResult {
 	message?: string;
 	/** True when `content/list` succeeded while `assignments` returned HTTP 403 (degraded partial read). */
 	assignmentsUnavailable?: boolean;
+	/** True when assignments could not be fully fetched (403, error, timeout, or pagination exhaustion). */
+	assignmentsIncomplete?: boolean;
 	/** True when page 0 succeeded but later pagination hit a deadline or transient upstream error. */
 	partialPagination?: boolean;
 	checkedAt: string;
@@ -308,7 +310,10 @@ function parseContentTags(content: LiveContent): string[] {
 	return out;
 }
 
-function statusFor(assignment: LiveAssignment | undefined): ShowrunnerContentItem['status'] {
+function statusFor(
+	assignment: LiveAssignment | undefined,
+	assignmentsIncomplete = false
+): ShowrunnerContentItem['status'] {
 	switch (assignment?.status) {
 		case 'branded_approved':
 		case 'completed':
@@ -322,7 +327,9 @@ function statusFor(assignment: LiveAssignment | undefined): ShowrunnerContentIte
 		case 'archived':
 			return 'published';
 		default:
-			return assignment?.brandedMediaDid ? 'approved' : 'draft';
+			if (assignment?.brandedMediaDid) return 'approved';
+			if (!assignment && assignmentsIncomplete) return 'unknown';
+			return 'draft';
 	}
 }
 
@@ -344,8 +351,10 @@ function createdAt(value: LiveContent['createdAt']): string {
 
 export function mapLiveCommand(
 	contents: LiveContent[],
-	assignments: LiveAssignment[]
+	assignments: LiveAssignment[],
+	options?: { assignmentsIncomplete?: boolean }
 ): ShowrunnerContentItem[] {
+	const assignmentsIncomplete = options?.assignmentsIncomplete === true;
 	const byContent = new Map(
 		assignments
 			.filter((assignment) => Boolean(assignment.contentDid))
@@ -362,6 +371,7 @@ export function mapLiveCommand(
 		})
 		.map((content) => {
 			const assignment = byContent.get(didEquivalenceKey(content.did));
+			const hasUnknownAssignment = !assignment && assignmentsIncomplete;
 			const tags = parseContentTags(content);
 			return {
 				contentDid: content.did,
@@ -374,14 +384,18 @@ export function mapLiveCommand(
 				durationSeconds: Number(content.durationSeconds ?? 0),
 				genre: content.genre ?? 'AI Music Video',
 				format: content.genre === 'music_video' ? 'music_video' : (content.genre ?? 'music_video'),
-				status: statusFor(assignment),
+				status: statusFor(assignment, assignmentsIncomplete),
 				assignedTo: assignment?.assignedTo ?? content.assignedTo ?? null,
 				thumbnailUrl: content.thumbnailUrl ?? '/assets/ai-logo-coral.png',
 				...(tags.length ? { tags } : {}),
 				...(content.originApp ? { originApp: content.originApp } : {}),
 				...(content.surfaceClass ? { surfaceClass: content.surfaceClass } : {}),
 				...(assignment?.brandedMediaDid ? { brandedMediaDid: assignment.brandedMediaDid } : {}),
-				...(assignment?.status ? { assignmentStatus: assignment.status } : {}),
+				...(assignment?.status
+					? { assignmentStatus: assignment.status }
+					: hasUnknownAssignment
+						? { assignmentStatus: 'unknown', assignmentsIncomplete: true }
+						: {}),
 				createdAt: createdAt(content.createdAt)
 			} satisfies ShowrunnerContentItem;
 		});
@@ -599,6 +613,11 @@ export async function fetchLiveShowrunnerCommand(
 		const MAX_EXTRA_PAGES = 2;
 		const MAX_EXTRA_ASSIGNMENT_PAGES = 10;
 		let partialPagination = false;
+		let assignmentsIncomplete =
+			assignmentsForbiddenOnly ||
+			!assignmentResponse.ok ||
+			!assignmentBody.success ||
+			!Array.isArray(assignmentBody.data);
 
 		// Run content/list and assignments extra-page pagination concurrently within the
 		// shared wall-clock budget. If page 0 succeeded and a later page times out or
@@ -654,11 +673,14 @@ export async function fetchLiveShowrunnerCommand(
 		};
 
 		const paginateAssignments = async () => {
+			if (assignmentsIncomplete) return;
 			if ((assignmentBody.data?.length ?? 0) < PAGE_SIZE) return;
+			let completedAllPages = false;
 			// Fetch in bounded 2-page batches to cut sequential latency in half while stopping early.
 			for (let page = 1; page <= MAX_EXTRA_ASSIGNMENT_PAGES; page += 2) {
 				if (deadlineAt - Date.now() <= 1_000) {
 					partialPagination = true;
+					assignmentsIncomplete = true;
 					break;
 				}
 				const batchPages = [page];
@@ -687,7 +709,7 @@ export async function fetchLiveShowrunnerCommand(
 								SHOWRUNNER_LIVE_MAX_BODY_BYTES
 							)) as { success?: boolean; data?: LiveAssignment[] };
 							if (!aBody.success || !Array.isArray(aBody.data)) {
-								return { ok: true as const, rows: [] as LiveAssignment[] };
+								return { ok: false as const, rows: [] as LiveAssignment[] };
 							}
 							return { ok: true as const, rows: aBody.data };
 						} catch {
@@ -699,10 +721,12 @@ export async function fetchLiveShowrunnerCommand(
 				for (const res of batchResults) {
 					if (!res.ok) {
 						partialPagination = true;
+						assignmentsIncomplete = true;
 						stop = true;
 						break;
 					}
 					if (res.rows.length === 0) {
+						completedAllPages = true;
 						stop = true;
 						break;
 					}
@@ -715,11 +739,16 @@ export async function fetchLiveShowrunnerCommand(
 						added += 1;
 					}
 					if (res.rows.length < PAGE_SIZE || added === 0) {
+						completedAllPages = true;
 						stop = true;
 						break;
 					}
 				}
 				if (stop) break;
+			}
+			if (!completedAllPages) {
+				partialPagination = true;
+				assignmentsIncomplete = true;
 			}
 		};
 
@@ -728,8 +757,9 @@ export async function fetchLiveShowrunnerCommand(
 		return {
 			source: 'live',
 			transport,
-			items: mapLiveCommand(allContents, allAssignments),
+			items: mapLiveCommand(allContents, allAssignments, { assignmentsIncomplete }),
 			...(partialPagination ? { partialPagination: true } : {}),
+			...(assignmentsIncomplete ? { assignmentsIncomplete: true } : {}),
 			...(assignmentsForbiddenOnly
 				? {
 						assignmentsUnavailable: true,

@@ -50,7 +50,8 @@
 		pending_review: 'Pending review',
 		approved: 'Approved',
 		rejected: 'Rejected',
-		published: 'Archived'
+		published: 'Archived',
+		unknown: 'Status unknown'
 	};
 
 	function statusLabel(status: string): string {

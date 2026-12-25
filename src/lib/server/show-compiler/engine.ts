@@ -15,7 +15,7 @@ import {
 	statSync
 } from 'node:fs';
 import { copyFile, mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
-import { basename, dirname, extname, join, normalize, resolve, sep } from 'node:path';
+import { basename, dirname, extname, isAbsolute, join, normalize, resolve, sep } from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import {
@@ -57,7 +57,12 @@ import {
 import { writeJsonAtomic } from '../atomic-file.ts';
 import { inventoryFileSha256, resolveDisplayDimensions, type VideoStreamProbeLike } from '../branding-inventory.ts';
 import { listBrandingReviews, resolveIncomingRoot } from '../branding-service.ts';
-import { checkContainment, resolveArtifactRoot, resolveMediaRoots } from '../media-boundary.ts';
+import {
+	checkContainment,
+	isPathWithinMediaBoundary,
+	resolveArtifactRoot,
+	resolveMediaRoots
+} from '../media-boundary.ts';
 import { findMountForPath, readMountTableAsync } from '../storage-locations.ts';
 import { listExternalDriveEntries, probeExternalDriveVideo } from './external-drive.ts';
 import { getShowrunnerBrandedUploadManager } from '../showrunner-branded-upload.ts';
@@ -307,7 +312,7 @@ export interface ShowCompilerEngine {
 	readonly out: string;
 	canSweep(): boolean;
 	getActiveRenders(): Array<{ compId: string; log: string | null }>;
-	handle(request: Request, subPath: string): Promise<Response>;
+	handle(request: Request, subPath: string, runtime?: Record<string, unknown>): Promise<Response>;
 }
 
 const renderSettledListeners = new Set<(info: { out: string; comps: string[] }) => void>();
@@ -2925,7 +2930,11 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 		};
 	}
 
-	async function handle(request: Request, rawSubPath: string): Promise<Response> {
+	async function handle(
+		request: Request,
+		rawSubPath: string,
+		runtime?: Record<string, unknown>
+	): Promise<Response> {
 		await ensureRecovered();
 		const url = new URL(request.url);
 		const method = request.method || 'GET';
@@ -3899,13 +3908,33 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 						message: 'sourcePath, sourceSha256, and title are required.'
 					});
 				}
-				const mediaRoots = resolveMediaRoots(process.env as Record<string, unknown>);
-				const containment = checkContainment(sourcePath, [...mediaRoots.roots, OUT]);
-				if (!containment.allowed || !containment.canonical) {
-					return jsonResponse(422, {
+				let mediaRoots: ReturnType<typeof resolveMediaRoots>;
+				try {
+					mediaRoots = resolveMediaRoots(runtime ?? (process.env as Record<string, unknown>));
+				} catch (err) {
+					return jsonResponse(400, {
+						ok: false,
+						error: 'station_asset_media_roots_invalid',
+						message: err instanceof Error ? err.message : 'Configured media roots are invalid.'
+					});
+				}
+				const allowedRoots = [...mediaRoots.roots, OUT];
+				if (!isAbsolute(sourcePath) || !isPathWithinMediaBoundary(sourcePath, allowedRoots)) {
+					return jsonResponse(403, {
 						ok: false,
 						error: 'station_asset_outside_media_roots',
-						message: 'Source file must reside within configured Studio media roots.'
+						message: 'Source file is outside the configured media boundary.'
+					});
+				}
+				const containment = checkContainment(sourcePath, allowedRoots);
+				if (!containment.allowed) {
+					if (containment.reason === 'file_not_found') {
+						return jsonResponse(404, { ok: false, error: 'station_asset_source_missing' });
+					}
+					return jsonResponse(403, {
+						ok: false,
+						error: 'station_asset_outside_media_roots',
+						message: 'Source file is outside the configured media boundary.'
 					});
 				}
 				const canonicalSourcePath = containment.canonical;
@@ -3999,47 +4028,304 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 				};
 				let total = 0;
 				let removedBrandedDuplicates = 0;
-				const admitOp = catalogWrite
-					.catch(() => undefined)
-					.then(() =>
-						withCatalogFileLock(OUT, async () => {
-							const existingCatalog = ((await readJson(CATALOG_FILE)) ?? {
-								schema: 'aimvs-dj-sets-catalog/v2',
-								items: []
-							}) as {
-								schema?: string;
-								items?: Array<Record<string, unknown>>;
-								[key: string]: unknown;
-							};
-							const byKey = new Map<string, Record<string, unknown>>();
-							for (const it of existingCatalog.items ?? []) {
-								if (typeof it?.id !== 'string' || !it.id) continue;
-								// Remove any branded local-* duplicate matching this exact sourceSha256
-								if (
-									it.id.startsWith('local-') &&
-									(it.id === `local-${sourceSha256.slice(0, 16)}` ||
-										String(it.originalSha256 ?? '').toLowerCase() === sourceSha256 ||
-										String(it.sha256 ?? '').toLowerCase() === sourceSha256)
-								) {
-									removedBrandedDuplicates += 1;
-									continue;
+				let migratedCompilationReferences = 0;
+				let preservedReferencedDuplicates = 0;
+				await queueStateWrite(async () => {
+					const admitOp = catalogWrite
+						.catch(() => undefined)
+						.then(() =>
+							withCatalogFileLock(OUT, async () => {
+								const existingCatalog = ((await readJson(CATALOG_FILE)) ?? {
+									schema: 'aimvs-dj-sets-catalog/v2',
+									items: []
+								}) as {
+									schema?: string;
+									items?: Array<Record<string, unknown>>;
+									programmeMedia?: {
+										bookends?: Record<string, { intro?: string; end?: string; allowIntroCut?: boolean }>;
+										premiereIds?: string[];
+									};
+									[key: string]: unknown;
+								};
+								const existingItems = Array.isArray(existingCatalog.items) ? existingCatalog.items : [];
+								const duplicateLocalIds = new Set<string>();
+								for (const it of existingItems) {
+									if (typeof it?.id !== 'string' || !it.id) continue;
+									if (
+										it.id.startsWith('local-') &&
+										(it.id === `local-${sourceSha256.slice(0, 16)}` ||
+											String(it.originalSha256 ?? '').toLowerCase() === sourceSha256 ||
+											String(it.sha256 ?? '').toLowerCase() === sourceSha256)
+									) {
+										duplicateLocalIds.add(it.id);
+									}
 								}
-								byKey.set(it.id, it);
-							}
-							byKey.set(assetId, assetEntry);
-							const items = [...byKey.values()];
-							await writeJsonAtomic(CATALOG_FILE, {
-								...existingCatalog,
-								generatedAt: now,
-								items
-							});
-							jsonCache.delete(CATALOG_FILE);
-							catalogCache.signature = '';
-							total = items.length;
-						})
-					);
-				catalogWrite = admitOp;
-				await admitOp;
+
+								const unmigratableIds = new Set<string>();
+								let nextState: Record<string, unknown> | null = null;
+								let stateChanged = false;
+
+								if (duplicateLocalIds.size > 0 && existsSync(STATE_FILE)) {
+									const rawState = (await readJson(STATE_FILE)) as {
+										revision?: number;
+										comps?: Array<Record<string, unknown>>;
+										[key: string]: unknown;
+									} | null;
+									if (rawState && Array.isArray(rawState.comps)) {
+										// Preserve any duplicate ID used as a clip on an implicit rotateBumpers
+										// compilation (where compileProgram ignores items and requires clipIds to be kind==='clip').
+										for (const comp of rawState.comps) {
+											if (comp?.rotateBumpers === true && comp?.explicitStationCues !== true) {
+												if (Array.isArray(comp?.clipIds)) {
+													for (const cid of comp.clipIds) {
+														if (typeof cid === 'string' && duplicateLocalIds.has(cid)) {
+															unmigratableIds.add(cid);
+														}
+													}
+												}
+												if (Array.isArray(comp?.items)) {
+													for (const cue of comp.items as Array<Record<string, unknown>>) {
+														if (
+															cue &&
+															cue.kind === 'clip' &&
+															typeof cue.id === 'string' &&
+															duplicateLocalIds.has(cue.id)
+														) {
+															unmigratableIds.add(cue.id);
+														}
+													}
+												}
+											}
+										}
+										const migratableIds = new Set(
+											[...duplicateLocalIds].filter((id) => !unmigratableIds.has(id))
+										);
+										if (migratableIds.size > 0) {
+											const nextComps = rawState.comps.map((comp) => {
+												if (!comp || typeof comp !== 'object') return comp;
+												let compChanged = false;
+												const nextComp: Record<string, unknown> = { ...comp };
+
+												if (Array.isArray(comp.items)) {
+													let itemsChanged = false;
+													const nextItems = (comp.items as Array<Record<string, unknown>>).map((cue) => {
+														if (cue && typeof cue.id === 'string' && migratableIds.has(cue.id)) {
+															itemsChanged = true;
+															migratedCompilationReferences += 1;
+															return { ...cue, id: assetId, kind: 'bumper' };
+														}
+														return cue;
+													});
+													if (itemsChanged) {
+														compChanged = true;
+														nextComp.items = nextItems;
+														nextComp.clipIds = nextItems
+															.filter((c) => c?.kind === 'clip' && typeof c?.id === 'string')
+															.map((c) => String(c.id));
+													}
+												} else if (
+													Array.isArray(comp.clipIds) &&
+													(comp.clipIds as unknown[]).some(
+														(cid) => typeof cid === 'string' && migratableIds.has(cid)
+													)
+												) {
+													const nextItems = (comp.clipIds as unknown[])
+														.filter((cid): cid is string => typeof cid === 'string' && cid.length > 0)
+														.map((cid) => {
+															if (migratableIds.has(cid)) {
+																migratedCompilationReferences += 1;
+																return { id: assetId, kind: 'bumper' as const };
+															}
+															return { id: cid, kind: 'clip' as const };
+														});
+													compChanged = true;
+													nextComp.items = nextItems;
+													nextComp.clipIds = nextItems
+														.filter((c) => c.kind === 'clip')
+														.map((c) => c.id);
+												}
+
+												if (
+													!compChanged &&
+													Array.isArray(comp.clipIds) &&
+													(comp.clipIds as unknown[]).some(
+														(cid) => typeof cid === 'string' && migratableIds.has(cid)
+													)
+												) {
+													compChanged = true;
+													nextComp.clipIds = (comp.clipIds as unknown[]).filter(
+														(cid) => !(typeof cid === 'string' && migratableIds.has(cid))
+													);
+													migratedCompilationReferences += 1;
+												}
+
+												if (comp.bookends && typeof comp.bookends === 'object' && !Array.isArray(comp.bookends)) {
+													const bookends = { ...(comp.bookends as Record<string, unknown>) };
+													let bookendsChanged = false;
+													for (const [role, refId] of Object.entries(bookends)) {
+														if (typeof refId === 'string' && migratableIds.has(refId)) {
+															bookends[role] = assetId;
+															bookendsChanged = true;
+															migratedCompilationReferences += 1;
+														}
+													}
+													if (bookendsChanged) {
+														compChanged = true;
+														nextComp.bookends = bookends;
+													}
+												}
+
+												if (
+													comp.premiereChoices &&
+													typeof comp.premiereChoices === 'object' &&
+													!Array.isArray(comp.premiereChoices)
+												) {
+													const nextChoices: Record<string, string> = {};
+													let choicesChanged = false;
+													for (const [clipId, bumperId] of Object.entries(
+														comp.premiereChoices as Record<string, unknown>
+													)) {
+														if (migratableIds.has(clipId)) {
+															choicesChanged = true;
+															migratedCompilationReferences += 1;
+															continue;
+														}
+														if (typeof bumperId === 'string' && migratableIds.has(bumperId)) {
+															nextChoices[clipId] = assetId;
+															choicesChanged = true;
+															migratedCompilationReferences += 1;
+														} else if (typeof bumperId === 'string') {
+															nextChoices[clipId] = bumperId;
+														}
+													}
+													if (choicesChanged) {
+														compChanged = true;
+														if (Object.keys(nextChoices).length > 0) {
+															nextComp.premiereChoices = nextChoices;
+														} else {
+															delete nextComp.premiereChoices;
+														}
+													}
+												}
+
+												if (compChanged) stateChanged = true;
+												return compChanged ? nextComp : comp;
+											});
+											if (stateChanged) {
+												nextState = {
+													...rawState,
+													revision: Number(rawState.revision ?? 0) + 1,
+													updatedAt: now,
+													comps: nextComps
+												};
+											}
+										}
+									}
+								}
+
+								const migratableIds = new Set(
+									[...duplicateLocalIds].filter((id) => !unmigratableIds.has(id))
+								);
+								preservedReferencedDuplicates = unmigratableIds.size;
+
+								// Migrate catalog-level programmeMedia bookends and premiereIds if they reference removed local-* IDs
+								let nextProgrammeMedia = existingCatalog.programmeMedia;
+								if (migratableIds.size > 0 && existingCatalog.programmeMedia) {
+									const pm = existingCatalog.programmeMedia;
+									let pmChanged = false;
+									let nextBookends = pm.bookends;
+									if (pm.bookends && typeof pm.bookends === 'object') {
+										const copiedBookends: Record<
+											string,
+											{ intro?: string; end?: string; allowIntroCut?: boolean }
+										> = {};
+										for (const [compKey, entry] of Object.entries(pm.bookends)) {
+											if (!entry || typeof entry !== 'object') {
+												copiedBookends[compKey] = entry;
+												continue;
+											}
+											const updated = { ...entry };
+											if (typeof updated.intro === 'string' && migratableIds.has(updated.intro)) {
+												updated.intro = assetId;
+												pmChanged = true;
+												migratedCompilationReferences += 1;
+											}
+											if (typeof updated.end === 'string' && migratableIds.has(updated.end)) {
+												updated.end = assetId;
+												pmChanged = true;
+												migratedCompilationReferences += 1;
+											}
+											copiedBookends[compKey] = updated;
+										}
+										nextBookends = copiedBookends;
+									}
+									let nextPremiereIds = pm.premiereIds;
+									if (Array.isArray(pm.premiereIds)) {
+										const mapped = pm.premiereIds.map((pid) => {
+											if (migratableIds.has(pid)) {
+												pmChanged = true;
+												migratedCompilationReferences += 1;
+												return assetId;
+											}
+											return pid;
+										});
+										if (pmChanged) {
+											nextPremiereIds = [...new Set(mapped)];
+										}
+									}
+									if (pmChanged) {
+										nextProgrammeMedia = {
+											...pm,
+											...(nextBookends ? { bookends: nextBookends } : {}),
+											...(nextPremiereIds ? { premiereIds: nextPremiereIds } : {})
+										};
+									}
+								}
+
+								// Two-phase crash-safe update when state references are migrated:
+								// 1) Add station-* to catalog while retaining old local-* IDs
+								// 2) Atomically persist migrated state-v2.json pointing to station-*
+								// 3) Atomically persist final catalog-v2.json removing migrated local-* IDs
+								if (stateChanged && nextState) {
+									const stageMap = new Map<string, Record<string, unknown>>();
+									for (const it of existingItems) {
+										if (typeof it?.id === 'string' && it.id) stageMap.set(it.id, it);
+									}
+									stageMap.set(assetId, assetEntry);
+									await writeJsonAtomic(CATALOG_FILE, {
+										...existingCatalog,
+										generatedAt: now,
+										items: [...stageMap.values()]
+									});
+									await writeJsonAtomic(STATE_FILE, nextState);
+									jsonCache.delete(STATE_FILE);
+								}
+
+								const byKey = new Map<string, Record<string, unknown>>();
+								for (const it of existingItems) {
+									if (typeof it?.id !== 'string' || !it.id) continue;
+									if (migratableIds.has(it.id)) {
+										removedBrandedDuplicates += 1;
+										continue;
+									}
+									byKey.set(it.id, it);
+								}
+								byKey.set(assetId, assetEntry);
+								const items = [...byKey.values()];
+								await writeJsonAtomic(CATALOG_FILE, {
+									...existingCatalog,
+									...(nextProgrammeMedia ? { programmeMedia: nextProgrammeMedia } : {}),
+									generatedAt: now,
+									items
+								});
+								jsonCache.delete(CATALOG_FILE);
+								catalogCache.signature = '';
+								total = items.length;
+							})
+						);
+					catalogWrite = admitOp.catch(() => undefined);
+					await admitOp;
+				});
 				const admittedSummary = {
 					id: assetId,
 					fileName,
@@ -4056,6 +4342,8 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 					item: admittedSummary,
 					asset: admittedSummary,
 					removedBrandedDuplicates,
+					migratedCompilationReferences,
+					preservedReferencedDuplicates,
 					total
 				});
 			}

@@ -890,7 +890,8 @@ export async function promoteToUnbrandedStationAsset(
 				sourceSha256: input.sourceSha256
 			})
 		}),
-		'station-assets/admit'
+		'station-assets/admit',
+		runtime
 	);
 	const data = (await res.json().catch(() => ({}))) as {
 		ok?: boolean;

@@ -81,6 +81,7 @@ export interface SourceFetchSummary {
 	totalScanned?: number;
 	tags?: string[];
 	partialPagination?: boolean;
+	assignmentsIncomplete?: boolean;
 	code?: string;
 	message?: string;
 }
@@ -625,6 +626,7 @@ export async function fetchUnifiedMultiSourceCatalog(options: {
 	const byDid = new Map<string, ShowrunnerContentItem>();
 	const sourcesSummary: SourceFetchSummary[] = [];
 	let anyLive = false;
+	let anyAssignmentsIncomplete = false;
 	let firstFailureCode: LiveCommandResult['code'] | undefined;
 	let firstFailureMessage: string | undefined;
 
@@ -643,13 +645,14 @@ export async function fetchUnifiedMultiSourceCatalog(options: {
 				fetchFn
 			});
 			if (liveRes.source === 'live') {
-				if (liveRes.partialPagination) {
-					// Never cache truncated pagination snapshots; prefer a complete recent snapshot
+				if (liveRes.partialPagination || liveRes.assignmentsIncomplete) {
+					// Never cache truncated/incomplete snapshots; prefer a complete recent snapshot
 					// within the stale window so older approved items do not lose their assignments.
 					if (
 						useSourceCache &&
 						cached &&
 						!cached.res.partialPagination &&
+						!cached.res.assignmentsIncomplete &&
 						Date.now() - cached.at < SOURCE_CACHE_STALE_TTL_MS
 					) {
 						return cached.res;
@@ -724,6 +727,7 @@ export async function fetchUnifiedMultiSourceCatalog(options: {
 	for (const { src, res } of srResults) {
 		if (res.source === 'live') {
 			anyLive = true;
+			if (res.assignmentsIncomplete) anyAssignmentsIncomplete = true;
 			const isPrimary = isSameSourceOrigin(src.baseUrl, primaryBaseUrl);
 			const directMvs = isDirectMusicVideoShowSource(src.baseUrl);
 			const configuredTags = Array.isArray(src.tags) ? src.tags.filter(Boolean) : [];
@@ -760,6 +764,7 @@ export async function fetchUnifiedMultiSourceCatalog(options: {
 				ok: true,
 				itemCount: acceptedCount,
 				...(res.partialPagination ? { partialPagination: true } : {}),
+				...(res.assignmentsIncomplete ? { assignmentsIncomplete: true } : {}),
 				...(res.assignmentsUnavailable && res.message ? { message: res.message } : {}),
 				...(applyTagFilter ? { totalScanned: res.items.length, tags: configuredTags } : {})
 			});
@@ -857,6 +862,7 @@ export async function fetchUnifiedMultiSourceCatalog(options: {
 		transport: 'bearer',
 		items: unifiedItems,
 		...(anyPartialPagination ? { partialPagination: true } : {}),
+		...(anyAssignmentsIncomplete ? { assignmentsIncomplete: true } : {}),
 		checkedAt,
 		teamPreview: true,
 		sourcesSummary

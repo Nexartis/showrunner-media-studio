@@ -18,7 +18,8 @@
 		pending_review: 'Pending review',
 		approved: 'Approved',
 		rejected: 'Rejected',
-		published: 'Archived (Showrunner)'
+		published: 'Archived (Showrunner)',
+		unknown: 'Status unknown'
 	};
 
 	function statusLabel(status: string): string {

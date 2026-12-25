@@ -1230,7 +1230,16 @@ export class ShowrunnerAutopilot {
 				const brandedLibraryIndex = this.readCachedBrandedLibraryIndex();
 				const sourceById = new Map(enabledSources.map((s) => [s.id, s]));
 				const primaryBaseUrl = session.showrunnerBaseUrl?.replace(/\/+$/u, '') ?? null;
+				let skippedIncompleteAssignments = 0;
 				const pending = live.items.filter((item) => {
+					if (
+						item.assignmentsIncomplete ||
+						item.assignmentStatus === 'unknown' ||
+						item.status === 'unknown'
+					) {
+						skippedIncompleteAssignments += 1;
+						return false;
+					}
 					if (item.status !== 'pending_review' && item.status !== 'draft') return false;
 					// Never re-enter already branded or derived branded assets into the review queue
 					if (isAlreadyBrandedSubmission(item)) return false;
@@ -1317,6 +1326,12 @@ export class ShowrunnerAutopilot {
 				});
 				const liveSourcesCount = live.sourcesSummary.filter((s) => s.ok).length || 1;
 				const failedSources = live.sourcesSummary.filter((s) => !s.ok);
+				if (skippedIncompleteAssignments > 0) {
+					this.record(
+						'poll',
+						`Excluded ${skippedIncompleteAssignments} submission(s) with incomplete Showrunner assignment pages from automatic intake.`
+					);
+				}
 				if (failedSources.length > 0) {
 					const names = failedSources
 						.map((s) => `${s.sourceName} (${s.code ?? 'error'})`)

@@ -488,7 +488,7 @@ export function setCachedMediaIntelligenceMemory(
 ): void {
 	if (!/^[a-f0-9]{64}$/u.test(sha256)) return;
 	const key = `${artifactRoot}:${sha256}`;
-	if (intelligenceMemCache.size >= INTELLIGENCE_MEM_CACHE_MAX) {
+	if (!intelligenceMemCache.has(key) && intelligenceMemCache.size >= INTELLIGENCE_MEM_CACHE_MAX) {
 		const firstKey = intelligenceMemCache.keys().next().value;
 		if (firstKey) intelligenceMemCache.delete(firstKey);
 	}
@@ -514,7 +514,7 @@ export async function readCachedMediaIntelligence(
 		setCachedMediaIntelligenceMemory(artifactRoot, sha256, parsed);
 		return parsed;
 	} catch {
-		if (intelligenceMemCache.size >= INTELLIGENCE_MEM_CACHE_MAX) {
+		if (!intelligenceMemCache.has(key) && intelligenceMemCache.size >= INTELLIGENCE_MEM_CACHE_MAX) {
 			const firstKey = intelligenceMemCache.keys().next().value;
 			if (firstKey) intelligenceMemCache.delete(firstKey);
 		}
@@ -866,6 +866,7 @@ export async function analyzeMediaIntelligence(
 		const tmp = `${target}.${randomUUID()}.tmp`;
 		await writeFile(tmp, `${JSON.stringify(record, null, 2)}\n`, 'utf8');
 		await rename(tmp, target);
+		setCachedMediaIntelligenceMemory(options.artifactRoot, options.sha256, record);
 	}
 
 	return record;
