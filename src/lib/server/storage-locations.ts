@@ -212,6 +212,10 @@ export function sanitizeSmbUrl(rawUrl: unknown): string | null {
 	if (typeof rawUrl !== 'string') return null;
 	const trimmed = rawUrl.trim();
 	if (!trimmed) return null;
+	for (let i = 0; i < trimmed.length; i += 1) {
+		const code = trimmed.charCodeAt(i);
+		if (code <= 0x1f || code === 0x7f) return null;
+	}
 	try {
 		const parsed = new URL(trimmed);
 		if (parsed.protocol !== 'smb:' || !parsed.hostname) return null;
@@ -479,7 +483,11 @@ async function statCapacityAsync(
 	if (resolved.startsWith('/Volumes/')) {
 		const mountMatch = findMountForPath(resolved, mounts);
 		if (!mountMatch) {
-			capacityCache.delete(resolved);
+			for (const key of capacityCache.keys()) {
+				if (resolved === key || resolved.startsWith(`${key}/`) || key.startsWith(`${resolved}/`)) {
+					capacityCache.delete(key);
+				}
+			}
 			return offline;
 		}
 		const cached = capacityCache.get(mountMatch.mountPoint);
@@ -764,18 +772,29 @@ export async function reconnectNasStorageLocation(
 				location: { ...loc, ...(await statCapacityAsync(loc.path, beforeMounts)) }
 			};
 		}
-		if (!loc.smbUrl) {
-			return { ok: false, message: `${loc.label} has no SMB URL configured for auto-reconnect.` };
+		const safeSmbUrl = sanitizeSmbUrl(loc.smbUrl);
+		if (!safeSmbUrl) {
+			return { ok: false, message: `${loc.label} has no valid SMB URL configured for auto-reconnect.` };
+		}
+		const sharePath = new URL(safeSmbUrl).pathname.replace(/^\/+|\/+$/gu, '');
+		if (!sharePath) {
+			return {
+				ok: false,
+				message: `${loc.label} SMB URL must include a share name (e.g. smb://nas.local/ShareName).`
+			};
 		}
 		if (process.platform !== 'darwin') {
 			return { ok: false, message: 'Automatic SMB reconnect is currently supported on macOS.' };
 		}
 		try {
-			const escaped = loc.smbUrl.replace(/["\\]/gu, '\\$&');
-			await execFileAsync('osascript', ['-e', `mount volume "${escaped}"`], {
-				timeout: 30_000,
-				killSignal: 'SIGKILL'
-			});
+			await execFileAsync(
+				'osascript',
+				['-e', 'on run argv', '-e', 'mount volume (item 1 of argv)', '-e', 'end run', '--', safeSmbUrl],
+				{
+					timeout: 30_000,
+					killSignal: 'SIGKILL'
+				}
+			);
 			invalidateMountTableCache();
 			const afterMounts = await readMountTableAsync({ bypassCache: true });
 			const status: StorageLocationStatus = {
@@ -829,6 +848,29 @@ export async function openNativeSmbConnectDialog(
 		return {
 			ok: false,
 			message: err instanceof Error ? err.message : 'Could not open Finder Connect dialog.'
+		};
+	}
+}
+
+export async function openMacPrivacyFilesSettings(): Promise<{ ok: boolean; message: string }> {
+	if (process.platform !== 'darwin') {
+		return { ok: false, message: 'macOS Privacy Settings deep link is only available on macOS.' };
+	}
+	try {
+		await execFileAsync(
+			'open',
+			['x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders'],
+			{ timeout: 10_000 }
+		);
+		return {
+			ok: true,
+			message:
+				'Opened macOS System Settings → Privacy & Security → Files & Folders. Enable Showrunner Media Studio for Network/Removable Volumes.'
+		};
+	} catch (err) {
+		return {
+			ok: false,
+			message: err instanceof Error ? err.message : 'Could not open macOS Privacy Settings.'
 		};
 	}
 }

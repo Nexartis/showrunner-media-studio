@@ -15,6 +15,7 @@ import {
 	clearDesktopSessionNeedsReconnect,
 	ensureFreshDesktopSession,
 	markDesktopSessionNeedsReconnect,
+	onDesktopSessionChanged,
 	readStoredDesktopSession,
 	refreshDesktopShowrunnerTokens,
 	resolveConfiguredSources,
@@ -26,6 +27,17 @@ import { fetchLiveShowrunnerCommand, type LiveCommandResult } from './showrunner
 
 const SOURCE_CACHE_FRESH_TTL_MS = 20_000;
 const SOURCE_CACHE_STALE_TTL_MS = 5 * 60_000;
+const SOURCE_CACHE_MAX_ENTRIES = 64;
+
+function setBoundedCache<T>(cache: Map<string, T>, key: string, value: T): void {
+	if (cache.has(key)) cache.delete(key);
+	cache.set(key, value);
+	while (cache.size > SOURCE_CACHE_MAX_ENTRIES) {
+		const oldest = cache.keys().next().value;
+		if (oldest === undefined) break;
+		cache.delete(oldest);
+	}
+}
 
 const showrunnerSourceFlight = new SingleFlight<LiveCommandResult>();
 const showrunnerSourceCache = new Map<string, { at: number; res: LiveCommandResult }>();
@@ -55,6 +67,10 @@ export function clearMultiSourceCatalogCache(): void {
 	ocmeSourceCache.clear();
 }
 
+onDesktopSessionChanged(() => {
+	clearMultiSourceCatalogCache();
+});
+
 export interface SourceFetchSummary {
 	sourceId: string;
 	sourceType: 'showrunner' | 'ocmeco';
@@ -64,6 +80,7 @@ export interface SourceFetchSummary {
 	itemCount: number;
 	totalScanned?: number;
 	tags?: string[];
+	partialPagination?: boolean;
 	code?: string;
 	message?: string;
 }
@@ -626,7 +643,22 @@ export async function fetchUnifiedMultiSourceCatalog(options: {
 				fetchFn
 			});
 			if (liveRes.source === 'live') {
-				if (useSourceCache) showrunnerSourceCache.set(key, { at: Date.now(), res: liveRes });
+				if (liveRes.partialPagination) {
+					// Never cache truncated pagination snapshots; prefer a complete recent snapshot
+					// within the stale window so older approved items do not lose their assignments.
+					if (
+						useSourceCache &&
+						cached &&
+						!cached.res.partialPagination &&
+						Date.now() - cached.at < SOURCE_CACHE_STALE_TTL_MS
+					) {
+						return cached.res;
+					}
+					return liveRes;
+				}
+				if (useSourceCache) {
+					setBoundedCache(showrunnerSourceCache, key, { at: Date.now(), res: liveRes });
+				}
 				return liveRes;
 			}
 			// Stale-if-error on transient upstream outages (never mask auth failures)
@@ -655,7 +687,9 @@ export async function fetchUnifiedMultiSourceCatalog(options: {
 				fetchFn
 			});
 			if (ocmeRes.ok) {
-				if (useSourceCache) ocmeSourceCache.set(key, { at: Date.now(), res: ocmeRes });
+				if (useSourceCache) {
+					setBoundedCache(ocmeSourceCache, key, { at: Date.now(), res: ocmeRes });
+				}
 				return ocmeRes;
 			}
 			if (
@@ -725,6 +759,7 @@ export async function fetchUnifiedMultiSourceCatalog(options: {
 				baseUrl: src.baseUrl,
 				ok: true,
 				itemCount: acceptedCount,
+				...(res.partialPagination ? { partialPagination: true } : {}),
 				...(res.assignmentsUnavailable && res.message ? { message: res.message } : {}),
 				...(applyTagFilter ? { totalScanned: res.items.length, tags: configuredTags } : {})
 			});
@@ -816,10 +851,12 @@ export async function fetchUnifiedMultiSourceCatalog(options: {
 	if (!anyAuthFailed) {
 		clearDesktopSessionNeedsReconnect(session.email, session.plane);
 	}
+	const anyPartialPagination = sourcesSummary.some((s) => s.partialPagination === true);
 	return {
 		source: 'live',
 		transport: 'bearer',
 		items: unifiedItems,
+		...(anyPartialPagination ? { partialPagination: true } : {}),
 		checkedAt,
 		teamPreview: true,
 		sourcesSummary

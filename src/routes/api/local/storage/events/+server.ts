@@ -20,42 +20,31 @@ export const GET: RequestHandler = async (event) => {
 
 	const stream = new ReadableStream<Uint8Array>({
 		start(controller) {
-			let closed = false;
-			const send = (eventName: string, payload: unknown) => {
-				if (closed) return;
+			if (event.request.signal.aborted) {
 				try {
-					controller.enqueue(
-						encoder.encode(`event: ${eventName}\ndata: ${JSON.stringify(payload)}\n\n`)
-					);
+					controller.close();
 				} catch {
-					closed = true;
-					cleanup?.();
+					// Already closed
 				}
-			};
+				return;
+			}
 
-			send('snapshot', manager.getSnapshot());
-			const unsub = manager.subscribe((snapshot, previous) => {
-				send('snapshot', snapshot);
-				if (!previous.online && snapshot.online) {
-					send('recovered', snapshot);
-				}
-			});
-			const keepAlive = setInterval(() => {
-				if (closed) return;
-				try {
-					controller.enqueue(encoder.encode(': ping\n\n'));
-				} catch {
-					closed = true;
-					cleanup?.();
-				}
-			}, 25_000);
-			keepAlive.unref?.();
+			let closed = false;
+			let unsub: (() => void) | null = null;
+			let keepAlive: ReturnType<typeof setInterval> | null = null;
 
 			cleanup = () => {
 				if (closed) return;
 				closed = true;
-				clearInterval(keepAlive);
-				unsub();
+				if (keepAlive) {
+					clearInterval(keepAlive);
+					keepAlive = null;
+				}
+				if (unsub) {
+					const release = unsub;
+					unsub = null;
+					release();
+				}
 				try {
 					controller.close();
 				} catch {
@@ -63,7 +52,35 @@ export const GET: RequestHandler = async (event) => {
 				}
 			};
 
+			const send = (eventName: string, payload: unknown) => {
+				if (closed) return;
+				try {
+					controller.enqueue(
+						encoder.encode(`event: ${eventName}\ndata: ${JSON.stringify(payload)}\n\n`)
+					);
+				} catch {
+					cleanup?.();
+				}
+			};
+
 			event.request.signal.addEventListener('abort', () => cleanup?.(), { once: true });
+			unsub = manager.subscribe((snapshot, previous) => {
+				send('snapshot', snapshot);
+				if (!previous.online && snapshot.online) {
+					send('recovered', snapshot);
+				}
+			});
+			keepAlive = setInterval(() => {
+				if (closed) return;
+				try {
+					controller.enqueue(encoder.encode(': ping\n\n'));
+				} catch {
+					cleanup?.();
+				}
+			}, 25_000);
+			keepAlive.unref?.();
+
+			send('snapshot', manager.getSnapshot());
 		},
 		cancel() {
 			cleanup?.();

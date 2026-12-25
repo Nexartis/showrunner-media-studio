@@ -57,7 +57,7 @@ import {
 import { writeJsonAtomic } from '../atomic-file.ts';
 import { inventoryFileSha256, resolveDisplayDimensions, type VideoStreamProbeLike } from '../branding-inventory.ts';
 import { listBrandingReviews, resolveIncomingRoot } from '../branding-service.ts';
-import { resolveArtifactRoot, resolveMediaRoots } from '../media-boundary.ts';
+import { checkContainment, resolveArtifactRoot, resolveMediaRoots } from '../media-boundary.ts';
 import { findMountForPath, readMountTableAsync } from '../storage-locations.ts';
 import { listExternalDriveEntries, probeExternalDriveVideo } from './external-drive.ts';
 import { getShowrunnerBrandedUploadManager } from '../showrunner-branded-upload.ts';
@@ -2765,8 +2765,40 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 			const eqKey = didEquivalenceKey(rawDid);
 			if (eqKey && !historyByEquiv.has(eqKey)) historyByEquiv.set(eqKey, stat);
 		}
-		const enrichedItems = await Promise.all(
-			(base.items ?? []).map(async (item: any) => {
+		const statWithTimeout = (filePath: string): Promise<boolean> =>
+			new Promise((resolveStat) => {
+				let settled = false;
+				const timer = setTimeout(() => {
+					if (!settled) {
+						settled = true;
+						resolveStat(false);
+					}
+				}, 2_000);
+				timer.unref?.();
+				stat(filePath)
+					.then((s) => {
+						if (!settled) {
+							settled = true;
+							clearTimeout(timer);
+							resolveStat(s.isFile() && s.size > 0);
+						}
+					})
+					.catch(() => {
+						if (!settled) {
+							settled = true;
+							clearTimeout(timer);
+							resolveStat(false);
+						}
+					});
+			});
+		const baseItems: any[] = base.items ?? [];
+		const enrichedItems: any[] = new Array(baseItems.length);
+		const STAT_CONCURRENCY = 12;
+		let nextIdx = 0;
+		const runEnrichWorker = async () => {
+			while (nextIdx < baseItems.length) {
+				const idx = nextIdx++;
+				const item = baseItems[idx];
 				const rawPath = typeof item.path === 'string' ? item.path : '';
 				const volMatch = /^\/Volumes\/([^/]+)/u.exec(rawPath);
 				const cloudBacked = isCloudBackedCatalogItem(item);
@@ -2775,9 +2807,7 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 					if (volMatch && !isVolumeOnline(volMatch[1])) {
 						localAvailable = false;
 					} else {
-						localAvailable = await stat(rawPath)
-							.then((s) => s.isFile() && s.size > 0)
-							.catch(() => false);
+						localAvailable = await statWithTimeout(rawPath);
 					}
 				}
 				const playable =
@@ -2820,7 +2850,7 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 				].sort();
 				const moods = [...new Set([...(intel?.moods ?? []), ...textFacets.moods])].sort();
 				const themes = [...new Set([...(intel?.themes ?? []), ...textFacets.themes])].sort();
-				return {
+				enrichedItems[idx] = {
 					...item,
 					localAvailable,
 					playableOnDisk: localAvailable,
@@ -2881,7 +2911,10 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 							}
 						: {})
 				};
-			})
+			}
+		};
+		await Promise.all(
+			Array.from({ length: Math.min(STAT_CONCURRENCY, baseItems.length) }, () => runEnrichWorker())
 		);
 		return {
 			base,
@@ -3866,10 +3899,29 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 						message: 'sourcePath, sourceSha256, and title are required.'
 					});
 				}
-				if (!realFile(sourcePath)) {
+				const mediaRoots = resolveMediaRoots(process.env as Record<string, unknown>);
+				const containment = checkContainment(sourcePath, [...mediaRoots.roots, OUT]);
+				if (!containment.allowed || !containment.canonical) {
+					return jsonResponse(422, {
+						ok: false,
+						error: 'station_asset_outside_media_roots',
+						message: 'Source file must reside within configured Studio media roots.'
+					});
+				}
+				const canonicalSourcePath = containment.canonical;
+				const ALLOWED_STATION_ASSET_EXTS = new Set(['.mp4', '.mov', '.m4v', '.mkv', '.webm']);
+				const ext = extname(canonicalSourcePath).toLowerCase();
+				if (!ALLOWED_STATION_ASSET_EXTS.has(ext)) {
+					return jsonResponse(422, {
+						ok: false,
+						error: 'station_asset_unsupported_type',
+						message: 'Only video files (.mp4, .mov, .m4v, .mkv, .webm) can be admitted as station assets.'
+					});
+				}
+				if (!realFile(canonicalSourcePath)) {
 					return jsonResponse(404, { ok: false, error: 'station_asset_source_missing' });
 				}
-				const actualSha = await inventoryFileSha256(sourcePath);
+				const actualSha = await inventoryFileSha256(canonicalSourcePath);
 				if (actualSha !== sourceSha256) {
 					return jsonResponse(422, {
 						ok: false,
@@ -3877,7 +3929,7 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 						message: 'Source file digest does not match expected SHA-256.'
 					});
 				}
-				const probed = probeLocalVideo(sourcePath);
+				const probed = probeLocalVideo(canonicalSourcePath);
 				if (!probed || !Number.isFinite(probed.durationSeconds) || probed.durationSeconds <= 0) {
 					return jsonResponse(422, {
 						ok: false,
@@ -3887,7 +3939,6 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 				}
 				const assetsDir = join(OUT, 'showrunner-assets');
 				await mkdir(assetsDir, { recursive: true });
-				const ext = extname(sourcePath).toLowerCase() || '.mp4';
 				const slug = title
 					.replace(/[^a-zA-Z0-9._-]+/gu, '_')
 					.replace(/^_+|_+$/gu, '')
@@ -3896,7 +3947,7 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 				const destPath = join(assetsDir, fileName);
 				const tmpDest = join(assetsDir, `.tmp-${randomUUID()}${ext}`);
 				try {
-					await copyFile(sourcePath, tmpDest);
+					await copyFile(canonicalSourcePath, tmpDest);
 					await rename(tmpDest, destPath);
 				} catch (err) {
 					await rm(tmpDest, { force: true }).catch(() => {});
@@ -3920,7 +3971,7 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 				const assetEntry: Record<string, unknown> = {
 					id: assetId,
 					path: destPath,
-					originalPath: sourcePath,
+					originalPath: canonicalSourcePath,
 					originalSha256: sourceSha256,
 					name: title,
 					title,

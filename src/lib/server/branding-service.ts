@@ -206,6 +206,7 @@ export function onRebrandJobCompleted(listener: (job: RebrandJob) => void): () =
 }
 
 function notifyRebrandJobCompleted(jobId: string): void {
+	invalidateBrandingReviewsCache();
 	let snapshot: RebrandJob;
 	try {
 		snapshot = readRebrandJob(jobId);
@@ -276,8 +277,14 @@ export function projectRebrandJob(job: RebrandJob): RebrandJob {
 let storeSingleton: BrandingReviewStore | null = null;
 let casDbSingleton: Database.Database | null = null;
 let casDbPath: string | null = null;
+let brandingMediaCacheEpoch = 0;
+
+export function getBrandingMediaCacheEpoch(): number {
+	return brandingMediaCacheEpoch;
+}
 
 export function invalidateBrandingReviewsCache(): void {
+	brandingMediaCacheEpoch += 1;
 	// Hook preserved for callers; verifiedMasters + completedJobOutputsCache + hashCache accelerate reads without stale snapshots.
 }
 
@@ -838,6 +845,15 @@ export async function promoteToUnbrandedStationAsset(
 			422
 		);
 	}
+	const store = brandingStore();
+	const current = store.get(input.sourceSha256);
+	if (
+		input.expectedUpdatedAt !== undefined &&
+		(current?.updatedAt ?? null) !== input.expectedUpdatedAt
+	) {
+		throw staleReviewError();
+	}
+	const resolvedArtist = (input.artist?.trim() || current?.artist || 'Station Asset').slice(0, 200);
 	const configuredOut =
 		typeof runtime.DJ_SETS_OUT === 'string' && runtime.DJ_SETS_OUT.trim()
 			? runtime.DJ_SETS_OUT.trim()
@@ -870,6 +886,7 @@ export async function promoteToUnbrandedStationAsset(
 			body: JSON.stringify({
 				sourcePath: containment.canonical,
 				title: input.title.trim(),
+				artist: resolvedArtist,
 				sourceSha256: input.sourceSha256
 			})
 		}),
@@ -889,14 +906,12 @@ export async function promoteToUnbrandedStationAsset(
 			res.status >= 400 && res.status < 600 ? res.status : 500
 		);
 	}
-	const store = brandingStore();
-	const current = store.get(input.sourceSha256);
 	const saved = compareAndSetBrandingReview(
 		{
 			sourceSha256: input.sourceSha256,
 			sourcePath: containment.canonical,
 			title: input.title.trim(),
-			artist: (input.artist?.trim() || current?.artist || 'Station Asset').slice(0, 200),
+			artist: resolvedArtist,
 			handle: current?.handle ?? '',
 			platform: current?.platform ?? 'X',
 			template: 'bumper',
@@ -908,6 +923,7 @@ export async function promoteToUnbrandedStationAsset(
 		},
 		null
 	);
+	invalidateBrandingReviewsCache();
 	return {
 		stationAsset: {
 			id: data.item.id,

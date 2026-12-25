@@ -1,6 +1,6 @@
 <!-- SPDX-License-Identifier: MIT -->
 <script lang="ts">
-	import { onMount } from 'svelte';
+	import { onMount, untrack } from 'svelte';
 	import StudioIntroduction from './StudioIntroduction.svelte';
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
@@ -346,15 +346,19 @@
 		});
 	});
 
+	let prevStorageOnline: boolean | undefined;
 	$effect(() => {
-		if (
-			studioReadiness?.storageSnapshot?.online &&
-			(storageReconnecting || showListUnavailable || Object.keys(failures).length > 0)
-		) {
-			storageReconnecting = false;
-			storageRetryAttempt = 0;
-			void load();
-		}
+		const isOnline = studioReadiness?.storageSnapshot?.online;
+		const recoveredFromOffline = prevStorageOnline === false && isOnline === true;
+		prevStorageOnline = isOnline;
+		if (!recoveredFromOffline) return;
+		untrack(() => {
+			if (storageReconnecting || showListUnavailable || Object.keys(failures).length > 0) {
+				storageReconnecting = false;
+				storageRetryAttempt = 0;
+				void load();
+			}
+		});
 	});
 
 	onMount(() => {

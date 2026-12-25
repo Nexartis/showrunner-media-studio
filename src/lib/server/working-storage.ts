@@ -215,8 +215,10 @@ export async function workingStorageAvailable(mounts?: Map<string, MountEntry>):
 			if (outcome !== TIMEOUT && outcome.ok) {
 				lastCheckTimedOut = false;
 				lastCheckErrorCode = null;
-				lastVerifiedAtMs = Date.now();
-				lastVerifiedAt = new Date(lastVerifiedAtMs).toISOString();
+				const verifiedNow = Date.now();
+				lastVerifiedAtMs = verifiedNow;
+				lastSuccessfulVerifyMs = verifiedNow;
+				lastVerifiedAt = new Date(verifiedNow).toISOString();
 				lastVerifiedIdentity = active.identity;
 				consecutiveFailures = 0;
 				return true;
@@ -228,6 +230,9 @@ export async function workingStorageAvailable(mounts?: Map<string, MountEntry>):
 				lastCheckTimedOut = isTimeout;
 				lastCheckErrorCode = code;
 				lastVerifiedAtMs = 0;
+				if (!isTransient) {
+					lastSuccessfulVerifyMs = 0;
+				}
 				consecutiveFailures += 1;
 				return false;
 			}
@@ -242,9 +247,11 @@ export async function workingStorageAvailable(mounts?: Map<string, MountEntry>):
 }
 
 let lastVerifiedAtMs = 0;
+let lastSuccessfulVerifyMs = 0;
 
 export function invalidateWorkingStorageCache(): void {
 	lastVerifiedAtMs = 0;
+	lastSuccessfulVerifyMs = 0;
 }
 
 /**
@@ -294,7 +301,7 @@ export async function workingStorageReadGraceAvailable(
 	) {
 		return true;
 	}
-	const prevVerifiedAtMs = lastVerifiedIdentity === active.identity ? lastVerifiedAtMs : 0;
+	const prevVerifiedAtMs = lastVerifiedIdentity === active.identity ? lastSuccessfulVerifyMs : 0;
 	const ok = await workingStorageAvailable();
 	if (ok) return true;
 	const transient =

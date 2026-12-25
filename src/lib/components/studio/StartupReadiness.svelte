@@ -9,6 +9,7 @@
 
 	type ReadinessActionKind =
 		| 'reconnect_storage'
+		| 'open_privacy_settings'
 		| 'open_storage'
 		| 'connect_showrunner'
 		| 'refresh_showrunner'
@@ -406,6 +407,33 @@
 			}
 			return;
 		}
+		if (action.kind === 'open_privacy_settings') {
+			busyActionKey = key;
+			try {
+				const res = await fetch('/api/local/readiness', {
+					method: 'POST',
+					headers: { 'content-type': 'application/json' },
+					cache: 'no-store',
+					body: JSON.stringify({ action: 'open_privacy_settings' })
+				});
+				const data = (await res.json().catch(() => null)) as ReadinessReport | null;
+				if (data && Array.isArray(data.checks)) {
+					report = data;
+					onReportChange?.(data);
+				}
+				setTransientFeedback(
+					data?.message ||
+						'Opened macOS System Settings → Privacy & Security → Files & Folders. Enable Showrunner Media Studio, then click Retry.',
+					res.ok ? 'info' : 'warn',
+					9000
+				);
+			} catch {
+				setTransientFeedback('Could not open macOS Privacy Settings.', 'warn');
+			} finally {
+				busyActionKey = null;
+			}
+			return;
+		}
 		if (action.kind === 'reconnect_storage' && action.storageId) {
 			busyActionKey = key;
 			setTransientFeedback('Reconnecting network storage…', 'info');
@@ -493,6 +521,9 @@
 						const snap = JSON.parse((ev as MessageEvent).data) as { online?: boolean; state?: string };
 						if (snap.online === false) {
 							wasStorageOffline = true;
+							if (report?.storageSnapshot?.online !== false) {
+								triggerImmediateProbe();
+							}
 						} else if (snap.online === true && wasStorageOffline) {
 							autoRetryAttempt = 0;
 							void fetchReadiness(undefined, false);

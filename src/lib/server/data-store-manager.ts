@@ -301,14 +301,52 @@ export class DataStoreManager {
 	}
 
 	/**
+	 * Synchronously transition an online snapshot to a recovering state when an
+	 * active request hits the 503 gate so the very first 503 never reports a
+	 * contradictory `storageState: "online"` and SSE emits `recovered` on restore.
+	 */
+	markDegraded(): DataStoreSnapshot {
+		const plan = this.getActivePlan();
+		if (!plan || !this.snapshot.online) return this.getSnapshot();
+		const loc = this.findPlanLocation(plan);
+		const isNasAuto = this.platform() === 'darwin' && loc?.kind === 'nas' && Boolean(loc.smbUrl);
+		const permissionBlocked = this.now() < this.permissionBlockedUntilMs;
+		const nextState: DataStoreState = permissionBlocked
+			? 'permission_required'
+			: isNasAuto
+				? 'reconnecting'
+				: 'warming_up';
+		const retryAfterMs = permissionBlocked ? null : (this.backoffMs[0] ?? 2_000);
+		return this.updateSnapshot({
+			state: nextState,
+			online: false,
+			recoverable: !permissionBlocked,
+			locationId: plan.locationId,
+			label: loc?.label ?? plan.volume,
+			kind: loc?.kind ?? null,
+			volumePath: plan.volume,
+			retryAfterMs,
+			lastErrorMessage:
+				nextState === 'reconnecting'
+					? `Reconnecting to ${loc?.label ?? 'NAS working storage'}…`
+					: nextState === 'permission_required'
+						? `macOS permission is needed to access ${loc?.label ?? 'working storage'}.`
+						: `${loc?.label ?? 'Working storage'} is waking up — retrying automatically.`
+		});
+	}
+
+	/**
 	 * Non-blocking nudge invoked when an incoming API request encounters a 503 gate.
 	 * Respects single-flight locks and TCC permission circuit breaker.
 	 */
 	requestRecovery(): void {
-		if (!this.started) return;
-		if (this.verifyInFlight || this.reconnectInFlight) return;
 		const plan = this.getActivePlan();
 		if (!plan) return;
+		if (this.snapshot.online) {
+			this.markDegraded();
+		}
+		if (!this.started) return;
+		if (this.verifyInFlight || this.reconnectInFlight) return;
 		if (this.snapshot.state === 'permission_required' && this.now() < this.permissionBlockedUntilMs) {
 			// Still allow passive mount/verify probe (never triggers osascript!) in case user clicked Allow.
 			void this.verifyNow({ bypassMountCache: true });

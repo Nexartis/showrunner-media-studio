@@ -9,6 +9,7 @@ import {
 	addOrUpdateStorageLocation,
 	discoverMountedVolumesAsync,
 	listStorageLocationStatusesAsync,
+	openMacPrivacyFilesSettings,
 	openNativeSmbConnectDialog,
 	readMountTableAsync,
 	removeStorageLocationById,
@@ -139,6 +140,11 @@ export const POST: RequestHandler = async (event) => {
 					? body.smbUrl
 					: '';
 		const res = await openNativeSmbConnectDialog(target);
+		return json(res, { status: res.ok ? 200 : 400, headers: NO_STORE });
+	}
+
+	if (action === 'open_privacy_settings') {
+		const res = await openMacPrivacyFilesSettings();
 		return json(res, { status: res.ok ? 200 : 400, headers: NO_STORE });
 	}
 

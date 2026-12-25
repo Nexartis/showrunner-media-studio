@@ -192,4 +192,46 @@ describe('DataStoreManager', () => {
 			vi.useRealTimers();
 		}
 	});
+
+	it('synchronously marks snapshot degraded on requestRecovery() so the first 503 never reports online', async () => {
+		let healthy = true;
+		const transitions: Array<{ prevOnline: boolean; nextOnline: boolean; state: string }> = [];
+		const mgr = createDataStoreManager({
+			platform: () => 'darwin',
+			getActivePlan: () => NAS_PLAN,
+			readLocations: () => [NAS_LOCATION],
+			readMountTable: async () => (healthy ? MOUNTED_TABLE : new Map()),
+			verifyWorkingStorage: async () => healthy,
+			getDiagnostics: () => ({
+				timedOut: false,
+				lastErrorCode: healthy ? null : 'ETIMEDOUT',
+				lastVerifiedAt: healthy ? new Date().toISOString() : null,
+				consecutiveFailures: 0
+			}),
+			reconnectNas: vi.fn(async () => ({ ok: false, message: 'still offline' })),
+			invalidateCaches: vi.fn()
+		});
+
+		await mgr.verifyNow();
+		expect(mgr.getSnapshot().online).toBe(true);
+		expect(mgr.getSnapshot().state).toBe('online');
+
+		mgr.subscribe((next, prev) => {
+			transitions.push({ prevOnline: prev.online, nextOnline: next.online, state: next.state });
+		});
+
+		healthy = false;
+		mgr.requestRecovery();
+		const degradedSnap = mgr.getSnapshot();
+		expect(degradedSnap.online).toBe(false);
+		expect(degradedSnap.state).toBe('reconnecting');
+		expect(degradedSnap.recoverable).toBe(true);
+
+		healthy = true;
+		await mgr.verifyNow();
+		expect(mgr.getSnapshot().online).toBe(true);
+		expect(transitions.some((t) => !t.prevOnline && t.nextOnline && t.state === 'online')).toBe(
+			true
+		);
+	});
 });

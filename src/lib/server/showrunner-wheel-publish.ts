@@ -1327,6 +1327,10 @@ class ShowrunnerWheelPublishManager {
 		}
 		assertAttachmentScope(rec, initialSession);
 		let session = initialSession;
+		const lastAttempt: { preDispatch: boolean; status: number | null } = {
+			preDispatch: false,
+			status: null
+		};
 		const callAddToChannel = async () => {
 			let refreshedOn401 = false;
 			const attachUrl = `${baseUrl}/api/showrunner/playlists/add-to-channel`;
@@ -1345,6 +1349,8 @@ class ShowrunnerWheelPublishManager {
 			};
 			return withRetry(
 				async () => {
+					lastAttempt.preDispatch = false;
+					lastAttempt.status = null;
 					let response = await fetchFn(attachUrl, {
 						method: 'POST',
 						headers: {
@@ -1383,6 +1389,8 @@ class ShowrunnerWheelPublishManager {
 						}
 					}
 					const body = ((await response.json().catch(() => null)) ?? {}) as AttachBody;
+					lastAttempt.status = response.status;
+					lastAttempt.preDispatch = body.preDispatch === true;
 					// Never blindly retry ambiguous post-dispatch 502/504 responses. Only retry a
 					// 502/504 inline when Showrunner explicitly guarantees `preDispatch: true`.
 					const safePreDispatch5xx =
@@ -1570,17 +1578,21 @@ class ShowrunnerWheelPublishManager {
 				? 'attach_channel_unconfirmed'
 				: body.code ||
 					(res?.status === 401 ? 'showrunner_auth_required' : 'attach_channel_failed');
-			const status = res ? (res.ok ? 502 : res.status) : 502;
-			rec.channelId = rec.channelId ?? params.channelId;
-			rec.channelName = rec.channelName ?? params.channelName ?? params.channelId;
+			const status = res ? (res.ok ? 502 : res.status) : (lastAttempt.status ?? 502);
+			const sameChannel = rec.channelId === params.channelId;
+			rec.channelId = params.channelId;
+			rec.channelName = params.channelName ?? (sameChannel ? rec.channelName : undefined) ?? params.channelId;
 			rec.channelAttachStatus = 'failed';
 			delete rec.broadcastDid;
 			rec.channelAttachLastErrorCode = errorCode;
 			rec.channelAttachRemoteState = observedRemoteState;
 
+			const effectiveStatus = res?.status ?? lastAttempt.status;
 			const isPreDispatchRetryable =
 				body.preDispatch === true ||
-				(res !== null && (res.status === 408 || res.status === 429));
+				lastAttempt.preDispatch ||
+				effectiveStatus === 408 ||
+				effectiveStatus === 429;
 			const isReconcileOnlyRetryable =
 				!isPreDispatchRetryable &&
 				(ambiguousAttach ||

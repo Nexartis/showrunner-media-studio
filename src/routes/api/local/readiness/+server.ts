@@ -33,6 +33,7 @@ import {
 import { invalidateExternalDriveCache } from '$lib/server/show-compiler/external-drive';
 import {
 	listStorageLocationStatusesAsync,
+	openMacPrivacyFilesSettings,
 	readMountTableAsync
 } from '$lib/server/storage-locations';
 import { getDataStoreManager } from '$lib/server/data-store-manager';
@@ -53,6 +54,7 @@ type ReadinessStatus = 'ok' | 'warn' | 'action_required';
 
 type ReadinessActionKind =
 	| 'reconnect_storage'
+	| 'open_privacy_settings'
 	| 'open_storage'
 	| 'connect_showrunner'
 	| 'refresh_showrunner'
@@ -425,12 +427,16 @@ async function buildReadinessReport(platformEnv?: Record<string, unknown>): Prom
 										: `Verify read/write access and the workspace marker on ${loc?.label ?? 'working storage'}, then click Re-check all.`
 									: 'Reconnect the drive or NAS share so media reads and renders can resume.',
 					action:
-						!mountedButUnreadable && loc && loc.kind === 'nas' && loc.smbUrl
-							? { kind: 'reconnect_storage', label: 'Reconnect drive', storageId: loc.id }
-							: { kind: 'open_storage', label: 'Open Storage settings' },
-					...(!mountedButUnreadable && loc && loc.kind === 'nas' && loc.smbUrl
+						isMac && ((mountedButUnreadable && permissionDenied) || dsmPermissionBlocked)
+							? { kind: 'open_privacy_settings', label: 'Open macOS Privacy Settings' }
+							: !mountedButUnreadable && loc && loc.kind === 'nas' && loc.smbUrl
+								? { kind: 'reconnect_storage', label: 'Reconnect drive', storageId: loc.id }
+								: { kind: 'open_storage', label: 'Open Storage settings' },
+					...(isMac && ((mountedButUnreadable && permissionDenied) || dsmPermissionBlocked)
 						? { secondaryAction: { kind: 'open_storage', label: 'Storage settings' } }
-						: {})
+						: !mountedButUnreadable && loc && loc.kind === 'nas' && loc.smbUrl
+							? { secondaryAction: { kind: 'open_storage', label: 'Storage settings' } }
+							: {})
 				});
 			} else if (ws.restartRequired) {
 				checks.push({
@@ -705,6 +711,19 @@ export const POST: RequestHandler = async (event) => {
 
 	const action = typeof body.action === 'string' ? body.action.trim() : 'repair';
 	const platformEnv = event.platform?.env as Record<string, unknown> | undefined;
+
+	if (action === 'open_privacy_settings') {
+		const opened = await openMacPrivacyFilesSettings();
+		const report = await buildReadinessReport(platformEnv);
+		return json(
+			{
+				...report,
+				ok: opened.ok,
+				message: opened.message
+			},
+			{ status: opened.ok ? 200 : 400, headers: NO_STORE }
+		);
+	}
 
 	if (action === 'reconnect_storage') {
 		const storageId = typeof body.storageId === 'string' ? body.storageId.trim() : '';

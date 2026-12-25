@@ -256,6 +256,7 @@
 	let storageRetryTimer: ReturnType<typeof setTimeout> | null = null;
 	let storageRetryAttempt = 0;
 	let previewRetryCount = 0;
+	let previewRetryTimer: ReturnType<typeof setTimeout> | null = null;
 	let promotingSha = $state<string | null>(null);
 	let filter = $state<Filter>('review');
 	let search = $state('');
@@ -1069,9 +1070,19 @@
 			void loadAutopilot(true);
 		}, 30_000);
 	});
+	$effect(() => {
+		void selectedSha;
+		previewRetryCount = 0;
+		if (previewRetryTimer) {
+			clearTimeout(previewRetryTimer);
+			previewRetryTimer = null;
+		}
+	});
+
 	onDestroy(() => {
 		pauseAllDocumentMedia();
 		if (storageRetryTimer) clearTimeout(storageRetryTimer);
+		if (previewRetryTimer) clearTimeout(previewRetryTimer);
 		if (autosaveTimer) clearTimeout(autosaveTimer);
 		if (jobTimer) clearTimeout(jobTimer);
 		if (toastTimer) clearTimeout(toastTimer);
@@ -2839,7 +2850,9 @@
 										isPlaying = false;
 										if (previewRetryCount < 2) {
 											previewRetryCount += 1;
-											setTimeout(() => {
+											if (previewRetryTimer) clearTimeout(previewRetryTimer);
+											previewRetryTimer = setTimeout(() => {
+												previewRetryTimer = null;
 												mediaVersion += 1;
 											}, 2_000);
 										}

@@ -13,6 +13,7 @@ import {
 	invalidateBroadcastStateCache
 } from '../../src/lib/server/showrunner-wheel-publish';
 import { ShowrunnerDownloadManager } from '../../src/lib/server/showrunner-downloads';
+import { sanitizeSmbUrl } from '../../src/lib/server/storage-locations';
 import {
 	invalidateWorkingStorageCache,
 	workingStorageAvailable,
@@ -209,6 +210,7 @@ describe('Production hardening & latency optimizations', () => {
 	it('admits an unbranded station bumper cleanly without writing a sidecar and removes branded local-* duplicates', async () => {
 		const outDir = join(workDir, 'compiler-assets');
 		mkdirSync(outDir, { recursive: true });
+		vi.stubEnv('MEDIA_STUDIO_MEDIA_ROOTS', workDir);
 		const rawMp4 = join(workDir, 'HolidaySpecial_Opening_Bumper.mp4');
 		const sha256 = makeTinyMp4(rawMp4);
 
@@ -271,6 +273,80 @@ describe('Production hardening & latency optimizations', () => {
 			items: Array<{ id: string }>;
 		};
 		expect(persisted.items.map((i) => i.id)).toEqual([`station-${sha256.slice(0, 16)}`]);
+	});
+
+	it('enforces media-root containment and video extension allowlist on /station-assets/admit and sanitizes SMB URLs', async () => {
+		const outDir = join(workDir, 'compiler-boundary');
+		const forbiddenDir = join(workDir, '.ssh');
+		mkdirSync(outDir, { recursive: true });
+		mkdirSync(forbiddenDir, { recursive: true });
+		const forbiddenMp4 = join(forbiddenDir, 'outside.mp4');
+		const forbiddenSha = makeTinyMp4(forbiddenMp4);
+		const badExtFile = join(outDir, 'not-a-video.txt');
+		writeFileSync(badExtFile, 'secret text');
+		const badExtSha = createHash('sha256').update('secret text').digest('hex');
+
+		const engine = createShowCompilerEngine({
+			out: outDir,
+			repoRoot: process.cwd(),
+			baseApiPath: '/api/local/show-compiler'
+		});
+
+		// A path inside a forbidden credential segment or outside media roots (like /etc/hosts) must be rejected
+		const outsideRes = await engine.handle(
+			new Request('http://127.0.0.1/api/local/show-compiler/station-assets/admit', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({
+					sourcePath: forbiddenMp4,
+					title: 'Outside Escape Attempt',
+					sourceSha256: forbiddenSha
+				})
+			}),
+			'station-assets/admit'
+		);
+		expect(outsideRes.status).toBe(422);
+		expect((await outsideRes.json()) as { error: string }).toMatchObject({
+			error: 'station_asset_outside_media_roots'
+		});
+
+		const etcRes = await engine.handle(
+			new Request('http://127.0.0.1/api/local/show-compiler/station-assets/admit', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({
+					sourcePath: '/etc/hosts',
+					title: 'Host Escape Attempt',
+					sourceSha256: 'a'.repeat(64)
+				})
+			}),
+			'station-assets/admit'
+		);
+		expect(etcRes.status).toBe(422);
+		expect((await etcRes.json()) as { error: string }).toMatchObject({
+			error: 'station_asset_outside_media_roots'
+		});
+
+		const badExtRes = await engine.handle(
+			new Request('http://127.0.0.1/api/local/show-compiler/station-assets/admit', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({
+					sourcePath: badExtFile,
+					title: 'Text File Attempt',
+					sourceSha256: badExtSha
+				})
+			}),
+			'station-assets/admit'
+		);
+		expect(badExtRes.status).toBe(422);
+		expect((await badExtRes.json()) as { error: string }).toMatchObject({
+			error: 'station_asset_unsupported_type'
+		});
+
+		expect(sanitizeSmbUrl('smb://user:secret@nas.local/Share')).toBe('smb://user@nas.local/Share');
+		expect(sanitizeSmbUrl('smb://nas.local/Share\r\ninjected')).toBeNull();
+		expect(sanitizeSmbUrl('smb://nas.local/Share\u0000null')).toBeNull();
 	});
 
 	it('reconciles 502 / unconfirmed channel attach via read-only /airings and supports non-blocking status polls', async () => {

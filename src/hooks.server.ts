@@ -441,7 +441,11 @@ export const handle: Handle = async ({ event, resolve }) => {
 			event.url.pathname === '/api/local/storage/events' ||
 			event.url.pathname === '/api/local/readiness' ||
 			event.url.pathname === '/api/health';
-		const isReadOnlyMethod = event.request.method === 'GET' || event.request.method === 'HEAD';
+		const isBroadcastStatusPoll =
+			event.url.pathname === '/api/local/show-compiler/broadcast/status' &&
+			(event.url.searchParams.get('poll') === '1' || event.url.searchParams.get('poll') === 'true');
+		const isReadOnlyMethod =
+			(event.request.method === 'GET' || event.request.method === 'HEAD') && !isBroadcastStatusPoll;
 		if (
 			mediaReady &&
 			event.url.pathname.startsWith('/api/') &&

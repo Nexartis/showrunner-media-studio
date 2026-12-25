@@ -106,6 +106,24 @@ interface PendingSentinelLogin {
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/u;
 const PENDING_TTL_MS = 10 * 60 * 1000;
 const pendingLogins = new Map<string, PendingSentinelLogin>();
+const desktopSessionChangeListeners = new Set<() => void>();
+
+export function onDesktopSessionChanged(listener: () => void): () => void {
+	desktopSessionChangeListeners.add(listener);
+	return () => {
+		desktopSessionChangeListeners.delete(listener);
+	};
+}
+
+function notifyDesktopSessionChanged(): void {
+	for (const listener of desktopSessionChangeListeners) {
+		try {
+			listener();
+		} catch {
+			// Ignore listener errors
+		}
+	}
+}
 const inFlightRefreshes = new Map<
 	string,
 	Promise<{ ok: true; session: StoredDesktopShowrunnerSession } | { ok: false; code: string; message: string }>
@@ -608,6 +626,7 @@ export function writeStoredDesktopSession(
 		prior.refreshToken !== session.refreshToken;
 	if (credentialsChanged) {
 		clearDesktopSessionNeedsReconnect(session.email, session.plane);
+		notifyDesktopSessionChanged();
 	}
 	return target;
 }
@@ -615,6 +634,7 @@ export function writeStoredDesktopSession(
 export function clearStoredDesktopSession(sessionPath?: string): boolean {
 	const existing = readStoredDesktopSession(sessionPath);
 	if (existing?.email) clearDesktopSessionNeedsReconnect(existing.email, existing.plane);
+	notifyDesktopSessionChanged();
 	const target = resolveDesktopSessionPath(sessionPath);
 	if (!target || !existsSync(target)) return false;
 	rmSync(target, { force: true });

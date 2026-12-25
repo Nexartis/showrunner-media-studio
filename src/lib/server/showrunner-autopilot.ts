@@ -630,11 +630,7 @@ export class ShowrunnerAutopilot {
 		this.foregroundResumeTimer.unref?.();
 	}
 
-	start(): void {
-		if (process.env.MEDIA_STUDIO_DISABLE_AUTOPILOT === '1') return;
-		if (this.timer) return;
-		this.config = loadConfig();
-		this.scheduleTimer();
+	private ensureForegroundListeners(): void {
 		if (!this.unsubRenders && typeof onShowCompilerRenderSettled === 'function') {
 			this.unsubRenders = onShowCompilerRenderSettled(() => {
 				this.onForegroundSettled();
@@ -646,6 +642,14 @@ export class ShowrunnerAutopilot {
 					this.onForegroundSettled();
 				}) ?? null;
 		}
+	}
+
+	start(): void {
+		if (process.env.MEDIA_STUDIO_DISABLE_AUTOPILOT === '1') return;
+		if (this.timer) return;
+		this.config = loadConfig();
+		this.scheduleTimer();
+		this.ensureForegroundListeners();
 		if (!this.unsubDownloads) {
 			this.unsubDownloads = getShowrunnerDownloadManager().onJobCompleted((job) => {
 				invalidateBrandingReviewsCache();
@@ -962,6 +966,7 @@ export class ShowrunnerAutopilot {
 		if (await this.storageBlocked()) return this.getSnapshot();
 		const busyReason = this.getForegroundBusyReason();
 		if (busyReason) {
+			this.ensureForegroundListeners();
 			getShowrunnerDownloadManager().setForegroundDeferred?.(true);
 			this.deferredReason = busyReason;
 			this.currentStage = 'yielding';
@@ -995,7 +1000,7 @@ export class ShowrunnerAutopilot {
 			this.record('error', `Intake processing error: ${this.lastError}`);
 		} finally {
 			this.running = false;
-			this.currentStage = 'idle';
+			this.currentStage = this.deferredReason ? 'yielding' : 'idle';
 			this.state = passError ? 'error' : this.config.enabled ? 'idle' : 'paused';
 			if (this.pendingPollTrigger) {
 				const trigger = this.pendingPollTrigger;
@@ -1148,6 +1153,7 @@ export class ShowrunnerAutopilot {
 		if (await this.storageBlocked()) return this.getSnapshot();
 		const busyReason = this.getForegroundBusyReason();
 		if (busyReason && trigger !== 'manual') {
+			this.ensureForegroundListeners();
 			getShowrunnerDownloadManager().setForegroundDeferred?.(true);
 			this.deferredReason = busyReason;
 			this.currentStage = 'yielding';
@@ -1193,6 +1199,20 @@ export class ShowrunnerAutopilot {
 			const live = await fetchUnifiedMultiSourceCatalog();
 			this.lastPollAt = new Date().toISOString();
 			let remotePollError: string | null = null;
+			const partialSourceIds = new Set(
+				(live.sourcesSummary ?? []).filter((s) => s.partialPagination).map((s) => s.sourceId)
+			);
+			const hasPartialPagination = live.partialPagination === true || partialSourceIds.size > 0;
+			if (hasPartialPagination) {
+				const partialNames = (live.sourcesSummary ?? [])
+					.filter((s) => s.partialPagination)
+					.map((s) => s.sourceName)
+					.join(', ');
+				this.record(
+					'poll',
+					`Deferred auto-downloads & disk sweep for partially paginated source(s): ${partialNames || 'Showrunner'}.`
+				);
+			}
 
 			if (live.source !== 'live') {
 				remotePollError = live.message ?? live.code ?? 'showrunner_poll_failed';
@@ -1200,7 +1220,9 @@ export class ShowrunnerAutopilot {
 				this.record('error', `Multi-source poll failed: ${remotePollError}`);
 			} else {
 				const autoDlSourceIds = new Set(
-					enabledSources.filter((s) => s.autoDownload).map((s) => s.id)
+					enabledSources
+						.filter((s) => s.autoDownload && !partialSourceIds.has(s.id))
+						.map((s) => s.id)
 				);
 				const cutoffMs = Date.now() - this.config.lookbackDays * 86_400_000;
 				const ALREADY_RENDERED_RE =
@@ -1349,6 +1371,7 @@ export class ShowrunnerAutopilot {
 			// a foreground broadcast render or wheel upload is active (yield CPU & SMB I/O).
 			const postPollBusy = this.getForegroundBusyReason();
 			if (postPollBusy) {
+				this.ensureForegroundListeners();
 				getShowrunnerDownloadManager().setForegroundDeferred?.(true);
 				this.deferredReason = postPollBusy;
 				this.currentStage = 'yielding';
@@ -1370,12 +1393,13 @@ export class ShowrunnerAutopilot {
 			}
 
 			// Automatic cleanup has one trigger. Any error during this poll, even a
-			// partial source outage, leaves the files for a future healthy pass.
+			// partial source outage or truncated pagination, leaves files for a future healthy pass.
 			if (
 				trigger === 'scheduled' &&
 				this.config.enabled &&
 				!safeCodriveOnly &&
 				!remotePollError &&
+				!hasPartialPagination &&
 				!this.lastError &&
 				this.errorCount === errorsBeforePoll
 			) {
@@ -1400,7 +1424,7 @@ export class ShowrunnerAutopilot {
 			return this.getSnapshot();
 		} finally {
 			this.running = false;
-			this.currentStage = 'idle';
+			this.currentStage = this.deferredReason ? 'yielding' : 'idle';
 			if (this.pendingPollTrigger) {
 				const followUpTrigger = this.pendingPollTrigger;
 				this.pendingPollTrigger = null;
