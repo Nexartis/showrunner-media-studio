@@ -939,7 +939,11 @@ class ShowrunnerWheelPublishManager {
 							continue;
 						}
 						try {
-							const latest = this.activeJobs.get(this.jobKey(outDir, id)) ?? readBroadcastStateFile(outDir)[id];
+							invalidateBroadcastStateCache(outDir);
+							const activeJob = this.activeJobs.get(this.jobKey(outDir, id));
+							const onDisk = readBroadcastStateFile(outDir)[id];
+							const latest =
+								activeJob && JSON.stringify(activeJob) !== JSON.stringify(rec) ? activeJob : onDisk;
 							if (JSON.stringify(latest) !== JSON.stringify(rec)) {
 								if (latest) stored[id] = structuredClone(latest);
 								else delete stored[id];
@@ -1061,7 +1065,11 @@ class ShowrunnerWheelPublishManager {
 						if (data.success !== true) continue;
 						// A replacement may have taken this slot while the HLS read was in flight.
 						// Never persist an old selection over the new receipt or attach it.
-						const latest = this.activeJobs.get(this.jobKey(outDir, id)) ?? readBroadcastStateFile(outDir)[id];
+						invalidateBroadcastStateCache(outDir);
+						const activeJob = this.activeJobs.get(this.jobKey(outDir, id));
+						const onDisk = readBroadcastStateFile(outDir)[id];
+						const latest =
+							activeJob && JSON.stringify(activeJob) !== JSON.stringify(rec) ? activeJob : onDisk;
 						if (JSON.stringify(latest) !== JSON.stringify(rec)) {
 							if (latest) stored[id] = structuredClone(latest);
 							else delete stored[id];
