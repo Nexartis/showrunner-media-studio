@@ -16,6 +16,13 @@ export interface ServerOptions {
   desktopOrigin?: string;
   workspaceRoot?: string;
   /**
+   * Optional allowlist of loopback Studio ports accepted during post-boot
+   * origin re-resolution (when no explicit MEDIA_STUDIO_ORIGIN or live bundled
+   * runtime pins a single port). Omitting this pins strictly to `studioOrigin`'s
+   * port.
+   */
+  allowedStudioPorts?: Iterable<number | string> | undefined;
+  /**
    * Encoder capability probe. Omitted means the capability is genuinely
    * unknown — never inferred from the platform string.
    */
@@ -380,7 +387,11 @@ export async function focusExistingDesktopWindow(
     }
     try {
       const { code } = await new Deno.Command("hyprctl", {
-        args: ["dispatch", "focuswindow", "class:^(Showrunner-MediaStudio|showrunner-mediastudio)$"],
+        args: [
+          "dispatch",
+          "focuswindow",
+          "class:^(com\\.deno\\.desktop\\.showrunner-mediastudio|Showrunner-MediaStudio|showrunner-mediastudio)$",
+        ],
         stdout: "null",
         stderr: "null",
       }).output();
@@ -433,7 +444,10 @@ function effectivePort(origin: URL): string {
  * origin on the studio port — never an off-box host and never the desktop's own
  * port.
  */
-function parseStudioOrigin(value: string, expectedPort?: string): URL {
+function parseStudioOrigin(
+  value: string,
+  allowedPorts?: ReadonlySet<string>,
+): URL {
   let origin: URL;
   try {
     origin = new URL(value);
@@ -455,10 +469,11 @@ function parseStudioOrigin(value: string, expectedPort?: string): URL {
       `Studio origin must stay on loopback: ${value}`,
     );
   }
-  if (expectedPort && effectivePort(origin) !== expectedPort) {
+  if (allowedPorts && !allowedPorts.has(effectivePort(origin))) {
+    const expected = [...allowedPorts].join(", ");
     throw new DesktopOriginError(
       "desktop_studio_origin_port_invalid",
-      `Studio origin must stay on port ${expectedPort}: ${value}`,
+      `Studio origin must stay on an allowed port (${expected}): ${value}`,
     );
   }
   return origin;
@@ -531,12 +546,26 @@ export function createDesktopHandler(
   const desktopOrigin = new URL(
     options.desktopOrigin ?? "http://127.0.0.1:5180",
   );
-  const desktopPort = desktopOrigin.port;
+  const desktopPort = effectivePort(desktopOrigin);
   if (studioOrigin === desktopOrigin.origin) {
     throw new DesktopOriginError(
       "desktop_studio_origin_port_invalid",
       `Studio origin must not target the desktop port: ${studioOrigin}`,
     );
+  }
+  const allowedPorts = new Set<string>([studioPort]);
+  if (options.allowedStudioPorts) {
+    for (const candidate of options.allowedStudioPorts) {
+      const parsed = Number.parseInt(String(candidate).trim(), 10);
+      if (
+        Number.isSafeInteger(parsed) &&
+        parsed >= 1 &&
+        parsed <= 65535 &&
+        String(parsed) !== desktopPort
+      ) {
+        allowedPorts.add(String(parsed));
+      }
+    }
   }
   const probeAcceleration = options.probeHardwareAcceleration;
   let lastResolveAt = 0;
@@ -563,7 +592,14 @@ export function createDesktopHandler(
         }
         if (!next) return;
         try {
-          studioOrigin = parseStudioOrigin(next, studioPort).origin;
+          const parsedNext = parseStudioOrigin(next, allowedPorts);
+          if (effectivePort(parsedNext) === desktopPort) {
+            throw new DesktopOriginError(
+              "desktop_studio_origin_port_invalid",
+              `Studio origin must not target the desktop port: ${parsedNext.origin}`,
+            );
+          }
+          studioOrigin = parsedNext.origin;
           originRefusal = null;
         } catch (error) {
           // A non-loopback / wrong-port candidate is refused: never adopt it,

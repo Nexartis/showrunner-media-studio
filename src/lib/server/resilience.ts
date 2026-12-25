@@ -164,6 +164,18 @@ export function classifyFfmpegError(
 	}
 
 	if (
+		/(cannot open the hardware device|no va display found|failed to initiali[sz]e vaapi|cannot load libcuda|\bnvenc\b|h264_nvenc|hevc_nvenc|h264_vaapi|hevc_vaapi)/i.test(
+			trimmed
+		)
+	) {
+		return {
+			disposition: 'transient',
+			code: 'encoder_hardware_failed',
+			message: snippet || 'Hardware VAAPI/NVENC encoder unavailable or failed'
+		};
+	}
+
+	if (
 		/(resource temporarily unavailable|input\/output error|stale file handle|connection reset|broken pipe|temporarily unavailable)/i.test(
 			trimmed
 		) ||

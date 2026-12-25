@@ -353,9 +353,7 @@ test.describe('AIMVS Media Studio — End-to-End 5-Station & OAEI Workflow', () 
 		await expect(codriveRail).toBeVisible();
 
 		// 6. Axe accessibility on ShowCompilerWorkspace with Co-Drive open
-		const compilerA11y = await new AxeBuilder({ page })
-			.disableRules(['color-contrast', 'region'])
-			.analyze();
+		const compilerA11y = await new AxeBuilder({ page }).analyze();
 		expect(compilerA11y.violations).toEqual([]);
 		await codriveRail.getByRole('button', { name: 'Close Co-Drive' }).click();
 
@@ -375,9 +373,7 @@ test.describe('AIMVS Media Studio — End-to-End 5-Station & OAEI Workflow', () 
 			page.getByRole('heading', { name: /Broadcast Wheels and Delivery/i })
 		).toBeVisible();
 
-		const masterA11y = await new AxeBuilder({ page })
-			.disableRules(['color-contrast', 'region'])
-			.analyze();
+		const masterA11y = await new AxeBuilder({ page }).analyze();
 		expect(masterA11y.violations).toEqual([]);
 
 		// 9. Walk Inbox & Sync, Brand & Label, Research & SIGNAL & Settings cleanly

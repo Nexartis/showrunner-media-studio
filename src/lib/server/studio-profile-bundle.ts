@@ -53,6 +53,7 @@ import {
 	catalogIntelligenceDbPath
 } from './catalog-intelligence/store';
 import { resolveSignalDbPath } from './signal-runtime';
+import { invalidateShowCompilerCaches } from './show-compiler/engine';
 
 export const STUDIO_PROFILE_BUNDLE_SCHEMA = 'showrunner-studio-profile/v1' as const;
 
@@ -663,11 +664,15 @@ export function importStudioProfileBundle(
 		}
 	}
 
-	// 2. Restore Autopilot config
+	// 2. Restore Autopilot config (never auto-arm enabled or autoUploadBranded from imported bundles)
 	let restoredAutopilot = false;
-	if (payload.autopilot && typeof payload.autopilot === 'object') {
+	if (payload.autopilot && typeof payload.autopilot === 'object' && !Array.isArray(payload.autopilot)) {
 		try {
-			getShowrunnerAutopilot().updateConfig(payload.autopilot);
+			getShowrunnerAutopilot().updateConfig({
+				...payload.autopilot,
+				enabled: false,
+				autoUploadBranded: false
+			});
 			restoredAutopilot = true;
 		} catch {
 			restoredAutopilot = false;
@@ -795,6 +800,7 @@ export function importStudioProfileBundle(
 		writeJsonAtomicSync(dest, data, 0o600);
 		supportFilesRestored.push(key);
 	}
+	invalidateShowCompilerCaches(compilerDir);
 
 	// 6. Restore Branding Attributions & Reviews
 	const brandingDbPath = resolveBrandingDbPath(runtimeEnv);

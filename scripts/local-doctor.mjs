@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+import { existsSync } from 'node:fs';
 import process from 'node:process';
 import { spawnSync } from 'node:child_process';
 
@@ -17,8 +18,9 @@ const candidateOrigins = [
 ].filter(Boolean);
 
 const checks = [];
+const ffmpegExecutable = process.env.MEDIA_STUDIO_FFMPEG_PATH ?? 'ffmpeg';
 for (const [name, executable] of [
-	['ffmpeg media runtime', process.env.MEDIA_STUDIO_FFMPEG_PATH ?? 'ffmpeg'],
+	['ffmpeg media runtime', ffmpegExecutable],
 	['ffprobe media runtime', process.env.MEDIA_STUDIO_FFPROBE_PATH ?? 'ffprobe']
 ]) {
 	const probe = spawnSync(executable, ['-version'], { encoding: 'utf8' });
@@ -30,6 +32,50 @@ for (const [name, executable] of [
 			: probe.status === 0
 				? undefined
 				: `local_media_dependency_unusable:${executable}`
+	]);
+}
+
+const filtersProbe = spawnSync(ffmpegExecutable, ['-hide_banner', '-filters'], {
+	encoding: 'utf8',
+	timeout: 5000
+});
+const hasDrawtext =
+	filtersProbe.status === 0 && /\bdrawtext\b/u.test(filtersProbe.stdout ?? '');
+checks.push([
+	'ffmpeg drawtext filter',
+	hasDrawtext,
+	hasDrawtext
+		? undefined
+		: `local_media_dependency_drawtext_missing:${ffmpegExecutable} (branding overlays require libfreetype/drawtext)`
+]);
+
+if (process.platform === 'linux') {
+	const webkitCandidates = [
+		'/usr/lib/libwebkit2gtk-4.1.so.0',
+		'/usr/lib64/libwebkit2gtk-4.1.so.0',
+		'/usr/lib/x86_64-linux-gnu/libwebkit2gtk-4.1.so.0',
+		'/usr/lib/aarch64-linux-gnu/libwebkit2gtk-4.1.so.0'
+	];
+	let hasWebkit = webkitCandidates.some((p) => existsSync(p));
+	if (!hasWebkit) {
+		const ld = spawnSync('ldconfig', ['-p'], { encoding: 'utf8', timeout: 5000 });
+		if (ld.status === 0 && /libwebkit2gtk-4\.1\.so/u.test(ld.stdout ?? '')) {
+			hasWebkit = true;
+		}
+	}
+	if (!hasWebkit) {
+		const pc = spawnSync('pkg-config', ['--exists', 'webkit2gtk-4.1'], {
+			stdio: 'ignore',
+			timeout: 5000
+		});
+		if (pc.status === 0) hasWebkit = true;
+	}
+	checks.push([
+		'linux webkit2gtk-4.1 runtime',
+		hasWebkit,
+		hasWebkit
+			? undefined
+			: 'linux_webkit2gtk_4_1_missing (install webkit2gtk-4.1 gtk3 on Arch/Omarchy or libwebkit2gtk-4.1-0 on Debian/Ubuntu)'
 	]);
 }
 

@@ -14,6 +14,8 @@ declare global {
       navigate(url: string | URL): Promise<void>;
       executeJs(js: string): Promise<unknown>;
       close(): void;
+      on?(event: string, listener: (...args: unknown[]) => void): void;
+      onclose?: (() => void) | null;
     }
   }
 }

@@ -730,11 +730,17 @@
 		flex-direction: column;
 		border-radius: var(--radius-xl);
 		border: 1px solid var(--color-border-strong);
-		background: var(--color-surface-glass-strong);
-		backdrop-filter: blur(22px);
-		-webkit-backdrop-filter: blur(22px);
+		background: var(--color-surface-card);
 		box-shadow: var(--shadow-dock);
 		overflow: hidden;
+	}
+
+	@media (prefers-reduced-transparency: no-preference) {
+		.transition-popover {
+			background: var(--color-surface-glass-strong);
+			backdrop-filter: blur(10px);
+			-webkit-backdrop-filter: blur(10px);
+		}
 	}
 
 	/* ── Header ───────────────────────────────────────────────────────────── */
@@ -817,8 +823,8 @@
 		width: 76px;
 		height: 40px;
 		border-radius: var(--radius-md);
-		border: 1px solid var(--color-border-default);
-		background: var(--color-surface-canvas);
+		border: 1px solid var(--color-border-subtle);
+		background: var(--color-surface-bg);
 		overflow: hidden;
 		padding: 0;
 		cursor: pointer;
@@ -864,7 +870,7 @@
 	}
 
 	.anim-dip-black .stage-flash {
-		background: var(--color-surface-canvas);
+		background: var(--color-surface-bg);
 		animation: trDipFlash var(--preview-dur) ease-in-out both;
 	}
 	.anim-dip-black .stage-b {
@@ -1043,7 +1049,7 @@
 		width: 26px;
 		height: 26px;
 		border-radius: var(--radius-full);
-		border: 1px solid var(--color-border-default);
+		border: 1px solid var(--color-border-subtle);
 		background: var(--color-surface-card);
 		color: var(--color-text-secondary);
 		cursor: pointer;
@@ -1513,7 +1519,7 @@
 	}
 
 	.color-swatch.black {
-		background: var(--color-surface-canvas);
+		background: var(--color-surface-bg);
 	}
 
 	.color-swatch.white {
@@ -1570,7 +1576,7 @@
 	.tr-foot-btn {
 		padding: 4px 9px;
 		border-radius: var(--radius-md);
-		border: 1px solid var(--color-border-default);
+		border: 1px solid var(--color-border-subtle);
 		background: var(--color-surface-sunken);
 		color: var(--color-text-secondary);
 		font-size: var(--text-xs);

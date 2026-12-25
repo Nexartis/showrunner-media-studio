@@ -299,6 +299,7 @@ function getCasDatabase(): Database.Database {
 		// ignore close errors
 	}
 	const db = new Database(dbPath);
+	db.pragma('foreign_keys = ON');
 	db.pragma('journal_mode = WAL');
 	db.pragma('synchronous = NORMAL');
 	db.pragma('busy_timeout = 8000');
@@ -307,6 +308,10 @@ function getCasDatabase(): Database.Database {
 	casDbSingleton = db;
 	casDbPath = dbPath;
 	return db;
+}
+
+export function isCasDatabaseForeignKeysEnabled(): boolean {
+	return getCasDatabase().pragma('foreign_keys', { simple: true }) === 1;
 }
 
 function staleReviewError(): BrandingReviewError {
@@ -1222,18 +1227,28 @@ export function resolveEffectiveBrandingPreset(row: {
 	return 'collection-standard';
 }
 
-function brandingContext() {
-	const session = readStoredDesktopSession();
-	const explicit = process.env.SHOWRUNNER_WATERMARK_LOGO_PATH?.trim();
+export function resolveWordmarkLogoPath(
+	runtimeEnv: Record<string, string | undefined> = process.env,
+	session = readStoredDesktopSession()
+): string {
+	const explicit = runtimeEnv.SHOWRUNNER_WATERMARK_LOGO_PATH?.trim();
 	const local = join(workstationStateDir(resolveDesktopIntakeRoot()), 'brand-watermark.png');
 	let path = explicit && existsSync(explicit) ? explicit : local;
 	// Only the paired production desk gets the packaged CH04 artwork.
 	if (!existsSync(path) && session?.plane === 'prod' && session.siteDid?.trim() &&
 		session.showrunnerDid?.trim() &&
 		session.showrunnerBaseUrl?.trim().replace(/\/$/u, '') === 'https://' + SOUNDROOM_SHOWRUNNER_HOST) {
-		path = join(process.env.MEDIA_STUDIO_RUNTIME_ROOT?.trim() || process.cwd(),
-			'static', 'assets', 'soundroom', 'wordmark.png');
+		const runtimeRoot = runtimeEnv.MEDIA_STUDIO_RUNTIME_ROOT?.trim() || process.cwd();
+		const staticWordmark = join(runtimeRoot, 'static', 'assets', 'soundroom', 'wordmark.png');
+		const builtWordmark = join(runtimeRoot, 'build', 'client', 'assets', 'soundroom', 'wordmark.png');
+		path = existsSync(staticWordmark) ? staticWordmark : builtWordmark;
 	}
+	return path;
+}
+
+function brandingContext() {
+	const session = readStoredDesktopSession();
+	const path = resolveWordmarkLogoPath(process.env, session);
 	return { session, watermark: existsSync(path) ? readFileSync(path) : null };
 }
 

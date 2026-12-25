@@ -1123,12 +1123,12 @@
 		align-items: center;
 		margin-left: var(--space-2);
 		padding: 1px var(--space-2);
-		border-radius: var(--radius-pill);
+		border-radius: var(--radius-full);
 		font-size: var(--text-2xs);
 		font-family: var(--font-mono);
 		color: var(--color-brand-accent);
-		background: var(--color-brand-accent-tint);
-		border: 1px solid var(--color-border-accent);
+		background: var(--color-surface-tint-violet);
+		border: 1px solid var(--color-border-tint-violet);
 		vertical-align: middle;
 	}
 	.trace-box {

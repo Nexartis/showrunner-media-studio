@@ -5,6 +5,8 @@ import { mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } 
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import sharp, { type Metadata } from 'sharp';
 
+sharp.cache({ memory: 64, items: 50 });
+
 import { transitionGenerationState, type GenerationState } from '../generation/state.ts';
 import { ReferenceImageError } from '../reference-image.ts';
 import type {

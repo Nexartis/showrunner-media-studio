@@ -210,10 +210,41 @@
 		}
 	}
 
+	function getFocusableControls(container: HTMLElement): HTMLElement[] {
+		return Array.from(
+			container.querySelectorAll<HTMLElement>(
+				'button:not(:disabled), a[href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])'
+			)
+		).filter((el) => el.getClientRects().length > 0);
+	}
+
 	function handleKeydown(event: KeyboardEvent) {
-		if (event.key === 'Escape' && modal && !busy) {
+		if (!modal) return;
+		if (event.key === 'Escape' && !busy) {
 			event.preventDefault();
 			onClose();
+			return;
+		}
+		if (event.key === 'Tab' && dialogEl) {
+			const controls = getFocusableControls(dialogEl);
+			if (controls.length === 0) {
+				event.preventDefault();
+				dialogEl.focus();
+				return;
+			}
+			const first = controls[0]!;
+			const last = controls[controls.length - 1]!;
+			const active = document.activeElement;
+			if (!active || !dialogEl.contains(active)) {
+				event.preventDefault();
+				(event.shiftKey ? last : first).focus();
+			} else if (event.shiftKey && (active === first || active === dialogEl)) {
+				event.preventDefault();
+				last.focus();
+			} else if (!event.shiftKey && active === last) {
+				event.preventDefault();
+				first.focus();
+			}
 		}
 	}
 
@@ -274,7 +305,7 @@
 			tabindex="-1"
 			onclick={(e) => e.stopPropagation()}
 			onkeydown={(e) => {
-				if (e.key !== 'Escape') e.stopPropagation();
+				if (e.key !== 'Escape' && e.key !== 'Tab') e.stopPropagation();
 			}}
 		>
 			{#if modal.kind === 'create'}

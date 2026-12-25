@@ -42,7 +42,10 @@ const health = (ownership) =>
 
 beforeEach(() => {
 	vi.resetAllMocks();
-	fake.env = { MEDIA_STUDIO_DISABLE_AUTOPILOT: '1' };
+	fake.env = {
+		MEDIA_STUDIO_ISOLATED_TEST: '1',
+		MEDIA_STUDIO_DISABLE_AUTOPILOT: '1'
+	};
 	fake.pid = 123456;
 	fake.argv = ['node', 'sidecar-lifecycle.mjs', 'start'];
 	fake.socket.mockImplementation(() => ({
@@ -146,18 +149,57 @@ describe('disabled desktop startup', () => {
 		expect(await probeHttpOrigin(handle.origin, 100, 'prior')).toBe(false);
 	});
 
-	it('fails closed when an unrelated server wins the port during startup', async () => {
+	it('fails closed when an unrelated server wins the port during startup and escalates SIGTERM to SIGKILL', async () => {
 		const child = { kill: vi.fn(), status: new Promise(() => {}) };
 		fake.spawn.mockReturnValue(child);
 		fetch.mockResolvedValue(health('unclaimed'));
 		expect(await startBundledStudio(plan, 100)).toBeNull();
 		expect(fetch).toHaveBeenCalledOnce();
 		expect(child.kill).toHaveBeenCalledWith('SIGTERM');
+		expect(child.kill).toHaveBeenCalledWith('SIGKILL');
 		expect(fake.kill).not.toHaveBeenCalled();
 	});
 
+	it('preserves ordinary single-instance attachment when MEDIA_STUDIO_DISABLE_AUTOPILOT=1 without MEDIA_STUDIO_ISOLATED_TEST', async () => {
+		fake.env = { MEDIA_STUDIO_DISABLE_AUTOPILOT: '1' };
+		fetch.mockResolvedValue(health('unclaimed'));
+		const handle = await startBundledStudio(plan);
+		handle.stop();
+		expect(handle.origin).toBe('http://127.0.0.1:5191');
+		expect(fake.spawn).not.toHaveBeenCalled();
+
+		// Normal desktop lock acquisition with MEDIA_STUDIO_DISABLE_AUTOPILOT=1 (no MEDIA_STUDIO_ISOLATED_TEST)
+		// adopts an existing instance cleanly instead of failing with createNew.
+		const lockVerdict = await acquireDesktopInstanceLock({
+			requireFresh: false,
+			lockPath: '/fixture/desktop.lock',
+			port: 5180,
+			checkout: '/fixture',
+			portInUse: async () => true,
+			instanceResponding: async () => true
+		});
+		expect(lockVerdict).toEqual({ status: 'existing', pid: undefined, port: 5180 });
+	});
+
+	it('unconditionally forwards MEDIA_STUDIO_DISABLE_AUTOPILOT=1 when spawning in non-isolated mode', async () => {
+		fake.env = { MEDIA_STUDIO_DISABLE_AUTOPILOT: '1' };
+		fake.spawn.mockReturnValue({ status: new Promise(() => {}), kill: vi.fn() });
+		let calls = 0;
+		fetch.mockImplementation(async () => {
+			calls += 1;
+			if (calls === 1) throw new Error('not running yet');
+			return health('unclaimed');
+		});
+		const handle = await startBundledStudio(plan, 1000);
+		expect(handle.origin).toBe('http://127.0.0.1:5191');
+		expect(fake.spawn).toHaveBeenCalledTimes(1);
+		const env = fake.spawn.mock.calls[0][0];
+		expect(env.MEDIA_STUDIO_DISABLE_AUTOPILOT).toBe('1');
+		expect(env.MEDIA_STUDIO_SIDECAR_NONCE).toBeUndefined();
+	});
+
 	it('preserves ordinary attachment when disabled mode is not explicit', async () => {
-		fake.env.MEDIA_STUDIO_DISABLE_AUTOPILOT = '0';
+		fake.env = { MEDIA_STUDIO_DISABLE_AUTOPILOT: '0' };
 		fetch.mockResolvedValue(health('unclaimed'));
 		const handle = await startBundledStudio(plan);
 		handle.stop();

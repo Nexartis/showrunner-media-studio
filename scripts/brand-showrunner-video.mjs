@@ -19,6 +19,7 @@ import {
 	unlinkSync
 } from 'node:fs';
 import { basename, extname, resolve } from 'node:path';
+import { cpus } from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 
@@ -53,6 +54,18 @@ export function resolveWatermarkLogoPath(explicitLogoPath, env = process.env) {
 	return existsSync(candidate) ? candidate : null;
 }
 
+function resolveFfmpegThreads() {
+	const raw = process.env.MEDIA_STUDIO_FFMPEG_THREADS?.trim();
+	if (raw) {
+		const parsed = Number.parseInt(raw, 10);
+		if (Number.isSafeInteger(parsed) && parsed >= 1 && parsed <= 64) return parsed;
+	}
+	if (process.platform === 'linux') {
+		return Math.max(2, Math.min(8, cpus().length - 2));
+	}
+	return null;
+}
+
 /**
  * @param {string} fileName
  * @param {string} [explicitPath]
@@ -63,6 +76,7 @@ function resolveFontFile(fileName, explicitPath) {
 	const runtimeRoot = process.env.MEDIA_STUDIO_RUNTIME_ROOT?.trim();
 	const candidates = [
 		...(fontDir ? [resolve(fontDir, fileName)] : []),
+		...(runtimeRoot ? [resolve(runtimeRoot, 'build', 'client', 'fonts', fileName)] : []),
 		...(runtimeRoot ? [resolve(runtimeRoot, 'static', 'fonts', fileName)] : []),
 		resolve(cwd, 'static', 'fonts', fileName)
 	];
@@ -137,8 +151,12 @@ function classifyBrandFfmpegFailure(run) {
 	) {
 		return { kind: 'permanent', code: 'corrupt_or_missing_input', detail: stderr.slice(-300) };
 	}
-	if (/(videotoolbox|vtenc|h264_videotoolbox|cannot create compression session)/i.test(stderr)) {
-		return { kind: 'hardware_fallback', code: 'encoder_videotoolbox_failed', detail: stderr.slice(-300) };
+	if (
+		/(videotoolbox|vtenc|h264_videotoolbox|cannot create compression session|h264_vaapi|vaapi|vaInitialize|Failed to initialise VAAPI connection|h264_nvenc|nvenc|Cannot load libcuda|No NVENC capable devices|OpenEncodeSessionEx failed)/i.test(
+			stderr
+		)
+	) {
+		return { kind: 'hardware_fallback', code: 'encoder_hardware_failed', detail: stderr.slice(-300) };
 	}
 	if (/(resource temporarily unavailable|input\/output error|stale file handle|broken pipe)/i.test(stderr)) {
 		return { kind: 'transient', code: 'ffmpeg_transient_io', detail: stderr.slice(-300) };
@@ -298,7 +316,7 @@ function sha256File(filePath) {
  *   durationSeconds: number;
  *   logoPath?: string | null;
  *   fontPath: string;
- *   encoder: import('../src/lib/finishing/contracts.ts').FinishingEncoder;
+ *   encoder: import('../src/lib/finishing/contracts.ts').FinishingEncoder | 'linux-vaapi-h264' | 'h264_vaapi' | 'linux-nvenc-h264' | 'h264_nvenc';
  *   attribution?: { title?: string; creator?: string; platform?: string; handles?: string };
  *   handleOnly?: boolean;
  * }} options
@@ -392,23 +410,39 @@ export function buildCollectionStandardArgs(options) {
 		);
 		current = 'bugged';
 	}
+	const isVaapi = encoder === 'linux-vaapi-h264' || encoder === 'h264_vaapi';
+	const isNvenc = encoder === 'linux-nvenc-h264' || encoder === 'h264_nvenc';
+	const finalPixelStage = isVaapi ? 'format=nv12,hwupload' : 'format=yuv420p';
 	if (drawFilters.length > 0) {
-		filterStages.push(`[${current}]${drawFilters.join(',')},format=yuv420p[vout]`);
+		filterStages.push(`[${current}]${drawFilters.join(',')},${finalPixelStage}[vout]`);
 	} else {
-		filterStages.push(`[${current}]format=yuv420p[vout]`);
+		filterStages.push(`[${current}]${finalPixelStage}[vout]`);
 	}
 
-	const args = ['-nostdin', '-hide_banner', '-loglevel', 'error', '-y', '-i', source];
+	const ffmpegThreads = resolveFfmpegThreads();
+	const args = ['-nostdin', '-hide_banner', '-loglevel', 'error', '-y'];
+	if (isVaapi) {
+		args.push('-vaapi_device', process.env.MEDIA_STUDIO_VAAPI_DEVICE?.trim() || '/dev/dri/renderD128');
+	}
+	args.push('-i', source);
 	if (hasLogo && logoPath) args.push('-i', logoPath);
 	args.push('-filter_complex', filterStages.join(';'), '-map', '[vout]', '-map', '0:a?');
+	if (ffmpegThreads !== null) {
+		args.push('-threads', String(ffmpegThreads));
+	}
 	if (encoder === 'mac-hardware-h264') {
 		args.push('-c:v', 'h264_videotoolbox', '-b:v', '12M', '-maxrate', '16M', '-bufsize', '24M');
+	} else if (isNvenc) {
+		args.push('-c:v', 'h264_nvenc', '-preset', 'p4', '-b:v', '12M', '-maxrate', '16M', '-bufsize', '24M');
+	} else if (isVaapi) {
+		args.push('-c:v', 'h264_vaapi', '-b:v', '12M', '-maxrate', '16M', '-bufsize', '24M');
 	} else {
 		args.push('-c:v', 'libx264', '-preset', 'medium', '-crf', '18');
 	}
+	if (!isVaapi) {
+		args.push('-pix_fmt', 'yuv420p');
+	}
 	args.push(
-		'-pix_fmt',
-		'yuv420p',
 		'-colorspace',
 		'bt709',
 		'-color_primaries',
@@ -571,23 +605,39 @@ export function buildShortEpisodicArgs(options) {
 		);
 		current = 'bugged';
 	}
+	const isVaapi = encoder === 'linux-vaapi-h264' || encoder === 'h264_vaapi';
+	const isNvenc = encoder === 'linux-nvenc-h264' || encoder === 'h264_nvenc';
+	const finalPixelStage = isVaapi ? 'format=nv12,hwupload' : 'format=yuv420p';
 	if (drawFilter) {
-		filterStages.push(`[${current}]${drawFilter},format=yuv420p[vout]`);
+		filterStages.push(`[${current}]${drawFilter},${finalPixelStage}[vout]`);
 	} else {
-		filterStages.push(`[${current}]format=yuv420p[vout]`);
+		filterStages.push(`[${current}]${finalPixelStage}[vout]`);
 	}
 
-	const args = ['-nostdin', '-hide_banner', '-loglevel', 'error', '-y', '-i', source];
+	const ffmpegThreads = resolveFfmpegThreads();
+	const args = ['-nostdin', '-hide_banner', '-loglevel', 'error', '-y'];
+	if (isVaapi) {
+		args.push('-vaapi_device', process.env.MEDIA_STUDIO_VAAPI_DEVICE?.trim() || '/dev/dri/renderD128');
+	}
+	args.push('-i', source);
 	if (hasLogo && logoPath) args.push('-i', logoPath);
 	args.push('-filter_complex', filterStages.join(';'), '-map', '[vout]', '-map', '0:a?');
+	if (ffmpegThreads !== null) {
+		args.push('-threads', String(ffmpegThreads));
+	}
 	if (encoder === 'mac-hardware-h264') {
 		args.push('-c:v', 'h264_videotoolbox', '-b:v', '12M', '-maxrate', '16M', '-bufsize', '24M');
+	} else if (isNvenc) {
+		args.push('-c:v', 'h264_nvenc', '-preset', 'p4', '-b:v', '12M', '-maxrate', '16M', '-bufsize', '24M');
+	} else if (isVaapi) {
+		args.push('-c:v', 'h264_vaapi', '-b:v', '12M', '-maxrate', '16M', '-bufsize', '24M');
 	} else {
 		args.push('-c:v', 'libx264', '-preset', 'medium', '-crf', '18');
 	}
+	if (!isVaapi) {
+		args.push('-pix_fmt', 'yuv420p');
+	}
 	args.push(
-		'-pix_fmt',
-		'yuv420p',
 		'-colorspace',
 		'bt709',
 		'-color_primaries',
@@ -710,7 +760,7 @@ export function brandVideo(options) {
 					});
 		try {
 			const built = buildArgs(encoder);
-			const fallbackBuilt = encoder === 'mac-hardware-h264' ? buildArgs('software-h264') : null;
+			const fallbackBuilt = encoder !== 'software-h264' ? buildArgs('software-h264') : null;
 			runFfmpegWithRecovery(
 				ffmpegBin,
 				built.args,
@@ -800,10 +850,20 @@ export function brandVideo(options) {
 						hardwareH264Available: false
 					})
 				: null;
+		/** @param {string[]} cmdArgs */
+		const withThreads = (cmdArgs) => {
+			const ffmpegThreads = resolveFfmpegThreads();
+			if (ffmpegThreads === null || cmdArgs.includes('-threads')) return cmdArgs;
+			const cvIdx = cmdArgs.indexOf('-c:v');
+			if (cvIdx >= 0) {
+				return [...cmdArgs.slice(0, cvIdx), '-threads', String(ffmpegThreads), ...cmdArgs.slice(cvIdx)];
+			}
+			return ['-threads', String(ffmpegThreads), ...cmdArgs];
+		};
 		runFfmpegWithRecovery(
 			ffmpegBin,
-			compiled.args,
-			fallbackCompiled?.args ?? null,
+			withThreads(compiled.args),
+			fallbackCompiled ? withThreads(fallbackCompiled.args) : null,
 			tmpOutputFile,
 			probe.durationSeconds
 		);

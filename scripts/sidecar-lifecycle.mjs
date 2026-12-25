@@ -20,7 +20,9 @@ const port = Number(process.env.MEDIA_STUDIO_PORT ?? 5176);
 const startupProbeAttempts = Number(process.env.MEDIA_STUDIO_STARTUP_PROBE_ATTEMPTS ?? 40);
 const healthUrl = `http://${host}:${port}/api/health`;
 const service = 'musicvideoshow-media-studio';
-const isolated = process.env.MEDIA_STUDIO_DISABLE_AUTOPILOT === '1';
+const isolated =
+	process.env.MEDIA_STUDIO_ISOLATED_TEST === '1' ||
+	process.env.MEDIA_STUDIO_REQUIRE_FRESH === '1';
 
 if (!Number.isSafeInteger(port) || port < 1 || port > 65535)
 	throw new Error('sidecar_port_invalid');

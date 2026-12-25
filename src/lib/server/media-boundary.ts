@@ -70,7 +70,7 @@ const FORBIDDEN_SECRET_FILES = new Set([
 	'providers.json'
 ]);
 
-function hasForbiddenShape(canonical: string): string | null {
+export function hasForbiddenShape(canonical: string): string | null {
 	const segments = canonical.split(/[/\\]+/);
 	for (let index = 0; index < segments.length; index += 1) {
 		const segment = segments[index]!;

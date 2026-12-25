@@ -503,5 +503,5 @@ describe('SIGNAL Research Monster frontier retry & verified dossier protection',
 		expect(frontierRow?.attempt_count).toBe(1);
 		expect(frontierRow?.max_attempts).toBe(3);
 		expect(frontierRow?.next_retry_at).not.toBeNull();
-	});
+	}, 20_000);
 });

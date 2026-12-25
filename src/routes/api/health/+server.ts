@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 import { spawnSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
 import * as env from '$app/env/private';
 import { apiOk } from '$lib/server/api-response';
+import { probeLinuxHardwareAccelerationSync } from '$lib/server/linux-hw-probe';
 import { resolveSourceVersion } from '$lib/server/source-version';
 import type { RequestHandler } from './$types';
 
@@ -52,14 +52,10 @@ function probeFfmpegCapabilities(platform: string): {
 			if (platform === 'darwin') {
 				hardwareAcceleration = /\bh264_videotoolbox\b/u.test(encoders) ? 'videotoolbox' : 'unknown';
 			} else if (platform === 'linux') {
-				const vaapiDevice = process.env.MEDIA_STUDIO_VAAPI_DEVICE?.trim() || '/dev/dri/renderD128';
-				if (/\bh264_nvenc\b/u.test(encoders) && existsSync('/dev/nvidiactl')) {
-					hardwareAcceleration = 'nvenc';
-				} else if (/\bh264_vaapi\b/u.test(encoders) && existsSync(vaapiDevice)) {
-					hardwareAcceleration = 'vaapi';
-				} else {
-					hardwareAcceleration = 'software';
-				}
+				hardwareAcceleration = probeLinuxHardwareAccelerationSync({
+					ffmpegPath,
+					encodersOutput: encoders
+				});
 			} else {
 				hardwareAcceleration = 'software';
 			}

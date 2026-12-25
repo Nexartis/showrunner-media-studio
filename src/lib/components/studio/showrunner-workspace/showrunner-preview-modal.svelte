@@ -13,6 +13,16 @@
 
 	let { open, item, onClose, onQueueDownload }: Props = $props();
 
+	let videoError = $state(false);
+	let videoRetryNonce = $state(0);
+
+	$effect(() => {
+		void open;
+		void item?.sourceFilePath;
+		videoError = false;
+		videoRetryNonce = 0;
+	});
+
 	const STATUS_LABELS: Record<ShowrunnerContentItem['status'], string> = {
 		draft: 'Draft',
 		pending_review: 'Pending review',
@@ -43,20 +53,43 @@
 	>
 		<div class="modal-header">
 			<h3 class="modal-title" id="showrunner-preview-title">{content.title}</h3>
-			<button type="button" class="btn-close" onclick={onClose}> ✕ </button>
+			<button type="button" class="btn-close" aria-label="Close preview" onclick={onClose}>
+				<span aria-hidden="true">✕</span>
+			</button>
 		</div>
 		<div class="modal-body">
 			{#if content.sourceFilePath}
 				<div class="modal-video-preview">
-					<video
-						use:releaseMediaOnDestroy
-						controls
-						preload="metadata"
-						src="/api/compilation/stream?path={encodeURIComponent(content.sourceFilePath)}"
-						class="modal-video-player"
-					>
-						<track kind="captions" />
-					</video>
+					{#if videoError}
+						<div class="video-fallback" role="status">
+							<p>Preview playback unavailable. The local video stream could not be loaded or decoded.</p>
+							<button
+								type="button"
+								class="btn-flow-secondary"
+								onclick={() => {
+									videoError = false;
+									videoRetryNonce += 1;
+								}}
+							>
+								Retry preview
+							</button>
+						</div>
+					{:else}
+						{#key `${content.sourceFilePath}:${videoRetryNonce}`}
+							<video
+								use:releaseMediaOnDestroy
+								controls
+								preload="metadata"
+								src="/api/compilation/stream?path={encodeURIComponent(content.sourceFilePath)}"
+								class="modal-video-player"
+								onerror={() => {
+									videoError = true;
+								}}
+							>
+								<track kind="captions" />
+							</video>
+						{/key}
+					{/if}
 				</div>
 			{/if}
 
@@ -127,7 +160,12 @@
 
 	.modal-dialog::backdrop {
 		background: var(--color-surface-scrim);
-		backdrop-filter: blur(4px);
+	}
+
+	@media (prefers-reduced-transparency: no-preference) {
+		.modal-dialog::backdrop {
+			backdrop-filter: blur(4px);
+		}
 	}
 
 	.modal-title {
@@ -208,5 +246,22 @@
 		width: 100%;
 		height: 100%;
 		object-fit: contain;
+	}
+
+	.video-fallback {
+		display: flex;
+		flex-direction: column;
+		align-items: center;
+		justify-content: center;
+		gap: var(--space-3);
+		padding: var(--space-4);
+		text-align: center;
+		color: var(--color-text-secondary);
+		font-size: var(--text-xs);
+	}
+
+	.video-fallback p {
+		margin: 0;
+		max-width: 36ch;
 	}
 </style>

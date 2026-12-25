@@ -32,6 +32,10 @@
 	let timecodeText = $state('');
 	let announcement = $state('Loading clips for review…');
 	let revisionBusy = $state(false);
+	let rawVideoError = $state(false);
+	let rawVideoRetry = $state(0);
+	let deliveryVideoError = $state(false);
+	let deliveryVideoRetry = $state(0);
 
 	const visibleItems = $derived(filterReviewQueue(items, filter, latestBatchOnly));
 	const selected = $derived(
@@ -72,6 +76,18 @@
 	$effect(() => {
 		const resolved = selected;
 		if (resolved && resolved.job.id !== selectedId) choose(resolved);
+	});
+
+	$effect(() => {
+		void selected?.job.rawArtifact?.mediaUrl;
+		rawVideoError = false;
+		rawVideoRetry = 0;
+	});
+
+	$effect(() => {
+		void selected?.job.deliveryArtifact?.mediaUrl;
+		deliveryVideoError = false;
+		deliveryVideoRetry = 0;
 	});
 
 	onMount(() => {
@@ -395,14 +411,32 @@
 						<article>
 							<h3>Custodied source</h3>
 							{#if selected.job.rawArtifact}
-								<video
-									use:releaseMediaOnDestroy
-									controls
-									preload="metadata"
-									src={selected.job.rawArtifact.mediaUrl}
-								>
-									<track kind="captions" />
-								</video>
+								{#if rawVideoError}
+									<div class="media-empty media-error" role="status">
+										<p>Source video stream could not be loaded or decoded.</p>
+										<Button
+											variant="secondary"
+											onclick={() => {
+												rawVideoError = false;
+												rawVideoRetry += 1;
+											}}>Retry playback</Button
+										>
+									</div>
+								{:else}
+									{#key `${selected.job.rawArtifact.mediaUrl}:${rawVideoRetry}`}
+										<video
+											use:releaseMediaOnDestroy
+											controls
+											preload="metadata"
+											src={selected.job.rawArtifact.mediaUrl}
+											onerror={() => {
+												rawVideoError = true;
+											}}
+										>
+											<track kind="captions" />
+										</video>
+									{/key}
+								{/if}
 								<code>{selected.job.rawArtifact.sha256}</code>
 							{:else}
 								<p class="media-empty">No separate source asset is attached to this candidate.</p>
@@ -411,14 +445,32 @@
 						<article>
 							<h3>Finished delivery</h3>
 							{#if selected.job.deliveryArtifact}
-								<video
-									use:releaseMediaOnDestroy
-									controls
-									preload="metadata"
-									src={selected.job.deliveryArtifact.mediaUrl}
-								>
-									<track kind="captions" />
-								</video>
+								{#if deliveryVideoError}
+									<div class="media-empty media-error" role="status">
+										<p>Finished delivery stream could not be loaded or decoded.</p>
+										<Button
+											variant="secondary"
+											onclick={() => {
+												deliveryVideoError = false;
+												deliveryVideoRetry += 1;
+											}}>Retry playback</Button
+										>
+									</div>
+								{:else}
+									{#key `${selected.job.deliveryArtifact.mediaUrl}:${deliveryVideoRetry}`}
+										<video
+											use:releaseMediaOnDestroy
+											controls
+											preload="metadata"
+											src={selected.job.deliveryArtifact.mediaUrl}
+											onerror={() => {
+												deliveryVideoError = true;
+											}}
+										>
+											<track kind="captions" />
+										</video>
+									{/key}
+								{/if}
 								<code>{selected.job.deliveryArtifact.sha256}</code>
 							{:else}
 								<p class="media-empty">The finished candidate is not ready yet.</p>
@@ -742,6 +794,17 @@
 		padding: 1rem;
 		color: var(--color-text-muted);
 		text-align: center;
+	}
+	.media-error {
+		align-content: center;
+		gap: var(--space-2);
+		border: 1px solid var(--color-status-warn-border);
+		background: var(--color-status-warn-soft);
+		color: var(--color-text-primary);
+		font-size: var(--text-xs);
+	}
+	.media-error p {
+		margin: 0;
 	}
 	code {
 		display: block;

@@ -219,13 +219,54 @@ function inferExtension(fileName: string | null, contentType: string | null): st
 	return '.mp4';
 }
 
-function isDisallowedRedirectHost(hostname: string): boolean {
-	const h = hostname.trim().toLowerCase().replace(/^\[|\]$/g, '');
-	if (!h || h === 'localhost' || h === '::1' || h.endsWith('.local')) return true;
-	if (/^127\./.test(h) || /^10\./.test(h) || /^169\.254\./.test(h) || /^0\./.test(h)) return true;
-	if (/^192\.168\./.test(h)) return true;
-	if (/^172\.(1[6-9]|2\d|3[01])\./.test(h)) return true;
-	if (/^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(h)) return true;
+function isDisallowedIpv4(ip: string): boolean {
+	return (
+		/^127\./.test(ip) ||
+		/^10\./.test(ip) ||
+		/^169\.254\./.test(ip) ||
+		/^0\./.test(ip) ||
+		/^192\.168\./.test(ip) ||
+		/^172\.(1[6-9]|2\d|3[01])\./.test(ip) ||
+		/^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(ip)
+	);
+}
+
+export function isDisallowedRedirectHost(hostname: string): boolean {
+	const h = hostname.trim().toLowerCase().replace(/^\[|\]$/gu, '').replace(/\.+$/u, '');
+	if (
+		!h ||
+		h.includes('%') ||
+		h === 'localhost' ||
+		h.endsWith('.localhost') ||
+		h.endsWith('.local')
+	) {
+		return true;
+	}
+	if (h === '::' || h === '::1') return true;
+	// IPv4-mapped IPv6 addresses (e.g. ::ffff:127.0.0.1, ::ffff:7f00:1, 0:0:0:0:0:ffff:...)
+	if (/^(?:0{1,4}:){0,5}:?ffff:/iu.test(h) || /^::ffff:/iu.test(h)) return true;
+	// Deprecated IPv4-compatible IPv6 with dotted-quad suffix (e.g. ::127.0.0.1, ::0.0.0.0, 0:0:0:0:0:0:127.0.0.1)
+	if (/^(?:::|(?:0{1,4}:){1,5}:|(?:0{1,4}:){6})(\d{1,3}(?:\.\d{1,3}){3})$/u.test(h)) {
+		return true;
+	}
+	if (h.includes(':') && /^[0-9a-f:]+$/iu.test(h)) {
+		const groups = h.split(':');
+		const nonEmpty = groups.filter((g) => g.length > 0);
+		if (nonEmpty.length === 0) return true;
+		if (nonEmpty.every((g) => /^0+$/u.test(g))) return true;
+		const last = groups[groups.length - 1] ?? '';
+		const leadingAllZero = groups.slice(0, -1).every((g) => g === '' || /^0+$/u.test(g));
+		if (leadingAllZero && /^0*1$/u.test(last)) return true;
+		// Deprecated IPv4-compatible IPv6 with 96 leading zero bits (e.g. ::7f00:1, ::a00:1, 0:0:0:0:0:0:c0a8:1)
+		const v4CompatHex = /^(?:::|(?:0{1,4}:){1,5}:|(?:0{1,4}:){6})([0-9a-f]{1,4}):([0-9a-f]{1,4})$/iu.exec(h);
+		if (v4CompatHex) {
+			const hi = Number.parseInt(v4CompatHex[1]!, 16);
+			const lo = Number.parseInt(v4CompatHex[2]!, 16);
+			const mappedIpv4 = `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+			if (isDisallowedIpv4(mappedIpv4)) return true;
+		}
+	}
+	if (isDisallowedIpv4(h)) return true;
 	if (/^(fc|fd|fe[89ab])[0-9a-f]{2}:/i.test(h)) return true;
 	return false;
 }
@@ -850,6 +891,7 @@ export class ShowrunnerDownloadManager {
 						: 'xdg-open';
 			const args = process.platform === 'darwin' ? ['-a', 'Finder', openTarget] : [openTarget];
 			const child = spawn(cmd, args, { detached: true, stdio: 'ignore' });
+			child.on('error', () => {});
 			child.unref();
 			return { ok: true, path: openTarget };
 		} catch (error) {
@@ -1063,10 +1105,15 @@ export class ShowrunnerDownloadManager {
 							if (res.status >= 300 && res.status < 400) {
 								const loc = res.headers.get('location');
 								if (!loc) return res;
+								await res.body?.cancel().catch(() => undefined);
+								const currentParsed = new URL(currentUrl);
 								const nextUrl = new URL(loc, currentUrl);
 								const crossesOrigin = nextUrl.origin !== initialOrigin;
 								if (crossesOrigin) {
+									const downgradedFromHttps =
+										currentParsed.protocol === 'https:' && nextUrl.protocol !== 'https:';
 									if (
+										downgradedFromHttps ||
 										(nextUrl.protocol !== 'https:' && nextUrl.protocol !== 'http:') ||
 										isDisallowedRedirectHost(nextUrl.hostname)
 									) {

@@ -498,6 +498,7 @@ function sha256FileStream(filePath: string): Promise<string> {
 }
 
 export async function probeExternalDriveVideo(filePath: string): Promise<{
+	realPath: string;
 	allowCreatorLookup: boolean;
 	durationSeconds: number;
 	width: number;
@@ -588,6 +589,7 @@ export async function probeExternalDriveVideo(filePath: string): Promise<{
 		durationSeconds < 45;
 
 	return {
+		realPath: real,
 		allowCreatorLookup,
 		durationSeconds,
 		width: video.width,

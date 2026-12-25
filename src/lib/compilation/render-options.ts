@@ -64,10 +64,14 @@ export function resolveFinalizeRendererEnvironment(
 	cwd: string
 ): FinalizeRendererEnvironment {
 	const configuredFont = environment.MEDIA_STUDIO_COMPILATION_FONT_FILE;
+	const runtimeRoot = environment.MEDIA_STUDIO_RUNTIME_ROOT?.trim();
+	const runtimeClientFonts = runtimeRoot ? resolve(runtimeRoot, 'build/client/fonts') : null;
 	const fontDir =
 		environment.MEDIA_STUDIO_FONT_DIR?.trim() ||
-		(environment.MEDIA_STUDIO_RUNTIME_ROOT?.trim()
-			? resolve(environment.MEDIA_STUDIO_RUNTIME_ROOT.trim(), 'static/fonts')
+		(runtimeRoot
+			? runtimeClientFonts && existsSync(runtimeClientFonts)
+				? runtimeClientFonts
+				: resolve(runtimeRoot, 'static/fonts')
 			: resolve(cwd, 'static/fonts'));
 	const packagedBoldFont = resolve(fontDir, 'inter-700-normal.ttf');
 	// A tampered packaged bold face refuses identically on every transport; a

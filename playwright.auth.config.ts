@@ -36,7 +36,7 @@ const LOCAL_ORIGIN = 'http://127.0.0.1:5176';
 const DEV_ORIGIN = 'http://127.0.0.1:5186';
 const PROD_ORIGIN = 'http://127.0.0.1:5187';
 
-const VITE = 'pnpm exec vite dev --host 127.0.0.1';
+const VITE = 'pnpm exec vite dev --host 127.0.0.1 --bypass-lock';
 
 /**
  * The remote-plane env for a cloud plane. Values are the harness contract:

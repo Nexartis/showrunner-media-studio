@@ -7,11 +7,11 @@
 // storage, Showrunner auth, and legacy catalog DIDs even before SQLite opens.
 
 import { execFile } from 'node:child_process';
-import { existsSync } from 'node:fs';
 import { promisify } from 'node:util';
 import * as env from '$app/env/private';
 import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
+import { probeLinuxHardwareAccelerationAsync } from '$lib/server/linux-hw-probe';
 
 const execFileAsync = promisify(execFile);
 import { getAgentBackendPublicView } from '$lib/server/agent-os/agent-backend';
@@ -173,14 +173,10 @@ async function probeMediaEngine(): Promise<{
 		if (process.platform === 'darwin') {
 			hardwareAcceleration = /\bh264_videotoolbox\b/u.test(encoders) ? 'videotoolbox' : 'software';
 		} else if (process.platform === 'linux') {
-			const vaapiDevice = process.env.MEDIA_STUDIO_VAAPI_DEVICE?.trim() || '/dev/dri/renderD128';
-			if (/\bh264_nvenc\b/u.test(encoders) && existsSync('/dev/nvidiactl')) {
-				hardwareAcceleration = 'nvenc';
-			} else if (/\bh264_vaapi\b/u.test(encoders) && existsSync(vaapiDevice)) {
-				hardwareAcceleration = 'vaapi';
-			} else {
-				hardwareAcceleration = 'software';
-			}
+			hardwareAcceleration = await probeLinuxHardwareAccelerationAsync({
+				ffmpegPath: binary,
+				encodersOutput: encoders
+			});
 		} else {
 			hardwareAcceleration = 'software';
 		}

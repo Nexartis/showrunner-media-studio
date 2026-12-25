@@ -2,7 +2,7 @@
 import Database from 'better-sqlite3';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import {
 	copyFile,
 	lstat,
@@ -21,7 +21,20 @@ import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const dataDir = path.resolve(process.env.MEDIA_STUDIO_DATA_DIR ?? path.join(root, '.media-studio'));
+const repoDataDir = path.join(root, '.media-studio');
+const linuxXdgDataDir = path.join(
+	process.env.XDG_DATA_HOME?.trim() || path.join(homedir(), '.local', 'share'),
+	'showrunner-mediastudio',
+	'data'
+);
+const useLinuxXdgDefaults =
+	process.platform === 'linux' &&
+	!process.env.MEDIA_STUDIO_DATA_DIR &&
+	!existsSync(repoDataDir) &&
+	existsSync(linuxXdgDataDir);
+const dataDir = path.resolve(
+	process.env.MEDIA_STUDIO_DATA_DIR ?? (useLinuxXdgDefaults ? linuxXdgDataDir : repoDataDir)
+);
 const snapshotDir = path.resolve(
 	process.env.MEDIA_STUDIO_SNAPSHOT_DIR ?? path.join(root, '.sidecar', 'wip-snapshots')
 );
@@ -32,10 +45,11 @@ const recoveryDir = path.resolve(
 const sidecarStatePath = path.resolve(
 	process.env.MEDIA_STUDIO_SIDECAR_STATE_PATH ?? path.join(root, '.sidecar', 'state.json')
 );
+const desktopLockPath = path.join(dataDir, 'media-studio-desktop.lock.json');
 const maintenanceLockPath = path.join(path.dirname(dataDir), '.media-studio-maintenance.lock');
 const operationDir = path.join(snapshotDir, '.operations');
 const host = process.env.MEDIA_STUDIO_HOST ?? '127.0.0.1';
-const port = Number(process.env.MEDIA_STUDIO_PORT ?? 5176);
+const port = Number(process.env.MEDIA_STUDIO_PORT ?? (useLinuxXdgDefaults ? 5191 : 5176));
 const manifestName = 'snapshot-manifest.json';
 const schema = 'media-studio-wip-snapshot/v2';
 const receiptSchema = 'media-studio-maintenance-receipt/v1';
@@ -287,9 +301,9 @@ function pidAlive(pid) {
 		return error?.code === 'EPERM';
 	}
 }
-function portOpen() {
+function portOpen(targetPort = port) {
 	return new Promise((resolve) => {
-		const socket = net.createConnection({ host, port });
+		const socket = net.createConnection({ host, port: targetPort });
 		socket.setTimeout(400);
 		socket.once('connect', () => {
 			socket.destroy();
@@ -315,7 +329,21 @@ async function assertOffline() {
 		if (pidAlive(Number(state.pid))) throw new Error('sidecar_must_be_stopped');
 		await rm(sidecarStatePath, { force: true });
 	}
-	if (await portOpen()) throw new Error('sidecar_port_must_be_stopped');
+	if (await pathExists(desktopLockPath)) {
+		let desktopLock;
+		try {
+			desktopLock = await readJson(desktopLockPath);
+		} catch {
+			desktopLock = null;
+		}
+		if (desktopLock && pidAlive(Number(desktopLock.pid))) {
+			throw new Error('sidecar_must_be_stopped');
+		}
+	}
+	if (await portOpen(port)) throw new Error('sidecar_port_must_be_stopped');
+	if (useLinuxXdgDefaults && port !== 5191 && (await portOpen(5191))) {
+		throw new Error('sidecar_port_must_be_stopped');
+	}
 }
 
 async function withMaintenanceLock(work) {

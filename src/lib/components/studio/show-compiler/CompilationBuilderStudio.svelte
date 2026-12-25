@@ -77,6 +77,14 @@
 	let searchQuery = $state('');
 	let sortBy = $state<'uploaded_desc' | 'uploaded_asc' | 'duration' | 'energy' | 'title'>('uploaded_desc');
 	let previewItem = $state<ContextualCatalogItem | null>(null);
+	let previewVideoError = $state(false);
+	let previewVideoRetry = $state(0);
+
+	$effect(() => {
+		void previewItem?.localCatalogId;
+		previewVideoError = false;
+		previewVideoRetry = 0;
+	});
 
 	// Multi-option drafts (A / B / C)
 	let draftOptions = $state<Array<{ label: string; proposal: ConceptDraftProposal }>>([]);
@@ -968,17 +976,36 @@
 						{/if}
 					</div>
 					{#if previewItem.localCatalogId}
-						{#key previewItem.localCatalogId}
-							<video
-								use:releaseMediaOnDestroy
-								class="preview-video"
-								controls
-								preload="metadata"
-								src={`/api/local/show-compiler/media?id=${encodeURIComponent(previewItem.localCatalogId)}`}
-							>
-								<track kind="captions" />
-							</video>
-						{/key}
+						{#if previewVideoError}
+							<div class="preview-video-fallback" role="status">
+								<span>Preview stream could not be loaded or decoded.</span>
+								<button
+									type="button"
+									class="btn-mini"
+									onclick={() => {
+										previewVideoError = false;
+										previewVideoRetry += 1;
+									}}
+								>
+									Retry preview
+								</button>
+							</div>
+						{:else}
+							{#key `${previewItem.localCatalogId}:${previewVideoRetry}`}
+								<video
+									use:releaseMediaOnDestroy
+									class="preview-video"
+									controls
+									preload="metadata"
+									src={`/api/local/show-compiler/media?id=${encodeURIComponent(previewItem.localCatalogId)}`}
+									onerror={() => {
+										previewVideoError = true;
+									}}
+								>
+									<track kind="captions" />
+								</video>
+							{/key}
+						{/if}
 					{/if}
 					<button type="button" class="btn-mini" onclick={() => (previewItem = null)}>Close Preview</button>
 				</div>
@@ -1866,6 +1893,18 @@
 		padding: var(--space-6);
 		text-align: center;
 		color: var(--color-text-muted);
+		font-size: var(--text-xs);
+	}
+
+	.preview-video-fallback {
+		display: flex;
+		align-items: center;
+		gap: var(--space-2);
+		padding: var(--space-2) var(--space-3);
+		border-radius: var(--radius-md);
+		border: 1px solid var(--color-status-warn-border);
+		background: var(--color-status-warn-soft);
+		color: var(--color-text-primary);
 		font-size: var(--text-xs);
 	}
 
