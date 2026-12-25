@@ -314,6 +314,35 @@ export function createShowrunnerLibrary({ out, catalog, admit, fetchFn = fetch }
 		}
 	}
 
+	async function resolvePrivateFallback(entry: PublishedEntry & { key: string }): Promise<{
+		api: ReturnType<typeof createShowrunnerBrandedClient>;
+		resolved: DesktopBrandedLibraryEntry;
+	} | null> {
+		let connected: ReturnType<typeof client>;
+		try {
+			connected = client();
+		} catch {
+			return null;
+		}
+		const targetEq = didEquivalenceKey(entry.contentDid);
+		const matchesContentDid = (candidateDid: string) =>
+			candidateDid === entry.contentDid || (Boolean(targetEq) && didEquivalenceKey(candidateDid) === targetEq);
+		const local = await readIndex(connected.origin);
+		for (const candidate of local.values()) {
+			if (!('publishedAt' in candidate) && candidate.mediaDid && matchesContentDid(candidate.contentDid)) {
+				return { api: connected.api, resolved: candidate };
+			}
+		}
+		try {
+			const page = await connected.api.list({ q: entry.title.slice(0, 120), kind: '', offset: 0 });
+			const match = page.items.find((item) => matchesContentDid(item.contentDid));
+			if (match) return { api: connected.api, resolved: match };
+		} catch {
+			return null;
+		}
+		return null;
+	}
+
 	async function download(entry: Entry, job: Job) {
 		const existing = await cachedSource(entry, (await catalog()).items);
 		if (existing) {
@@ -340,9 +369,26 @@ export function createShowrunnerLibrary({ out, catalog, admit, fetchFn = fetch }
 		const space = await statfs(root);
 		const budget = Math.min(maximumBytes, space.bavail * space.bsize - reserveBytes);
 		if (budget <= 0) throw new ShowrunnerLibraryError('showrunner_cache_disk_full', 507, 'Free local disk space before downloading this file.');
-		const response = 'publishedAt' in entry
-			? await publishedRequest(requireActiveOrigin(), '/api/public/branded/stream', new URLSearchParams({ contentDid: entry.contentDid }), 30 * 60_000)
-			: await client().api.downloadDesktop(entry);
+		let effectiveEntry: Entry = entry;
+		let response: Response;
+		if ('publishedAt' in entry) {
+			try {
+				response = await publishedRequest(
+					requireActiveOrigin(),
+					'/api/public/branded/stream',
+					new URLSearchParams({ contentDid: entry.contentDid }),
+					30 * 60_000
+				);
+			} catch (cause) {
+				if (!(cause instanceof ShowrunnerLibraryError) || cause.status !== 404) throw cause;
+				const fallback = await resolvePrivateFallback(entry);
+				if (!fallback) throw cause;
+				effectiveEntry = { ...fallback.resolved, key: entry.key };
+				response = await fallback.api.downloadDesktop(fallback.resolved);
+			}
+		} else {
+			response = await client().api.downloadDesktop(entry);
+		}
 		const contentType = response.headers.get('content-type')?.split(';')[0] ?? '';
 		if (!response.body || !(contentType.startsWith('video/') || contentType === 'application/octet-stream')) {
 			await response.body?.cancel();
@@ -359,7 +405,7 @@ export function createShowrunnerLibrary({ out, catalog, admit, fetchFn = fetch }
 		job.bytes = declared;
 		const temporary = join(root, '.part-' + randomUUID());
 		const digest = createHash('sha256');
-		const legacyHash = entry.expectedETag && canVerifyBrandedETagFromBytes(entry.expectedETag) ? createHash('md5') : null;
+		const legacyHash = effectiveEntry.expectedETag && canVerifyBrandedETagFromBytes(effectiveEntry.expectedETag) ? createHash('md5') : null;
 		try {
 			const file = await open(temporary, 'wx');
 			try {
@@ -383,24 +429,24 @@ export function createShowrunnerLibrary({ out, catalog, admit, fetchFn = fetch }
 			if (legacyHash) {
 				const bytes = legacyHash.digest();
 				// A single-part multipart ETag is MD5 of the part digest, followed by "-1".
-				const actual = entry.expectedETag?.endsWith('-1')
+				const actual = effectiveEntry.expectedETag?.endsWith('-1')
 					? createHash('md5').update(bytes).digest('hex') + '-1'
 					: bytes.toString('hex');
-				if (actual !== entry.expectedETag) throw new ShowrunnerLibraryError('showrunner_file_etag_mismatch', 422,
+				if (actual !== effectiveEntry.expectedETag) throw new ShowrunnerLibraryError('showrunner_file_etag_mismatch', 422,
 					'The downloaded bytes differ from the approved branded file. No cue was added.');
 			}
 			const sha256 = digest.digest('hex');
-			if (entry.expectedSha256 && entry.expectedSha256 !== sha256) {
+			if (effectiveEntry.expectedSha256 && effectiveEntry.expectedSha256 !== sha256) {
 				throw new ShowrunnerLibraryError('showrunner_file_digest_mismatch', 422,
 					'The downloaded bytes differ from the approved branded file. No cue was added.');
 			}
 			const probe = await probeVideo(temporary);
 			const { video, duration, extension, hasAudio } = probe;
 			const browserPreview = await prepareBrowserPreview(temporary, sha256, probe, job);
-			const path = join(root, entry.key + '-' + sha256 + extension);
+			const path = join(root, effectiveEntry.key + '-' + sha256 + extension);
 			await rename(temporary, path);
 			const info = await stat(path);
-			const { key, ...metadata } = entry;
+			const { key, ...metadata } = effectiveEntry;
 			const item = await admit({ ...metadata, artist: metadata.creatorName, id: path, path, sha256, cloudKey: key,
 				mtimeMs: info.mtimeMs, bytes: info.size,
 				width: video.width, height: video.height, durationSeconds: duration,

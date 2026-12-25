@@ -161,3 +161,100 @@ it('returns showrunner_auth_required when disconnected and dynamically resolves 
 		await rm(out, { recursive: true, force: true });
 	}
 });
+
+it('falls back to the authenticated private media stream when /api/public/branded/stream returns 404', async () => {
+	const out = await mkdtemp(join(tmpdir(), 'dj-sets-published-404-fallback-'));
+	const sessionPath = join(out, 'showrunner-connection.json');
+	delete process.env.SHOWRUNNER_BASE_URL;
+	process.env.MEDIA_STUDIO_SHOWRUNNER_SESSION_PATH = sessionPath;
+	try {
+		writeStoredDesktopSession({
+			schemaVersion: 1,
+			plane: 'prod',
+			email: 'producer@myshow.tv',
+			accessToken: 'fixture-access',
+			refreshToken: 'fixture-refresh',
+			showrunnerDid: 'did:webvh:showrunner:myshow',
+			showrunnerSlug: 'myshow',
+			showrunnerName: 'MyShow TV',
+			siteSlug: 'myshow',
+			siteLabel: 'myshow.tv',
+			showrunnerBaseUrl: 'https://myshow.tv',
+			role: 'producer',
+			connectedAt: '2026-12-01T00:00:00.000Z',
+			updatedAt: '2026-12-01T00:00:00.000Z'
+		}, sessionPath);
+
+		const contentDid = 'did:webvh:QmbYaazRHHik2eMzS4pZRQgr2j7TsziMqF2LCzBwiphxXo:did.ocmeregistry.com:content:upload-Qme1dH68Sj68XnZoPdGsqUYNg3tuzxzqk2wacj3gwF3wSp';
+		const mediaDid = 'did:webvh:QmfKaNDs9WgHCVCYLoeJ123F1LhW3j5PcsAHKjPLBbzESX:did.ocmeregistry.com:media:upload-QmYRncSGAiN1KdJr3z4qdgMVm4pfYgamntQDwP3wyRajVh';
+
+		// Pre-seed index with the private branded entry alongside the published entry
+		const fetchFn = vi.fn<typeof fetch>(async (url) => {
+			const s = String(url);
+			if (s.includes('/api/public/branded?')) {
+				return Response.json({
+					success: true,
+					items: [{
+						contentDid,
+						title: 'The Road to Bethlehem',
+						creatorName: 'Cody M. Brooks',
+						genre: null,
+						durationSeconds: 362,
+						updatedAt: '2026-12-11T19:34:08.707Z'
+					}],
+					total: 1,
+					totalPages: 1
+				});
+			}
+			if (s.includes('/api/public/branded/stream?')) {
+				return new Response(null, { status: 404 });
+			}
+			if (s.includes('/showrunner/branded-library/__data.json')) {
+				return Response.json({
+					type: 'data',
+					nodes: [{
+						type: 'data',
+						data: [
+							{ brandedContent: 1, total: 2, totalPages: 3 },
+							[4],
+							1,
+							1,
+							{ content: 5, assignment: 6, creator: 7 },
+							{ did: 8, title: 9, creatorName: 10, creatorDid: 11, durationSeconds: 12 },
+							{ brandedMediaDid: 13, brandedTitle: 9, brandedCreatorName: 10, updatedAt: 14, status: 15 },
+							{ did: 11, displayName: 10 },
+							contentDid,
+							'The Road to Bethlehem',
+							'Cody M. Brooks',
+							'did:webvh:creator:cody',
+							362,
+							mediaDid,
+							'2026-12-11T19:34:08.707Z',
+							'branded_approved'
+						]
+					}]
+				});
+			}
+			if (s.includes(`/api/media/${encodeURIComponent(mediaDid)}/stream`)) {
+				// Return a 500 here to assert we reached the authenticated private stream (not the public 404!)
+				return new Response(null, { status: 503 });
+			}
+			return new Response(null, { status: 404 });
+		});
+
+		const library = createShowrunnerLibrary({
+			out, catalog: async () => ({ items: [] }), admit: async (item) => item, fetchFn
+		});
+		const pub = (await library.list({ q: 'The Road to Bethlehem', kind: '', offset: 0, cacheOnly: false, published: true })).items[0];
+		await library.start(pub.key);
+		await vi.waitFor(() => expect(library.getJob(pub.key)?.phase).toBe('failed'));
+		// Proves it fell back from public 404 -> authenticated /showrunner/branded-library -> /api/media/<mediaDid>/stream!
+		expect(library.getJob(pub.key)).toMatchObject({
+			phase: 'failed',
+			error: 'showrunner_library_refused'
+		});
+		expect(fetchFn.mock.calls.some(([u]) => String(u).includes(`/api/media/${encodeURIComponent(mediaDid)}/stream`))).toBe(true);
+	} finally {
+		await rm(out, { recursive: true, force: true });
+	}
+});
