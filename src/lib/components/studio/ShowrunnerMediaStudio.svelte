@@ -1,147 +1,32 @@
 <!-- SPDX-License-Identifier: MIT -->
 <script module lang="ts">
-	/**
-	 * The station registry — the single source of truth for order, labels,
-	 * hotkeys and the Alt+N mapping. The nav, the keyboard handler, the
-	 * deep-link validator and other operator surfaces (HomeDashboard) read it.
-	 */
-	export type ShowrunnerStation =
-		| 'inbox'
-		| 'branding'
-		| 'compiler'
-		| 'master'
-		| 'signal'
-		| 'settings'
-		| 'dj-mix'
-		// Legacy aliases preserved for bookmarks, deep links, and protocol handlers
-		| 'home'
-		| 'command'
-		| 'library'
-		| 'compilation'
-		| 'curation'
-		| 'studio'
-		| 'intake'
-		| 'downloads'
-		| 'review'
-		| 'splitsheets'
-		| 'final-review';
-
-	export interface ShowrunnerStationDef {
-		id: ShowrunnerStation;
-		label: string;
-		title: string;
-		hotkey: string;
-	}
-
-	/** Primary 5-station Showrunner Media Studio navigation + Settings (contiguous Alt+1..6). */
-	export const STATIONS: ShowrunnerStationDef[] = [
-		{
-			id: 'inbox',
-			label: 'Inbox & Sync',
-			title: 'Preview submissions, track downloads and import local media',
-			hotkey: 'Alt+1'
-		},
-		{
-			id: 'branding',
-			label: 'Brand & Label',
-			title: 'Check creator credits and review branding',
-			hotkey: 'Alt+2'
-		},
-		{
-			id: 'compiler',
-			label: 'Show Compiler',
-			title: 'Review clips, add bumpers and build the running order',
-			hotkey: 'Alt+3'
-		},
-		{
-			id: 'master',
-			label: 'Master & Deliver',
-			title: 'Check the master, sign off and prepare delivery',
-			hotkey: 'Alt+4'
-		},
-		{
-			id: 'signal',
-			label: 'Research & SIGNAL',
-			title: 'Research creators and edit the SIGNAL magazine',
-			hotkey: 'Alt+5'
-		},
-		{
-			id: 'settings',
-			label: 'Settings',
-			title: 'Manage hourly checks, storage, connections and desktop preferences',
-			hotkey: 'Alt+6'
-		}
-	];
-
-	const VALID_STATION_IDS = new Set<string>([
-		'inbox',
-		'branding',
-		'compiler',
-		'master',
-		'signal',
-		'settings',
-		'dj-mix',
-		'home',
-		'command',
-		'library',
-		'compilation',
-		'curation',
-		'studio',
-		'intake',
-		'downloads',
-		'review',
-		'splitsheets',
-		'final-review'
-	]);
-
-	/** KeyboardEvent.code → station. Option+digit yields ¡™£… on macOS, so the
-	 * physical code is the only reliable selector. Numpad codes are accepted. */
-	export const STATION_BY_CODE = new Map<string, ShowrunnerStation>(
-		STATIONS.flatMap((station) => {
-			if (!station.hotkey) return [];
-			const digit = station.hotkey.replace(/^Alt\+/, '');
-			return [
-				[`Digit${digit}`, station.id] as [string, ShowrunnerStation],
-				[`Numpad${digit}`, station.id] as [string, ShowrunnerStation]
-			];
-		})
-	);
-
-	export function isShowrunnerStation(value: string): value is ShowrunnerStation {
-		return VALID_STATION_IDS.has(value);
-	}
-
-	export const SHOWRUNNER_TAB_IDS = [
-		'submissions',
-		'downloads',
-		'ingest',
-		'team',
-		'splitsheets'
-	] as const;
-	export type ShowrunnerTabId = (typeof SHOWRUNNER_TAB_IDS)[number];
-	export function isShowrunnerTab(value: string): value is ShowrunnerTabId {
-		return (SHOWRUNNER_TAB_IDS as readonly string[]).includes(value);
-	}
+	export * from '$lib/studio/stations';
 </script>
 
 <script lang="ts">
 	import { onDestroy, onMount, untrack } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
-	import DjMixWorkspace from './DjMixWorkspace.svelte';
+	import {
+		STATIONS,
+		STATION_BY_CODE,
+		isShowrunnerStation,
+		type ShowrunnerStation
+	} from '$lib/studio/stations';
 	import { WorkspaceHeader } from '$lib/components/shared';
-	import MasterDeliverWorkspace from './MasterDeliverWorkspace.svelte';
-	import ShowCompilerWorkspace from './ShowCompilerWorkspace.svelte';
-	import ShowrunnerWorkspace from './ShowrunnerWorkspace.svelte';
-	import MediaVaultCustodyPanel from './MediaVaultCustodyPanel.svelte';
-	import BrandingReview from './BrandingReview.svelte';
-	import SignalMagazineWorkspace from './SignalMagazineWorkspace.svelte';
 	import HomeDashboard from './HomeDashboard.svelte';
 	import CommandPalette from './CommandPalette.svelte';
-	import ShowrunnerSettings from './ShowrunnerSettings.svelte';
 	import StudioSidebarRail from './StudioSidebarRail.svelte';
-	import AgentCoDriveRail from './AgentCoDriveRail.svelte';
-	import ConnectAgentModal from './ConnectAgentModal.svelte';
+	import type DjMixWorkspaceType from './DjMixWorkspace.svelte';
+	import type MasterDeliverWorkspaceType from './MasterDeliverWorkspace.svelte';
+	import type ShowCompilerWorkspaceType from './ShowCompilerWorkspace.svelte';
+	import type ShowrunnerWorkspaceType from './ShowrunnerWorkspace.svelte';
+	import type MediaVaultCustodyPanelType from './MediaVaultCustodyPanel.svelte';
+	import type BrandingReviewType from './BrandingReview.svelte';
+	import type SignalMagazineWorkspaceType from './SignalMagazineWorkspace.svelte';
+	import type ShowrunnerSettingsType from './ShowrunnerSettings.svelte';
+	import type AgentCoDriveRailType from './AgentCoDriveRail.svelte';
+	import type ConnectAgentModalType from './ConnectAgentModal.svelte';
 	import { studioLayout } from '$lib/studio/workspace-preferences.svelte';
 	import { setStudioShellHeaderContext } from '$lib/studio/shell-header-context';
 	import { pauseAllDocumentMedia } from '$lib/studio/media-cleanup';
@@ -372,6 +257,92 @@
 	]);
 	const mountedStations: Record<string, number> = {};
 	let inboxPendingSubSwap = false;
+
+	type LazySurfaceKey =
+		| 'compiler'
+		| 'branding'
+		| 'dj-mix'
+		| 'signal'
+		| 'master'
+		| 'settings'
+		| 'showrunner'
+		| 'vault'
+		| 'connect-agent'
+		| 'codrive';
+
+	interface LazyComponentRegistry {
+		compiler?: typeof ShowCompilerWorkspaceType;
+		branding?: typeof BrandingReviewType;
+		'dj-mix'?: typeof DjMixWorkspaceType;
+		signal?: typeof SignalMagazineWorkspaceType;
+		master?: typeof MasterDeliverWorkspaceType;
+		settings?: typeof ShowrunnerSettingsType;
+		showrunner?: typeof ShowrunnerWorkspaceType;
+		vault?: typeof MediaVaultCustodyPanelType;
+		'connect-agent'?: typeof ConnectAgentModalType;
+		codrive?: typeof AgentCoDriveRailType;
+	}
+
+	const LAZY_LOADERS: {
+		[K in LazySurfaceKey]: () => Promise<{ default: NonNullable<LazyComponentRegistry[K]> }>;
+	} = {
+		compiler: () => import('./ShowCompilerWorkspace.svelte'),
+		branding: () => import('./BrandingReview.svelte'),
+		'dj-mix': () => import('./DjMixWorkspace.svelte'),
+		signal: () => import('./SignalMagazineWorkspace.svelte'),
+		master: () => import('./MasterDeliverWorkspace.svelte'),
+		settings: () => import('./ShowrunnerSettings.svelte'),
+		showrunner: () => import('./ShowrunnerWorkspace.svelte'),
+		vault: () => import('./MediaVaultCustodyPanel.svelte'),
+		'connect-agent': () => import('./ConnectAgentModal.svelte'),
+		codrive: () => import('./AgentCoDriveRail.svelte')
+	};
+
+	let loadedComponents = $state.raw<LazyComponentRegistry>({});
+	let lazyLoadErrors = $state.raw<Partial<Record<LazySurfaceKey, string>>>({});
+	const inflightLoads: Partial<Record<LazySurfaceKey, Promise<void>>> = {};
+
+	function ensureLazyComponent(key: LazySurfaceKey): void {
+		if (untrack(() => loadedComponents[key]) || inflightLoads[key]) return;
+		const pending = LAZY_LOADERS[key]()
+			.then((mod) => {
+				loadedComponents = { ...loadedComponents, [key]: mod.default };
+				if (lazyLoadErrors[key]) {
+					const nextErrors = { ...lazyLoadErrors };
+					delete nextErrors[key];
+					lazyLoadErrors = nextErrors;
+				}
+			})
+			.catch((error: unknown) => {
+				const message = error instanceof Error ? error.message : String(error);
+				lazyLoadErrors = { ...lazyLoadErrors, [key]: message };
+			})
+			.finally(() => {
+				delete inflightLoads[key];
+			});
+		inflightLoads[key] = pending;
+	}
+
+	$effect(() => {
+		if (currentStation === 'compiler') ensureLazyComponent('compiler');
+		else if (currentStation === 'branding') ensureLazyComponent('branding');
+		else if (currentStation === 'dj-mix') ensureLazyComponent('dj-mix');
+		else if (currentStation === 'signal') ensureLazyComponent('signal');
+		else if (currentStation === 'master') ensureLazyComponent('master');
+		else if (currentStation === 'settings') ensureLazyComponent('settings');
+		else if (currentStation === 'inbox') {
+			if (inboxSubTab === 'vault') ensureLazyComponent('vault');
+			else if (inboxSubTab === 'ingest' || authenticated) ensureLazyComponent('showrunner');
+		}
+	});
+
+	$effect(() => {
+		if (!remote && codriveOpen) ensureLazyComponent('codrive');
+	});
+
+	$effect(() => {
+		if (!remote && connectAgentOpen) ensureLazyComponent('connect-agent');
+	});
 
 	function inboxBranchKey(tab: typeof inboxSubTab): 'ingest' | 'vault' | 'workspace' {
 		if (tab === 'ingest') return 'ingest';
@@ -1598,6 +1569,26 @@
 	});
 </script>
 
+{#snippet lazyStationFallback(key: LazySurfaceKey, label: string)}
+	<div class="station-loading" role="status" aria-live="polite">
+		{#if lazyLoadErrors[key]}
+			<p class="station-loading-error">Could not load workspace: {lazyLoadErrors[key]}</p>
+			<button
+				type="button"
+				class="home-settings"
+				onclick={() => {
+					const nextErrors = { ...lazyLoadErrors };
+					delete nextErrors[key];
+					lazyLoadErrors = nextErrors;
+					ensureLazyComponent(key);
+				}}>Retry</button
+			>
+		{:else}
+			<span>{label}</span>
+		{/if}
+	</div>
+{/snippet}
+
 <svelte:head
 	><title
 		>{currentStation === 'dj-mix' ? 'DJ Mix' : stationLabel(currentStation)} · Showrunner Media Studio</title
@@ -1801,15 +1792,25 @@
 					/>
 					<div class="station-subbody">
 						{#if inboxSubTab === 'vault'}
-							<MediaVaultCustodyPanel />
+							{#if loadedComponents.vault}
+								{@const MediaVaultCustodyPanel = loadedComponents.vault}
+								<MediaVaultCustodyPanel />
+							{:else}
+								{@render lazyStationFallback('vault', 'Loading Media Vault…')}
+							{/if}
 						{:else if inboxSubTab === 'ingest'}
-							<ShowrunnerWorkspace
-								initialTab="ingest"
-								onNavigateStation={(st, options) => setStation(st as ShowrunnerStation, options)}
-								onOpenCodrive={remote ? undefined : openCodrive}
-								embedded={true}
-								hideTabs={true}
-							/>
+							{#if loadedComponents.showrunner}
+								{@const ShowrunnerWorkspace = loadedComponents.showrunner}
+								<ShowrunnerWorkspace
+									initialTab="ingest"
+									onNavigateStation={(st, options) => setStation(st as ShowrunnerStation, options)}
+									onOpenCodrive={remote ? undefined : openCodrive}
+									embedded={true}
+									hideTabs={true}
+								/>
+							{:else}
+								{@render lazyStationFallback('showrunner', 'Loading Inbox & Sync…')}
+							{/if}
 						{:else if !authenticated}
 							<SignInPanel {studioEnv} redirectTo="/?station=inbox" />
 						{:else}
@@ -1820,82 +1821,118 @@
 									>). Reads use your signed-in session.
 								</p>
 							{/if}
-							<ShowrunnerWorkspace
-								initialTab={inboxSubTab === 'downloads' ? 'downloads' : 'submissions'}
-								onNavigateStation={(st, options) => setStation(st as ShowrunnerStation, options)}
-								onOpenCodrive={remote ? undefined : openCodrive}
-								embedded={true}
-								hideTabs={true}
-								{desktopConnection}
-								onOpenConnect={() => (desktopConnectOpen = true)}
-								onRefreshConnection={() => void probeDesktopConnection(true)}
-								onDownloadSummaryChange={(next) => (downloadSummary = next)}
-							/>
+							{#if loadedComponents.showrunner}
+								{@const ShowrunnerWorkspace = loadedComponents.showrunner}
+								<ShowrunnerWorkspace
+									initialTab={inboxSubTab === 'downloads' ? 'downloads' : 'submissions'}
+									onNavigateStation={(st, options) => setStation(st as ShowrunnerStation, options)}
+									onOpenCodrive={remote ? undefined : openCodrive}
+									embedded={true}
+									hideTabs={true}
+									{desktopConnection}
+									onOpenConnect={() => (desktopConnectOpen = true)}
+									onRefreshConnection={() => void probeDesktopConnection(true)}
+									onDownloadSummaryChange={(next) => (downloadSummary = next)}
+								/>
+							{:else}
+								{@render lazyStationFallback('showrunner', 'Loading Inbox & Sync…')}
+							{/if}
 						{/if}
 					</div>
 				{:else if currentStation === 'branding'}
-					<BrandingReview
-						onDraftStateChange={(state) => (brandingDraftState = state)}
-						onNavigateStation={(st, options) => setStation(st as ShowrunnerStation, options)}
-						onOpenCodrive={remote ? undefined : openCodrive}
-						embedded={true}
-					/>
+					{#if loadedComponents.branding}
+						{@const BrandingReview = loadedComponents.branding}
+						<BrandingReview
+							onDraftStateChange={(state) => (brandingDraftState = state)}
+							onNavigateStation={(st, options) => setStation(st as ShowrunnerStation, options)}
+							onOpenCodrive={remote ? undefined : openCodrive}
+							embedded={true}
+						/>
+					{:else}
+						{@render lazyStationFallback('branding', 'Loading Brand & Label…')}
+					{/if}
 				{:else if currentStation === 'compiler'}
-					<ShowCompilerWorkspace
-						initialSubView={compilerSubView}
-						initialCompId={activeShowCompId}
-						showrunnerBaseUrl={desktopConnection?.showrunnerBaseUrl ?? null}
-						desktopNeedsReconnect={Boolean(desktopConnection?.needsReconnect)}
-						onOpenConnect={remote ? undefined : () => (desktopConnectOpen = true)}
-						onRefreshConnection={remote ? undefined : () => void probeDesktopConnection(true)}
-						onActiveCompChange={(compId) => (activeShowCompId = compId)}
-						onDraftStateChange={(state) =>
-							(compilationDraftState = { dirty: state.dirty, busy: false })}
-						onNavigateStation={(st, options) => setStation(st as ShowrunnerStation, options)}
-						onOpenCodrive={remote ? undefined : openCodrive}
-						embedded={true}
-					/>
+					{#if loadedComponents.compiler}
+						{@const ShowCompilerWorkspace = loadedComponents.compiler}
+						<ShowCompilerWorkspace
+							initialSubView={compilerSubView}
+							initialCompId={activeShowCompId}
+							showrunnerBaseUrl={desktopConnection?.showrunnerBaseUrl ?? null}
+							desktopNeedsReconnect={Boolean(desktopConnection?.needsReconnect)}
+							onOpenConnect={remote ? undefined : () => (desktopConnectOpen = true)}
+							onRefreshConnection={remote ? undefined : () => void probeDesktopConnection(true)}
+							onActiveCompChange={(compId) => (activeShowCompId = compId)}
+							onDraftStateChange={(state) =>
+								(compilationDraftState = { dirty: state.dirty, busy: false })}
+							onNavigateStation={(st, options) => setStation(st as ShowrunnerStation, options)}
+							onOpenCodrive={remote ? undefined : openCodrive}
+							embedded={true}
+						/>
+					{:else}
+						{@render lazyStationFallback('compiler', 'Loading Show Compiler…')}
+					{/if}
 				{:else if currentStation === 'master'}
-					<MasterDeliverWorkspace
-						initialTab={masterSubTab}
-						showrunnerBaseUrl={desktopConnection?.showrunnerBaseUrl ?? null}
-						showrunnerName={desktopConnection?.showrunnerName ?? null}
-						onNavigateStation={(st, options) => setStation(st as ShowrunnerStation, options)}
-						onOpenCodrive={remote ? undefined : openCodrive}
-						embedded={true}
-					/>
+					{#if loadedComponents.master}
+						{@const MasterDeliverWorkspace = loadedComponents.master}
+						<MasterDeliverWorkspace
+							initialTab={masterSubTab}
+							showrunnerBaseUrl={desktopConnection?.showrunnerBaseUrl ?? null}
+							showrunnerName={desktopConnection?.showrunnerName ?? null}
+							onNavigateStation={(st, options) => setStation(st as ShowrunnerStation, options)}
+							onOpenCodrive={remote ? undefined : openCodrive}
+							embedded={true}
+						/>
+					{:else}
+						{@render lazyStationFallback('master', 'Loading Master & Deliver…')}
+					{/if}
 				{:else if currentStation === 'signal'}
-					<SignalMagazineWorkspace
-						boundCompId={activeShowCompId}
-						initialTab={signalSubTab}
-						onDraftStateChange={(state) => (signalDraftState = state)}
-						onNavigateStation={(st, options) => setStation(st as ShowrunnerStation, options)}
-						onOpenCodrive={remote ? undefined : openCodrive}
-						embedded={true}
-					/>
+					{#if loadedComponents.signal}
+						{@const SignalMagazineWorkspace = loadedComponents.signal}
+						<SignalMagazineWorkspace
+							boundCompId={activeShowCompId}
+							initialTab={signalSubTab}
+							onDraftStateChange={(state) => (signalDraftState = state)}
+							onNavigateStation={(st, options) => setStation(st as ShowrunnerStation, options)}
+							onOpenCodrive={remote ? undefined : openCodrive}
+							embedded={true}
+						/>
+					{:else}
+						{@render lazyStationFallback('signal', 'Loading Research & SIGNAL…')}
+					{/if}
 				{:else if currentStation === 'dj-mix'}
 					<WorkspaceHeader label="DJ Mix workstation" title="DJ Mix Workstation" />
 					<div class="station-subbody">
-						<DjMixWorkspace
-							onDraftStateChange={(state) => (djMixDraftState = state)}
-							onNavigateStation={(st) => setStation(st as ShowrunnerStation)}
-							embedded={true}
-						/>
+						{#if loadedComponents['dj-mix']}
+							{@const DjMixWorkspace = loadedComponents['dj-mix']}
+							<DjMixWorkspace
+								onDraftStateChange={(state) => (djMixDraftState = state)}
+								onNavigateStation={(st) => setStation(st as ShowrunnerStation)}
+								embedded={true}
+							/>
+						{:else}
+							{@render lazyStationFallback('dj-mix', 'Loading DJ Mix Workstation…')}
+						{/if}
 					</div>
 				{:else if currentStation === 'settings'}
-					<ShowrunnerSettings
-						initialTab={settingsSubTab}
-						{desktopConnection}
-						onOpenConnect={() => (desktopConnectOpen = true)}
-						onNavigateStation={(st, options) => setStation(st as ShowrunnerStation, options)}
-						onOpenCodrive={remote ? undefined : openCodrive}
-						onOpenConnectAgent={remote ? undefined : openConnectAgentModal}
-						embedded={true}
-					/>
+					{#if loadedComponents.settings}
+						{@const ShowrunnerSettings = loadedComponents.settings}
+						<ShowrunnerSettings
+							initialTab={settingsSubTab}
+							{desktopConnection}
+							onOpenConnect={() => (desktopConnectOpen = true)}
+							onNavigateStation={(st, options) => setStation(st as ShowrunnerStation, options)}
+							onOpenCodrive={remote ? undefined : openCodrive}
+							onOpenConnectAgent={remote ? undefined : openConnectAgentModal}
+							embedded={true}
+						/>
+					{:else}
+						{@render lazyStationFallback('settings', 'Loading Settings…')}
+					{/if}
 				{/if}
 			</main>
 
-			{#if !remote}
+			{#if !remote && loadedComponents.codrive}
+				{@const AgentCoDriveRail = loadedComponents.codrive}
 				<AgentCoDriveRail
 					open={codriveOpen}
 					snapshot={agentOsSnapshot}
@@ -1918,11 +1955,14 @@
 						agentBackend = nextBackend;
 					}}
 				/>
+			{:else if !remote && codriveOpen && lazyLoadErrors.codrive}
+				{@render lazyStationFallback('codrive', 'Loading Co-Drive…')}
 			{/if}
 		</div>
 	</div>
 
-	{#if !remote}
+	{#if !remote && loadedComponents['connect-agent']}
+		{@const ConnectAgentModal = loadedComponents['connect-agent']}
 		<ConnectAgentModal
 			open={connectAgentOpen}
 			initialTab={connectAgentInitialTab}
@@ -1935,6 +1975,8 @@
 				agentBackend = nextBackend;
 			}}
 		/>
+	{:else if !remote && connectAgentOpen && lazyLoadErrors['connect-agent']}
+		{@render lazyStationFallback('connect-agent', 'Loading Connect Agent…')}
 	{/if}
 
 	{#if remote}
@@ -2089,6 +2131,22 @@
 		flex: 1;
 		min-height: 0;
 		overflow: hidden;
+	}
+	.station-loading {
+		flex: 1;
+		min-height: 0;
+		display: flex;
+		flex-direction: column;
+		align-items: center;
+		justify-content: center;
+		gap: var(--space-3);
+		padding: var(--space-6);
+		color: var(--color-text-muted);
+		font-size: var(--text-sm);
+	}
+	.station-loading-error {
+		margin: 0;
+		color: var(--color-status-warn);
 	}
 	/* Palette is token-only. `scripts/design-token-gate.mjs` pins raw-hex debt. */
 	.showrunner-media-studio-app {

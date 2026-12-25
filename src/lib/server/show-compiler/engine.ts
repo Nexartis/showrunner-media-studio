@@ -3182,35 +3182,19 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 			}
 
 			if (normalized === '/sync-local' && method === 'POST') {
-				let syncResult = { synced: 0, total: 0 };
 				const remainingLegacyDids: string[] = [];
-				const syncOp = catalogWrite
-					.catch(() => undefined)
-					.then(() =>
-						withCatalogFileLock(OUT, async () => {
-						await mkdir(OUT, { recursive: true });
-						const now = new Date().toISOString();
-						const writeAtomicJson = async (targetPath: string, payload: unknown) => {
-							const tmp = `${targetPath}.${randomUUID()}.tmp`;
-							await writeFile(tmp, `${JSON.stringify(payload, null, 2)}\n`);
-							await rename(tmp, targetPath);
-						};
-						await seedJsonIfMissing(STATE_FILE, {
-							schema: 'aimvs-dj-sets-state/v2',
-							revision: 0,
-							updatedAt: now,
-							comps: []
-						});
-						const existingCatalog = ((await readJson(CATALOG_FILE)) ?? {
-							schema: 'aimvs-dj-sets-catalog/v2',
-							items: []
-						}) as {
-							schema?: string;
-							items?: Array<Record<string, unknown>>;
-						};
-						const existingItems = Array.isArray(existingCatalog?.items)
-							? [...existingCatalog.items]
-							: [];
+				const syncResult = await mutateCatalog(async (existingCatalog) => {
+					await mkdir(OUT, { recursive: true });
+					const now = new Date().toISOString();
+					await seedJsonIfMissing(STATE_FILE, {
+						schema: 'aimvs-dj-sets-state/v2',
+						revision: 0,
+						updatedAt: now,
+						comps: []
+					});
+					const existingItems = Array.isArray(existingCatalog?.items)
+						? [...existingCatalog.items]
+						: [];
 						const byKey = new Map<string, Record<string, unknown>>();
 						for (const item of existingItems) {
 							const id = typeof item.id === 'string' ? item.id : '';
@@ -3737,11 +3721,7 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 						const namedPremiereBumperIds = verifiedBumpers
 							.filter((entry) => /premiere/iu.test(`${entry.title ?? ''} ${entry.name ?? ''}`))
 							.map((entry) => String(entry.id));
-						const existingProgrammeMedia = (
-							existingCatalog as {
-								programmeMedia?: { bookends?: Record<string, unknown>; premiereIds?: string[] };
-							}
-						)?.programmeMedia;
+						const existingProgrammeMedia = existingCatalog?.programmeMedia;
 						const resolvedPremiereIds =
 							namedPremiereBumperIds.length > 0
 								? namedPremiereBumperIds
@@ -3758,19 +3738,16 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 										premiereIds: resolvedPremiereIds
 									}
 								: undefined;
-						await writeAtomicJson(CATALOG_FILE, {
-							schema: 'aimvs-dj-sets-catalog/v2',
-							generatedAt: now,
-							...(nextProgrammeMedia ? { programmeMedia: nextProgrammeMedia } : {}),
-							items: mergedItems
-						});
-						jsonCache.delete(CATALOG_FILE);
-						catalogCache.signature = '';
-						syncResult = { synced, total: mergedItems.length };
-					})
-					);
-				catalogWrite = syncOp;
-				await syncOp;
+						return {
+							catalog: {
+								schema: 'aimvs-dj-sets-catalog/v2',
+								generatedAt: now,
+								...(nextProgrammeMedia ? { programmeMedia: nextProgrammeMedia } : {}),
+								items: mergedItems
+							},
+							result: { synced, total: mergedItems.length }
+						};
+					});
 				const postSyncHealth = inspectCatalogHealth(OUT, { checkDiskExistence: false });
 				if (postSyncHealth.needsRepair) {
 					const uniqueTargets = [...new Set(remainingLegacyDids)];

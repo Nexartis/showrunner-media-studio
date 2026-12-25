@@ -4,7 +4,7 @@ export default defineConfig({
 	testDir: './e2e',
 	// The three-plane auth matrix runs under playwright.auth.config.ts.
 	testIgnore: /auth-(harness|env-states)\.spec\.ts/u,
-	fullyParallel: true,
+	fullyParallel: false,
 	// One local sidecar owns the control-plane DB and native renderer; cap the
 	// workers so project-mode and station tests do not starve each other.
 	workers: 1,

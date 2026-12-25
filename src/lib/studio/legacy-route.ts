@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 import { redirect } from '@sveltejs/kit';
-import type { ShowrunnerStation } from '$lib/components/studio/ShowrunnerMediaStudio.svelte';
+import type { ShowrunnerStation } from '$lib/studio/stations';
 export function stationRedirect(station: ShowrunnerStation, tab?: string) {
 	return ({ url }: { url: URL }): never => {
 		const params = new URLSearchParams(url.searchParams);

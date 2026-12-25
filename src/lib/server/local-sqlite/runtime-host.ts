@@ -7,6 +7,7 @@
 //      server to wire the control plane for it.
 // Keeping the option set here (rather than inline in the Vite plugin) is the
 // generated-twin rule: two copies of these env defaults drift silently.
+import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { loadPackagedFontAssets } from '../quality/packaged-fonts-node.ts';
 import { acquireLocalControlPlaneStore } from './host.ts';
@@ -27,6 +28,22 @@ export interface LocalControlPlaneStoreOptions {
 	sourceRoots: string[];
 }
 
+export function resolvePackagedFontDir(
+	env: Record<string, string | undefined> = process.env,
+	cwd: string = process.cwd()
+): string {
+	const fontDir = env.MEDIA_STUDIO_FONT_DIR?.trim();
+	const runtimeRoot = env.MEDIA_STUDIO_RUNTIME_ROOT?.trim();
+	const candidates = [
+		fontDir ? resolve(cwd, fontDir) : '',
+		runtimeRoot ? resolve(runtimeRoot, 'build', 'client', 'fonts') : '',
+		runtimeRoot ? resolve(runtimeRoot, 'static', 'fonts') : '',
+		resolve(cwd, 'build', 'client', 'fonts'),
+		resolve(cwd, 'static', 'fonts')
+	].filter(Boolean);
+	return candidates.find((candidate) => existsSync(candidate)) ?? resolve(cwd, 'static', 'fonts');
+}
+
 export function localControlPlaneStoreOptions(
 	env: Record<string, string | undefined> = process.env,
 	cwd: string = process.cwd(),
@@ -35,9 +52,7 @@ export function localControlPlaneStoreOptions(
 	// The desktop runtime keeps its writable data in one directory (cwd) and its
 	// packaged fonts in the bundle, so the font directory is addressable on its
 	// own. Default stays the repo layout for a dev server.
-	const packagedFonts = loadPackagedFontAssets(
-		env.MEDIA_STUDIO_FONT_DIR?.trim() || resolve(cwd, 'static', 'fonts')
-	);
+	const packagedFonts = loadPackagedFontAssets(resolvePackagedFontDir(env, cwd));
 	const sourceRoots = parseSourceRoots(env.MEDIA_STUDIO_SOURCE_ROOTS_JSON);
 	const modelBase = env.MEDIA_STUDIO_WHISPER_MODEL_BASE?.trim();
 	const modelSmall = env.MEDIA_STUDIO_WHISPER_MODEL_SMALL?.trim();

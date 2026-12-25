@@ -15,6 +15,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import Database from 'better-sqlite3';
 import { writeJsonAtomicSync } from './atomic-file';
+import { applySqlitePragmas } from './sqlite-pragmas';
 import { resolveArtifactRoot } from './media-boundary';
 import {
 	readStoredDesktopSession,
@@ -249,7 +250,8 @@ function exportSignalTables(dbPath: string): Record<string, Array<Record<string,
 	if (!existsSync(dbPath)) return tables;
 	let db: Database.Database | null = null;
 	try {
-		db = new Database(dbPath, { readonly: true });
+		db = new Database(dbPath, { readonly: true, timeout: 8000 });
+		applySqlitePragmas(db, { readonly: true });
 		for (const table of PORTABLE_SIGNAL_TABLES) {
 			const exists = db
 				.prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?`)
@@ -276,7 +278,8 @@ function importSignalTables(
 	let imported = 0;
 	let db: Database.Database | null = null;
 	try {
-		db = new Database(dbPath);
+		db = new Database(dbPath, { timeout: 8000 });
+		applySqlitePragmas(db);
 		const tx = db.transaction(() => {
 			for (const table of PORTABLE_SIGNAL_TABLES) {
 				const rows = tables[table];
@@ -304,9 +307,21 @@ function importSignalTables(
 				}
 			}
 		});
-		tx();
-	} catch {
-		// Best-effort SIGNAL corpus import when table schemas differ
+		tx.immediate();
+	} catch (err) {
+		const code = (err as { code?: string } | null)?.code ?? '';
+		const msg = err instanceof Error ? err.message : String(err);
+		if (
+			code.startsWith('SQLITE_BUSY') ||
+			code.startsWith('SQLITE_LOCKED') ||
+			/SQLITE_BUSY|SQLITE_LOCKED|database is locked|database table is locked/iu.test(msg)
+		) {
+			throw err;
+		}
+		if (!/no such table/iu.test(msg)) {
+			throw err;
+		}
+		// Ignore missing optional SIGNAL tables on fresh or partial schemas
 	} finally {
 		db?.close();
 	}
@@ -317,7 +332,8 @@ function exportCatalogIntelligenceItems(dbPath: string): Array<Record<string, un
 	if (!existsSync(dbPath)) return [];
 	let db: Database.Database | null = null;
 	try {
-		db = new Database(dbPath, { readonly: true });
+		db = new Database(dbPath, { readonly: true, timeout: 8000 });
+		applySqlitePragmas(db, { readonly: true });
 		const exists = db
 			.prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'catalog_items'`)
 			.get();
@@ -341,8 +357,9 @@ function importCatalogIntelligenceItems(
 	const store = new CatalogIntelligenceStore(dbPath);
 	store.close();
 	let imported = 0;
-	const db = new Database(dbPath);
+	const db = new Database(dbPath, { timeout: 8000 });
 	try {
+		applySqlitePragmas(db);
 		const colsMeta = db.prepare(`PRAGMA table_info(catalog_items)`).all() as Array<{ name: string }>;
 		const validCols = new Set(colsMeta.map((c) => c.name));
 		const tx = db.transaction(() => {
@@ -365,7 +382,7 @@ function importCatalogIntelligenceItems(
 				imported += 1;
 			}
 		});
-		tx();
+		tx.immediate();
 	} finally {
 		db.close();
 	}

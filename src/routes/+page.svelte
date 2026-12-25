@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 <script lang="ts">
 	import { page } from '$app/state';
-	import { ShowrunnerMediaStudio, StudioWorkspace } from '$lib/components/studio';
+	import ShowrunnerMediaStudio from '$lib/components/studio/ShowrunnerMediaStudio.svelte';
 
 	let { data } = $props();
 
@@ -15,12 +15,14 @@
 </svelte:head>
 
 {#if isProjectMode}
-	<StudioWorkspace
-		studioEnv={data.studioEnv}
-		deploymentEnv={data.deploymentEnv}
-		{authenticated}
-		{userEmail}
-	/>
+	{#await import('$lib/components/studio/StudioWorkspace.svelte') then { default: StudioWorkspace }}
+		<StudioWorkspace
+			studioEnv={data.studioEnv}
+			deploymentEnv={data.deploymentEnv}
+			{authenticated}
+			{userEmail}
+		/>
+	{/await}
 {:else}
 	<ShowrunnerMediaStudio
 		studioEnv={data.studioEnv}

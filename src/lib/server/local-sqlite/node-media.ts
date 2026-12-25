@@ -7,6 +7,7 @@ import {
 	closeSync,
 	copyFileSync,
 	existsSync,
+	fstatSync,
 	mkdirSync,
 	openSync,
 	readFileSync,
@@ -15,7 +16,8 @@ import {
 	renameSync,
 	rmSync,
 	statSync,
-	writeFileSync
+	writeFileSync,
+	writeSync
 } from 'node:fs';
 import { basename, join } from 'node:path';
 import { homedir } from 'node:os';
@@ -99,23 +101,69 @@ export function resolveVaapiLockPath(
 	return join(lockDir, 'showrunner-media-studio-vaapi-encode.lock');
 }
 
-async function runWithVaapiLock<T>(timeoutMs: number, fn: () => Promise<T>): Promise<T> {
+export async function runWithVaapiLock<T>(
+	timeoutMs: number,
+	fn: () => Promise<T>,
+	options?: {
+		lockPath?: string;
+		staleMs?: number;
+		pollMs?: number;
+		minWaitMs?: number;
+	}
+): Promise<T> {
 	// Stateful V4L2/VA-API hardware encoders (e.g. Apple Silicon Omarchy AVE) can refuse concurrent
 	// sessions with EBUSY across parallel worker processes. Serialize hardware encodes via a private lockfile.
-	const lockPath = resolveVaapiLockPath();
-	const deadline = Date.now() + Math.max(timeoutMs, 15_000);
+	const lockPath = options?.lockPath ?? resolveVaapiLockPath();
+	const staleMs = options?.staleMs ?? 30_000;
+	const pollMs = options?.pollMs ?? 60;
+	const minWaitMs = options?.minWaitMs ?? 15_000;
+	const deadline = Date.now() + Math.max(timeoutMs, minWaitMs);
 	let fd: number | null = null;
 	while (fd === null) {
 		try {
 			fd = openSync(lockPath, 'wx', 0o600);
+			try {
+				writeSync(fd, `${process.pid}\n`);
+			} catch {
+				// Best-effort holder PID write; lock fd is already held.
+			}
 		} catch (error) {
 			const code = (error as NodeJS.ErrnoException | null)?.code;
 			if (code !== 'EEXIST') throw error;
 			try {
 				const st = statSync(lockPath);
-				if (Date.now() - st.mtimeMs > 30_000) {
-					rmSync(lockPath, { force: true });
-					continue;
+				if (Date.now() - st.mtimeMs > staleMs) {
+					let shouldEvict = false;
+					try {
+						const raw = readFileSync(lockPath, 'utf8').trim();
+						const parsedPid = /^\d+$/u.test(raw) ? Number.parseInt(raw, 10) : Number.NaN;
+						if (!Number.isSafeInteger(parsedPid) || parsedPid <= 0) {
+							shouldEvict = true;
+						} else {
+							try {
+								process.kill(parsedPid, 0);
+								shouldEvict = false;
+							} catch (killErr) {
+								shouldEvict = (killErr as NodeJS.ErrnoException | null)?.code === 'ESRCH';
+							}
+						}
+					} catch (readErr) {
+						if ((readErr as NodeJS.ErrnoException | null)?.code === 'ENOENT') {
+							continue;
+						}
+						shouldEvict = true;
+					}
+					if (shouldEvict) {
+						try {
+							const latestSt = statSync(lockPath);
+							if (latestSt.ino === st.ino && latestSt.mtimeMs === st.mtimeMs) {
+								rmSync(lockPath, { force: true });
+							}
+						} catch {
+							// Already removed or replaced by a concurrent waiter.
+						}
+						continue;
+					}
 				}
 			} catch {
 				continue;
@@ -123,18 +171,28 @@ async function runWithVaapiLock<T>(timeoutMs: number, fn: () => Promise<T>): Pro
 			if (Date.now() >= deadline) {
 				throw new Error('vaapi_encode_lock_timeout', { cause: error });
 			}
-			await new Promise((resolve) => setTimeout(resolve, 60));
+			await new Promise((resolve) => setTimeout(resolve, pollMs));
 		}
 	}
 	try {
 		return await fn();
 	} finally {
+		let ownsLockPath = false;
+		try {
+			const ownedStat = fstatSync(fd);
+			const pathStat = statSync(lockPath);
+			ownsLockPath = ownedStat.ino === pathStat.ino && ownedStat.dev === pathStat.dev;
+		} catch {
+			// Lockfile disappeared or is unreadable; skip unlink.
+		}
 		try {
 			closeSync(fd);
 		} catch {
 			// Already closed.
 		}
-		rmSync(lockPath, { force: true });
+		if (ownsLockPath) {
+			rmSync(lockPath, { force: true });
+		}
 	}
 }
 

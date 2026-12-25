@@ -53,7 +53,7 @@ function run(cmd, args, options = {}) {
 	return res;
 }
 
-function buildLinuxLauncherScript() {
+export function buildLinuxLauncherScript() {
 	return `#!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
 set -euo pipefail
@@ -90,7 +90,13 @@ if [ -f "\${ENV_FILE}" ] && [ ! -L "\${ENV_FILE}" ] && [ -O "\${ENV_FILE}" ]; th
 		fi
 		[ -n "\${val}" ] || continue
 		case "\${key}" in
-			SHOWRUNNER_BASE_URL|SHOWRUNNER_ALLOWED_ORIGINS|MEDIA_STUDIO_DATA_DIR|MEDIA_STUDIO_INTAKE_ROOT|MEDIA_STUDIO_ARTIFACT_ROOT|MEDIA_STUDIO_VAAPI_DEVICE|MEDIA_STUDIO_FFMPEG_THREADS|MEDIA_STUDIO_DISABLE_AUTOPILOT|DJ_SETS_VIDEO_ENCODER|LIBVA_DRIVER_NAME|LIBVA_DRIVERS_PATH|WEBKIT_DISABLE_DMABUF_RENDERER|WEBKIT_DISABLE_COMPOSITING_MODE)
+			NODE_COMPILE_CACHE)
+				norm_cache="$(realpath -m -- "\${val}" 2>/dev/null || printf '%s' "\${val}" | sed -E 's#/+#/#g')"
+				if [ "\${norm_cache}" != "/tmp" ] && [[ "\${norm_cache}" != /tmp/* ]] && [ -z "\${!key:-}" ]; then
+					export "\${key}=\${val}"
+				fi
+				;;
+			SHOWRUNNER_BASE_URL|SHOWRUNNER_ALLOWED_ORIGINS|MEDIA_STUDIO_DATA_DIR|MEDIA_STUDIO_INTAKE_ROOT|MEDIA_STUDIO_ARTIFACT_ROOT|MEDIA_STUDIO_VAAPI_DEVICE|MEDIA_STUDIO_FFMPEG_THREADS|MEDIA_STUDIO_ONNX_THREADS|MEDIA_STUDIO_SHARP_CONCURRENCY|MEDIA_STUDIO_DISABLE_AUTOPILOT|DJ_SETS_VIDEO_ENCODER|LIBVA_DRIVER_NAME|LIBVA_DRIVERS_PATH|WEBKIT_DISABLE_DMABUF_RENDERER|WEBKIT_DISABLE_COMPOSITING_MODE|WEBKIT_DMABUF_RENDERER_FORCE_SHM|GDK_BACKEND)
 				if [ -z "\${!key:-}" ]; then
 					export "\${key}=\${val}"
 				fi
@@ -237,8 +243,10 @@ if [ "\${1:-}" = "--status" ]; then
 		fi
 		VAAPI_DEV="\${MEDIA_STUDIO_VAAPI_DEVICE:-/dev/dri/renderD128}"
 		VAAPI_STATE="vaapi unavailable"
-		if grep -q '\\bh264_vaapi\\b' <<<"\${FFMPEG_ENCODERS}" && [ -e "\${VAAPI_DEV}" ]; then
+		if grep -q '\\bh264_vaapi\\b' <<<"\${FFMPEG_ENCODERS}" && [ -r "\${VAAPI_DEV}" ] && [ -w "\${VAAPI_DEV}" ]; then
 			VAAPI_STATE="vaapi OK (\${VAAPI_DEV})"
+		elif grep -q '\\bh264_vaapi\\b' <<<"\${FFMPEG_ENCODERS}" && [ -e "\${VAAPI_DEV}" ]; then
+			VAAPI_STATE="vaapi encoder present (device \${VAAPI_DEV} lacks R/W permission)"
 		elif grep -q '\\bh264_vaapi\\b' <<<"\${FFMPEG_ENCODERS}"; then
 			VAAPI_STATE="vaapi encoder present (device \${VAAPI_DEV} absent)"
 		fi
@@ -290,7 +298,7 @@ function parseSiteUrlFlag(argv) {
  * @param {string} configDir
  * @param {string} siteUrl
  */
-function updateLinuxEnvSiteUrl(configDir, siteUrl) {
+export function updateLinuxEnvSiteUrl(configDir, siteUrl) {
 	if (!siteUrl) return;
 	const httpsRe = /^https:\/\/[^\s'"$\\`]+$/u;
 	const loopbackRe = /^http:\/\/(127\.0\.0\.1|localhost|\[::1\])(:[0-9]{1,5})?(\/[^\s'"$\\`]*)?$/u;
@@ -302,11 +310,12 @@ function updateLinuxEnvSiteUrl(configDir, siteUrl) {
 	chmodSync(configDir, 0o700);
 	const envFile = join(configDir, 'env');
 	const preserved = [];
+	const siteUrlLineRe = /^\s*(?:export\s+)?SHOWRUNNER_BASE_URL\s*=/u;
 	if (existsSync(envFile) && !lstatSync(envFile).isSymbolicLink()) {
 		const stat = statSync(envFile);
 		if (typeof process.getuid !== 'function' || stat.uid === process.getuid()) {
 			for (const line of readFileSync(envFile, 'utf8').split(/\r?\n/u)) {
-				if (line && !line.startsWith('SHOWRUNNER_BASE_URL=')) {
+				if (line && !siteUrlLineRe.test(line)) {
 					preserved.push(line);
 				}
 			}
@@ -524,6 +533,8 @@ Terminal=false
 Categories=AudioVideo;Video;AudioVideoEditing;
 Keywords=showrunner;video;broadcast;media;studio;
 StartupWMClass=com.deno.desktop.showrunner-mediastudio
+SingleMainWindow=true
+StartupNotify=true
 MimeType=x-scheme-handler/showrunner;x-scheme-handler/aimvs;
 `;
 		const desktopTemp = `${desktopFile}.${process.pid}.tmp`;

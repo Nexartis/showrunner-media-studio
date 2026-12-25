@@ -6,6 +6,10 @@ import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 vi.mock('$app/env/private', () => ({}));
+vi.mock('node:fs', async (importOriginal) => ({
+	...(await importOriginal<typeof import('node:fs')>()),
+	statfsSync: () => ({ bavail: 32n, bsize: 1024n ** 3n })
+}));
 
 import { createDjMixAudioAssetService } from '../../src/lib/server/dj-mix-audio-assets.ts';
 import {

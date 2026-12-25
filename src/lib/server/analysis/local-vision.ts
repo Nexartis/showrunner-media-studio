@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: MIT
 import { resolve } from 'node:path';
+import { resolveOnnxThreads } from '../catalog-intelligence/neural-models';
+
+export { resolveOnnxThreads };
 
 /**
  * Local-first vision safety scorer.
@@ -89,7 +92,11 @@ async function loadFromTransformers(
 	const pipe = await module.pipeline('image-classification', modelId, {
 		revision: modelRevision,
 		dtype: 'q8',
-		local_files_only: !allowDownload
+		local_files_only: !allowDownload,
+		session_options: {
+			intraOpNumThreads: resolveOnnxThreads(),
+			interOpNumThreads: 1
+		}
 	});
 	return async (input: string) => {
 		const output = await pipe(input, { top_k: 8 });

@@ -16,7 +16,7 @@
 	import { envBadgeLabel } from './auth/environment';
 	import type { DesktopShowrunnerConnection } from './auth/DesktopShowrunnerConnectModal.svelte';
 	import type { SelectedStudioEnv, SelectionView } from './auth/types';
-	import type { ShowrunnerStation, ShowrunnerStationDef } from './ShowrunnerMediaStudio.svelte';
+	import type { ShowrunnerStation, ShowrunnerStationDef } from '$lib/studio/stations';
 	interface DockRuntimeHealth {
 		state: 'checking' | 'ok' | 'degraded' | 'offline';
 		runtime?: string;

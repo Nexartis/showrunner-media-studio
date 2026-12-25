@@ -25,7 +25,7 @@ Write-Host "Repository Root: $RepoRoot" -ForegroundColor Gray
 Set-Location $RepoRoot
 
 # 1. Ensure Icons Exist
-Write-Host "`n--- Step 1/5: Generating Windows AppIcon.ico and Web Assets ---" -ForegroundColor Yellow
+Write-Host "`n--- Step 1/6: Generating Windows AppIcon.ico and Web Assets ---" -ForegroundColor Yellow
 if (Get-Command node -ErrorAction SilentlyContinue) {
     node scripts/build-icons.mjs
 } else {
@@ -79,7 +79,7 @@ if (-not (Test-Path $ExeSource)) {
 
 # 3. Determine Installation Destination
 $InstallDir = Join-Path $env:LOCALAPPDATA "Programs\Showrunner-MediaStudio"
-Write-Host "`n--- Step 3/5: Installing Files to $InstallDir ---" -ForegroundColor Yellow
+Write-Host "`n--- Step 4/6: Installing Files to $InstallDir ---" -ForegroundColor Yellow
 
 # Terminate running instances
 Get-Process -Name "Showrunner-MediaStudio" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
@@ -111,7 +111,7 @@ if (Test-Path $RuntimeSrc) {
 
 # 4. Create Windows Shortcuts (Start Menu & Desktop)
 if (-not $NoShortcuts) {
-    Write-Host "`n--- Step 4/5: Creating Windows Shortcuts ---" -ForegroundColor Yellow
+    Write-Host "`n--- Step 5/6: Creating Windows Shortcuts ---" -ForegroundColor Yellow
     $WshShell = New-Object -ComObject WScript.Shell
     
     # Start Menu Shortcut
@@ -142,7 +142,7 @@ if (-not $NoShortcuts) {
 }
 
 # 5. Register Protocol Handlers in Windows Registry (showrunner:// and aimvs://)
-Write-Host "`n--- Step 5/5: Registering URL Protocol Handlers ---" -ForegroundColor Yellow
+Write-Host "`n--- Step 6/6: Registering URL Protocol Handlers ---" -ForegroundColor Yellow
 
 $Protocols = @("showrunner", "aimvs")
 foreach ($proto in $Protocols) {

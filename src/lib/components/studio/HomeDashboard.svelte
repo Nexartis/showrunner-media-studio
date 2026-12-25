@@ -16,7 +16,7 @@
 		STUDIO_STORAGE_RECOVERED_EVENT
 	} from '$lib/studio/storage-recovery';
 	import type { AgentUiCommand } from '$lib/server/agent-os/types';
-	import type { ShowrunnerStationDef } from './ShowrunnerMediaStudio.svelte';
+	import { STATIONS } from '$lib/studio/stations';
 
 	interface Props {
 		showDirector?: boolean;
@@ -176,9 +176,6 @@
 			health = sharedHealth;
 		}
 	});
-	// Loaded dynamically: Home renders inside the nav component, so a static
-	// import of that component would be a module cycle at SSR.
-	let navStations = $state<ShowrunnerStationDef[]>([]);
 	type FailureKey = 'branding' | 'drafts' | 'jobs' | 'wheel' | 'health' | 'draftDetail';
 	let failures = $state<Partial<Record<FailureKey, string>>>({});
 	const storageOwnedByHealthPill = $derived(
@@ -375,13 +372,6 @@
 			new CustomEvent('agent-os:station-ready', { detail: { station: 'home' } })
 		);
 		void load();
-		void import('./ShowrunnerMediaStudio.svelte')
-			.then((module) => {
-				navStations = module.STATIONS ?? [];
-			})
-			.catch(() => {
-				navStations = [];
-			});
 		return () => {
 			loadController?.abort();
 			if (storageRetryTimer) {
@@ -1170,13 +1160,11 @@
 				<section class="home-card shortcuts" aria-label="Keyboard shortcuts">
 					<div class="card-heading"><h2>Keyboard</h2></div>
 					<div class="shortcut-grid">
-						{#each navStations as station (station.id)}
+						{#each STATIONS as station (station.id)}
 							<span
 								><kbd>Alt</kbd><kbd>{station.hotkey.replace(/^Alt\+/, '')}</kbd>
 								{station.label}</span
 							>
-						{:else}
-							<span class="shortcut-unavailable">Station shortcuts unavailable.</span>
 						{/each}
 						<span><kbd>⌘</kbd><kbd>K</kbd> Command palette</span>
 						<span><kbd>⌘</kbd><kbd>.</kbd> Agent Co-Drive</span>
@@ -1636,11 +1624,6 @@
 		display: grid;
 		grid-template-columns: repeat(2, minmax(0, 1fr));
 		gap: 0.35rem;
-	}
-	.shortcut-unavailable {
-		grid-column: 1 / -1;
-		color: var(--color-text-muted);
-		font-size: var(--text-2xs);
 	}
 	.shortcut-grid span {
 		display: flex;

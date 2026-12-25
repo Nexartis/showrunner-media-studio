@@ -42,7 +42,7 @@ jobs:
           deno-version: v2.x
 
       - name: Install FFmpeg
-        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
 
       - name: Resolve desktop release platforms
         id: plan
@@ -184,6 +184,7 @@ jobs:
           grep -Fq "conflicts=('showrunner-mediastudio')" dist/linux/PKGBUILD
           grep -Fq "hicolor-icon-theme" dist/linux/PKGBUILD
           grep -Fq -- "--no-preserve=ownership" dist/linux/PKGBUILD
+          grep -Fq "chmod -R a+rX" dist/linux/PKGBUILD
 
           for size in 48x48 128x128 256x256 512x512 1024x1024; do
             test -s "${BUNDLE_DIR}/share/icons/hicolor/${size}/apps/showrunner-mediastudio.png"
@@ -307,6 +308,34 @@ jobs:
         shell: pwsh
         run: ./packaging/windows/verify-bundle.ps1
 
+      - name: Verify Windows bundle excludes browser-only and CUDA bloat
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $VerifyDir = Join-Path $env:RUNNER_TEMP "verify-windows-bundle-$([guid]::NewGuid())"
+          try {
+            Expand-Archive -LiteralPath 'dist/windows/showrunner-media-studio-win32-x64.zip' -DestinationPath $VerifyDir
+            $Bundle = @(Get-ChildItem -LiteralPath $VerifyDir -Directory -Filter 'showrunner-media-studio-*-win32-x64')
+            if ($Bundle.Count -ne 1) { throw 'Unexpected Windows ZIP layout' }
+            $RuntimeDir = Join-Path $Bundle[0].FullName 'runtime'
+            if (Test-Path -LiteralPath (Join-Path $RuntimeDir 'node_modules/onnxruntime-web')) {
+              throw 'Browser-only onnxruntime-web was bundled into Windows runtime'
+            }
+            $CudaLibs = @(Get-ChildItem -LiteralPath $RuntimeDir -Recurse -File | Where-Object {
+              $_.Name -like '*onnxruntime_providers_cuda*' -or
+              $_.Name -like '*onnxruntime_providers_tensorrt*' -or
+              $_.Name -like '*onnxruntime_providers_shared*'
+            })
+            if ($CudaLibs.Count -gt 0) {
+              $Names = ($CudaLibs | ForEach-Object { $_.FullName }) -join ', '
+              throw "Unexpected CUDA/TensorRT libraries in Windows runtime: $Names"
+            }
+          } finally {
+            if (Test-Path -LiteralPath $VerifyDir) {
+              Remove-Item -LiteralPath $VerifyDir -Recurse -Force
+            }
+          }
+
       - name: Upload Windows bundle artifacts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -388,7 +417,7 @@ jobs:
           license=('MIT')
           provides=('showrunner-mediastudio')
           conflicts=('showrunner-mediastudio')
-          depends=('ffmpeg' 'webkit2gtk-4.1' 'gtk3' 'hicolor-icon-theme')
+          depends=('bash' 'ffmpeg' 'webkit2gtk-4.1' 'gtk3' 'hicolor-icon-theme')
           optdepends=('libva: VA-API hardware video encoding' 'nvidia-utils: NVIDIA NVENC hardware encoding')
           options=('!strip' '!debug')
           source_x86_64=("\${pkgname}-\${pkgver}-linux-x64.tar.gz::${REPO_URL}/releases/download/${RELEASE_TAG}/showrunner-media-studio-linux-x64.tar.gz")
@@ -403,11 +432,14 @@ jobs:
           	install -dm755 "\${pkgdir}/opt/showrunner-mediastudio"
           	cp -a --no-preserve=ownership bin StudioRuntime "\${pkgdir}/opt/showrunner-mediastudio/"
           	chmod -R a+rX "\${pkgdir}/opt/showrunner-mediastudio"
-          	for doc in LICENSE NOTICE README.md; do
+          	for doc in LICENSE NOTICE; do
           		if [ -f "\${doc}" ]; then
           			install -Dm644 "\${doc}" "\${pkgdir}/usr/share/licenses/\${pkgname}/\${doc}"
           		fi
           	done
+          	if [ -f "README.md" ]; then
+          		install -Dm644 "README.md" "\${pkgdir}/usr/share/doc/\${pkgname}/README.md"
+          	fi
           	install -dm755 "\${pkgdir}/usr/bin"
           	ln -s "/opt/showrunner-mediastudio/bin/showrunner-studio" "\${pkgdir}/usr/bin/showrunner-studio"
           	install -Dm644 "share/applications/showrunner-mediastudio.desktop" "\${pkgdir}/usr/share/applications/showrunner-mediastudio.desktop"
@@ -418,6 +450,7 @@ jobs:
           	done
           }
           PKGBUILD
+          bash -n release-assets/PKGBUILD
 
           (
             cd release-assets

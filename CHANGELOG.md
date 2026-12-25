@@ -7,6 +7,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.3.1] - 2026-12-25
+
+### Changed
+
+- **Vite 8 / Rolldown Client Bundle Splitting:** Extracted the pure station registry into `src/lib/studio/stations.ts` (eliminating `[INEFFECTIVE_DYNAMIC_IMPORT]` and Home keyboard-card hydration flash), converted non-default station workspaces, closed-by-default overlays, and `?project=` `StudioWorkspace` to cached dynamic imports while preserving `/` SSR HTML, and added client-only Rolldown `codeSplitting` groups (`vendor-collab`, `vendor-dexie`, `vendor-svelte`).
+- **Node.js 22 Cold-Start & ARM64 Native Addon Tuning:** Enabled disk-backed `NODE_COMPILE_CACHE` (`<dataDir>/cache/node-compile-cache`, rejecting `/tmp` `tmpfs` paths) across Linux, macOS, and Windows desktop runtimes; bounded `sharp` libvips concurrency (`MEDIA_STUDIO_SHARP_CONCURRENCY`) and ONNX Runtime `intraOpNumThreads` / `interOpNumThreads: 1` (`MEDIA_STUDIO_ONNX_THREADS`) on multi-core ARM64 hosts; standardized SQLite WAL/NORMAL/`foreign_keys`/`busy_timeout`/`mmap_size` PRAGMAs across all control-plane, profile-bundle, and sidecar maintenance connections.
+- **Dev, Test & Packaging Velocity:** Deferred Vite server-only imports in `vite.config.ts`, skipped Tailwind/control-plane host plugins during Vitest, added `optimizeDeps.include` for Playwright dev-server stability, cached ESLint in `.svelte-kit/.eslintcache`, added incremental worker `tsconfig.worker.json`, cached Playwright Chromium in CI, pruned empty `StudioRuntime/node_modules` directories and non-web desktop icons from `StudioRuntime/build/client/assets`, and removed unused `@nexartis/owner-preferences` and `@eslint/compat` dependencies.
+
+### Fixed
+
+- **Non-Blocking Linux VA-API & FFmpeg Hardening:** Converted `/api/health` capability probing to an async cached warm-up triggered at server bootstrap (preventing cold `spawnSync` event-loop stalls against the desktop startup health check), added PID liveness validation to `runWithVaapiLock` so live >30s encodes are never evicted, added `-bf 0` to `h264_vaapi` encoding/probing, and placed `-filter_complex_threads` before `-i` inputs in render/branding workers.
+- **OS-Aware ONNX/Whisper Model Paths & Desktop Runtime Parity:** Replaced hardcoded macOS `~/Library/Application Support/Showrunner Media Studio/models/{onnx,whisper}` paths on Linux and Windows with XDG / `LOCALAPPDATA` / `MEDIA_STUDIO_DATA_DIR` resolution, exported `MEDIA_STUDIO_DATA_DIR`, `MEDIA_STUDIO_STORAGE_CONFIG_PATH`, and `MEDIA_STUDIO_ONNX_MODEL_DIR` from `desktop/src/runtime.ts`, resolved `build/client/fonts` fallback in `runtime-host.ts`, and verified VA-API render-node R/W permissions in `desktop/src/server.ts` and `showrunner-studio --status`.
+- **Installer, Packaging & Concurrency Integrity:** Fixed `export SHOWRUNNER_BASE_URL=...` shadowing on `--site-url` updates across Linux and Windows installers, added `SingleMainWindow=true`/`StartupNotify=true` and Arch `PKGBUILD` `bash` dependency + `/usr/share/doc` README placement, removed unverified curl auto-install and stray root `deno.lock` from `scripts/run-desktop-tests.mjs`, refactored Show Compiler `/sync-local` onto `mutateCatalog`, and closed concurrent-delete ghost-record and mid-attach HLS-progress CAS bugs in `showrunner-wheel-publish.ts`.
+
 ## [1.3.0] - 2026-12-25
 
 ### Added

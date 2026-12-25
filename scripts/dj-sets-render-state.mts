@@ -83,6 +83,8 @@ function buildVideoEncodeOptions(encoder: string): {
 				...FFMPEG_THREAD_ARGS,
 				'-c:v',
 				'h264_vaapi',
+				'-bf',
+				'0',
 				'-b:v',
 				VIDEO_BITRATE,
 				'-profile:v',
@@ -253,8 +255,8 @@ async function renderSegment(options: {
 		const enc = buildVideoEncodeOptions(activeEncoder);
 		return [
 			...enc.preInputArgs,
-			...input,
 			...FFMPEG_FILTER_THREAD_ARGS,
+			...input,
 			'-filter_complex',
 			`[0:v]${video}${enc.filterSuffix}[v];[${hasAudio ? 0 : 1}:a]${audio}[a]`,
 			'-map',
@@ -557,8 +559,8 @@ export async function renderComp(
 				];
 				return [
 					...enc.preInputArgs,
-					...inputArgs,
 					...FFMPEG_FILTER_THREAD_ARGS,
+					...inputArgs,
 					'-filter_complex',
 					finalFilters.join(';'),
 					'-map',

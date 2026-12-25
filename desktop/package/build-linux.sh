@@ -206,7 +206,13 @@ if [ -f "${ENV_FILE}" ] && [ ! -L "${ENV_FILE}" ] && [ -O "${ENV_FILE}" ]; then
 		fi
 		[ -n "${val}" ] || continue
 		case "${key}" in
-			SHOWRUNNER_BASE_URL|SHOWRUNNER_ALLOWED_ORIGINS|MEDIA_STUDIO_DATA_DIR|MEDIA_STUDIO_INTAKE_ROOT|MEDIA_STUDIO_ARTIFACT_ROOT|MEDIA_STUDIO_VAAPI_DEVICE|MEDIA_STUDIO_FFMPEG_THREADS|MEDIA_STUDIO_DISABLE_AUTOPILOT|DJ_SETS_VIDEO_ENCODER|LIBVA_DRIVER_NAME|LIBVA_DRIVERS_PATH|WEBKIT_DISABLE_DMABUF_RENDERER|WEBKIT_DISABLE_COMPOSITING_MODE)
+			NODE_COMPILE_CACHE)
+				norm_cache="$(realpath -m -- "${val}" 2>/dev/null || printf '%s' "${val}" | sed -E 's#/+#/#g')"
+				if [ "${norm_cache}" != "/tmp" ] && [[ "${norm_cache}" != /tmp/* ]] && [ -z "${!key:-}" ]; then
+					export "${key}=${val}"
+				fi
+				;;
+			SHOWRUNNER_BASE_URL|SHOWRUNNER_ALLOWED_ORIGINS|MEDIA_STUDIO_DATA_DIR|MEDIA_STUDIO_INTAKE_ROOT|MEDIA_STUDIO_ARTIFACT_ROOT|MEDIA_STUDIO_VAAPI_DEVICE|MEDIA_STUDIO_FFMPEG_THREADS|MEDIA_STUDIO_ONNX_THREADS|MEDIA_STUDIO_SHARP_CONCURRENCY|MEDIA_STUDIO_DISABLE_AUTOPILOT|DJ_SETS_VIDEO_ENCODER|LIBVA_DRIVER_NAME|LIBVA_DRIVERS_PATH|WEBKIT_DISABLE_DMABUF_RENDERER|WEBKIT_DISABLE_COMPOSITING_MODE|WEBKIT_DMABUF_RENDERER_FORCE_SHM|GDK_BACKEND)
 				if [ -z "${!key:-}" ]; then
 					export "${key}=${val}"
 				fi
@@ -353,8 +359,10 @@ if [ "${1:-}" = "--status" ]; then
 		fi
 		VAAPI_DEV="${MEDIA_STUDIO_VAAPI_DEVICE:-/dev/dri/renderD128}"
 		VAAPI_STATE="vaapi unavailable"
-		if grep -q '\bh264_vaapi\b' <<<"${FFMPEG_ENCODERS}" && [ -e "${VAAPI_DEV}" ]; then
+		if grep -q '\bh264_vaapi\b' <<<"${FFMPEG_ENCODERS}" && [ -r "${VAAPI_DEV}" ] && [ -w "${VAAPI_DEV}" ]; then
 			VAAPI_STATE="vaapi OK (${VAAPI_DEV})"
+		elif grep -q '\bh264_vaapi\b' <<<"${FFMPEG_ENCODERS}" && [ -e "${VAAPI_DEV}" ]; then
+			VAAPI_STATE="vaapi encoder present (device ${VAAPI_DEV} lacks R/W permission)"
 		elif grep -q '\bh264_vaapi\b' <<<"${FFMPEG_ENCODERS}"; then
 			VAAPI_STATE="vaapi encoder present (device ${VAAPI_DEV} absent)"
 		fi
@@ -405,6 +413,8 @@ Terminal=false
 Categories=AudioVideo;Video;AudioVideoEditing;
 Keywords=showrunner;video;broadcast;media;studio;
 StartupWMClass=com.deno.desktop.showrunner-mediastudio
+SingleMainWindow=true
+StartupNotify=true
 MimeType=x-scheme-handler/showrunner;x-scheme-handler/aimvs;
 DESKTOP
 
@@ -539,7 +549,7 @@ if [ -n "${SITE_URL}" ]; then
 		(
 			umask 077
 			if [ -f "${ENV_FILE}" ] && [ ! -L "${ENV_FILE}" ] && [ -O "${ENV_FILE}" ]; then
-				grep -v '^SHOWRUNNER_BASE_URL=' "${ENV_FILE}" > "${TMP_ENV}" || true
+				grep -vE '^[[:space:]]*(export[[:space:]]+)?SHOWRUNNER_BASE_URL[[:space:]]*=' "${ENV_FILE}" > "${TMP_ENV}" || true
 			else
 				: > "${TMP_ENV}"
 			fi
@@ -703,7 +713,7 @@ url="https://github.com/Nexartis/showrunner-media-studio"
 license=('MIT')
 provides=('showrunner-mediastudio')
 conflicts=('showrunner-mediastudio')
-depends=('ffmpeg' 'webkit2gtk-4.1' 'gtk3' 'hicolor-icon-theme')
+depends=('bash' 'ffmpeg' 'webkit2gtk-4.1' 'gtk3' 'hicolor-icon-theme')
 optdepends=('libva: VA-API hardware video encoding' 'nvidia-utils: NVIDIA NVENC hardware encoding')
 options=('!strip' '!debug')
 source=("${BUNDLE_BASE}.tar.gz")
@@ -714,11 +724,14 @@ package() {
 	install -dm755 "\${pkgdir}/opt/${SLUG}"
 	cp -a --no-preserve=ownership bin StudioRuntime "\${pkgdir}/opt/${SLUG}/"
 	chmod -R a+rX "\${pkgdir}/opt/${SLUG}"
-	for doc in LICENSE NOTICE README.md; do
+	for doc in LICENSE NOTICE; do
 		if [ -f "\${doc}" ]; then
 			install -Dm644 "\${doc}" "\${pkgdir}/usr/share/licenses/\${pkgname}/\${doc}"
 		fi
 	done
+	if [ -f "README.md" ]; then
+		install -Dm644 "README.md" "\${pkgdir}/usr/share/doc/\${pkgname}/README.md"
+	fi
 	install -dm755 "\${pkgdir}/usr/bin"
 	ln -s "/opt/${SLUG}/bin/showrunner-studio" "\${pkgdir}/usr/bin/showrunner-studio"
 	install -Dm644 "share/applications/${SLUG}.desktop" "\${pkgdir}/usr/share/applications/${SLUG}.desktop"

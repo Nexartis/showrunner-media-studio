@@ -484,7 +484,7 @@ pnpm run test:desktop
 ## Troubleshooting
 - **macOS Xcode CLI tools missing:** Run \`xcode-select --install\`, wait for completion, then re-run \`./install-studio.sh --yes\`.
 - **macOS \`drawtext\` missing:** Ensure \`$(brew --prefix ffmpeg-full)/bin\` is ahead of \`/opt/homebrew/bin\` on \`PATH\` (already handled automatically by \`install-studio.sh\`).
-- **Omarchy blank grey window on Wayland:** The launcher automatically sets \`WEBKIT_DISABLE_DMABUF_RENDERER=1\` and \`WEBKIT_DISABLE_COMPOSITING_MODE=1\`.
+- **Omarchy blank grey window on Wayland:** The launcher sets \`WEBKIT_DISABLE_DMABUF_RENDERER=1\` by default and provides \`--software-gl\` opt-in for \`WEBKIT_DISABLE_COMPOSITING_MODE=1\`.
 - **Want to customize or contribute upstream?** Create a branch (\`git checkout -b my-feature\`), run \`pnpm run dev\` or \`pnpm run check\`, test locally, and guide the user to request onboarding into Nexartis's private GitHub partner team at \`<SHOWRUNNER_URL>/showrunner/studio\`.
 `,
 		'utf8'

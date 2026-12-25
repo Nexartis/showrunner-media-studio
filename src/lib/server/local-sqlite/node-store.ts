@@ -3,9 +3,8 @@ import Database from 'better-sqlite3';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
-import sharp, { type Metadata } from 'sharp';
-
-sharp.cache({ memory: 64, items: 50 });
+import type { Metadata } from 'sharp';
+import sharp from '../sharp-runtime.ts';
 
 import { transitionGenerationState, type GenerationState } from '../generation/state.ts';
 import { ReferenceImageError } from '../reference-image.ts';
