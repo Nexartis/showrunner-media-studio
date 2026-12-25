@@ -10,6 +10,11 @@
 	import type { CompilationDraft } from '$lib/compilation/draft';
 	import { formatDuration } from '$lib/studio/shared';
 	import { clearOperatorContext, publishOperatorContext } from '$lib/agent/telemetry';
+	import {
+		classifyStorage503,
+		notifyStorageUnavailable,
+		STUDIO_STORAGE_RECOVERED_EVENT
+	} from '$lib/studio/storage-recovery';
 	import type { AgentUiCommand } from '$lib/server/agent-os/types';
 	import type { ShowrunnerStationDef } from './ShowrunnerMediaStudio.svelte';
 
@@ -148,6 +153,9 @@
 
 	let loading = $state(true);
 	let refreshing = $state(false);
+	let storageReconnecting = $state(false);
+	let storageRetryTimer: ReturnType<typeof setTimeout> | null = null;
+	let storageRetryAttempt = 0;
 	let error = $state('');
 	let localReadiness = $state<StudioReadinessSnapshot | null>(null);
 	const studioReadiness = $derived(sharedReadiness ?? localReadiness);
@@ -174,7 +182,8 @@
 	type FailureKey = 'branding' | 'drafts' | 'jobs' | 'wheel' | 'health' | 'draftDetail';
 	let failures = $state<Partial<Record<FailureKey, string>>>({});
 	const storageOwnedByHealthPill = $derived(
-		Boolean(studioReadiness?.storageSnapshot && !studioReadiness.storageSnapshot.online)
+		storageReconnecting ||
+			Boolean(studioReadiness?.storageSnapshot && !studioReadiness.storageSnapshot.online)
 	);
 	const nonStorageFailures = $derived.by(() => {
 		const entries = Object.entries(failures);
@@ -337,8 +346,27 @@
 		});
 	});
 
+	$effect(() => {
+		if (
+			studioReadiness?.storageSnapshot?.online &&
+			(storageReconnecting || showListUnavailable || Object.keys(failures).length > 0)
+		) {
+			storageReconnecting = false;
+			storageRetryAttempt = 0;
+			void load();
+		}
+	});
+
 	onMount(() => {
+		const onStorageRecovered = () => {
+			if (storageReconnecting || showListUnavailable || Object.keys(failures).length > 0) {
+				storageReconnecting = false;
+				storageRetryAttempt = 0;
+				void load();
+			}
+		};
 		window.addEventListener('agent-os:ui-command', handleAgentUiCommand);
+		window.addEventListener(STUDIO_STORAGE_RECOVERED_EVENT, onStorageRecovered);
 		window.dispatchEvent(
 			new CustomEvent('agent-os:station-ready', { detail: { station: 'home' } })
 		);
@@ -352,7 +380,12 @@
 			});
 		return () => {
 			loadController?.abort();
+			if (storageRetryTimer) {
+				clearTimeout(storageRetryTimer);
+				storageRetryTimer = null;
+			}
 			window.removeEventListener('agent-os:ui-command', handleAgentUiCommand);
+			window.removeEventListener(STUDIO_STORAGE_RECOVERED_EVENT, onStorageRecovered);
 			window.dispatchEvent(
 				new CustomEvent('agent-os:station-unmounted', { detail: { station: 'home' } })
 			);
@@ -370,9 +403,26 @@
 				typeof data.message === 'string'
 					? data.message
 					: `Request failed with HTTP ${response.status}`;
-			throw new Error(message);
+			const err = new Error(message) as Error & { status?: number; payload?: JsonRecord };
+			err.status = response.status;
+			err.payload = data;
+			throw err;
 		}
 		return data;
+	}
+
+	function scheduleHomeStorageRetry(retryAfterMs = 2_500): void {
+		if (storageRetryTimer) clearTimeout(storageRetryTimer);
+		const schedule = [1_500, 3_000, 6_000, 12_000];
+		const delay =
+			storageRetryAttempt === 0
+				? retryAfterMs
+				: schedule[Math.min(storageRetryAttempt, schedule.length - 1)]!;
+		storageRetryAttempt += 1;
+		storageRetryTimer = setTimeout(() => {
+			storageRetryTimer = null;
+			void load();
+		}, delay);
 	}
 
 	async function load(): Promise<void> {
@@ -407,7 +457,29 @@
 				localReadiness = readinessResult.value as unknown as StudioReadinessSnapshot;
 			}
 			const library = compilerResult.status === 'fulfilled' ? compilerResult.value : null;
-			showListUnavailable = showDirector && (!library?.ok || !Array.isArray(library.data.comps));
+			const sawStorage503 =
+				(library && classifyStorage503(library.status, library.data).isStorage503) ||
+				[brandResult, draftResult, jobResult].some((r) => {
+					if (r.status !== 'rejected') return false;
+					const errObj = r.reason as { status?: number; payload?: unknown } | null;
+					return Boolean(
+						errObj && classifyStorage503(errObj.status ?? 0, errObj.payload).isStorage503
+					);
+				});
+			if (sawStorage503) {
+				storageReconnecting = true;
+				notifyStorageUnavailable({ state: 'reconnecting', recoverable: true });
+				scheduleHomeStorageRetry(2_500);
+			} else {
+				storageReconnecting = false;
+				storageRetryAttempt = 0;
+				if (storageRetryTimer) {
+					clearTimeout(storageRetryTimer);
+					storageRetryTimer = null;
+				}
+			}
+			showListUnavailable =
+				showDirector && !sawStorage503 && (!library?.ok || !Array.isArray(library.data.comps));
 			savedShows = library?.ok && Array.isArray(library.data.comps) ? library.data.comps : [];
 
 			if (brandResult.status === 'fulfilled') {

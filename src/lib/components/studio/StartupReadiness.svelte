@@ -1,5 +1,10 @@
 <!-- SPDX-License-Identifier: MIT -->
 <script lang="ts">
+	import {
+		notifyStorageRecovered,
+		STUDIO_STORAGE_UNAVAILABLE_EVENT
+	} from '$lib/studio/storage-recovery';
+
 	type ReadinessStatus = 'ok' | 'warn' | 'action_required';
 
 	type ReadinessActionKind =
@@ -47,7 +52,8 @@
 		label: string;
 		kind: 'local' | 'external' | 'nas';
 		online: boolean;
-		status: 'online' | 'warming_up' | 'permission_required' | 'offline' | 'restart_pending';
+		status: 'online' | 'warming_up' | 'reconnecting' | 'permission_required' | 'offline' | 'restart_pending';
+		retryAfterMs?: number | null;
 		totalBytes: number | null;
 		freeBytes: number | null;
 		usedBytes: number | null;
@@ -112,7 +118,7 @@
 	}: Props = $props();
 
 	const AUTO_REPAIR_STORAGE_KEY = 'showrunner.studio.readiness.autoRepaired.v1';
-	const RETRY_DELAYS_MS = [6_000, 15_000, 30_000, 45_000];
+	const RETRY_DELAYS_MS = [1_500, 3_000, 6_000, 12_000, 20_000, 30_000];
 
 	let report = $state<ReadinessReport | null>(null);
 	let loading = $state(false);
@@ -134,6 +140,8 @@
 	let fetchSeq = 0;
 	let autoRetryAttempt = $state(0);
 	let wasDegraded = false;
+	let wasStorageOffline = false;
+	let lastFocusProbeMs = 0;
 
 	function formatStorageBytes(bytes: number | null | undefined): string {
 		if (bytes === null || bytes === undefined || !Number.isFinite(bytes) || bytes <= 0) return '—';
@@ -168,20 +176,40 @@
 
 	function scheduleTransientRetry(data: ReadinessReport) {
 		clearAutoRetry();
-		const storageWarming = data.storageSnapshot?.status === 'warming_up';
+		const snapStatus = data.storageSnapshot?.status;
+		const storageDegraded =
+			snapStatus === 'warming_up' ||
+			snapStatus === 'reconnecting' ||
+			snapStatus === 'offline';
 		const hasTransientWarn = data.checks.some(
-			(c) => c.id === 'working_storage' && c.status === 'warn'
+			(c) => c.id === 'working_storage' && c.status !== 'ok'
 		);
-		if (!storageWarming && !hasTransientWarn) {
+		if (!storageDegraded && !hasTransientWarn) {
 			autoRetryAttempt = 0;
 			return;
 		}
-		if (autoRetryAttempt >= RETRY_DELAYS_MS.length) return;
-		const delay = RETRY_DELAYS_MS[autoRetryAttempt]!;
+		if (snapStatus === 'permission_required') {
+			// Still do a gentle passive poll every 15s so clicking macOS Allow recovers automatically.
+			autoRetryTimer = setTimeout(() => {
+				autoRetryTimer = null;
+				if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+					void fetchReadiness(undefined, false);
+				}
+			}, 15_000);
+			return;
+		}
+		const idx = Math.min(autoRetryAttempt, RETRY_DELAYS_MS.length - 1);
+		const serverHint = data.storageSnapshot?.retryAfterMs;
+		const delay =
+			typeof serverHint === 'number' && serverHint >= 1_000 && serverHint <= 30_000
+				? serverHint
+				: RETRY_DELAYS_MS[idx]!;
 		autoRetryAttempt += 1;
 		autoRetryTimer = setTimeout(() => {
 			autoRetryTimer = null;
-			void fetchReadiness(undefined, false);
+			if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+				void fetchReadiness(undefined, false);
+			}
 		}, delay);
 	}
 
@@ -222,18 +250,34 @@
 			const data = (await res.json()) as ReadinessReport;
 			if (seq !== fetchSeq || !data || !Array.isArray(data.checks)) return;
 			const prevReady = report?.ready;
+			const prevStorageOnline = report?.storageSnapshot?.online;
+			const nextStorageOnline = data.storageSnapshot?.online;
 			report = data;
 			onReportChange?.(data);
 			if (!guideOpen) {
 				activeStepIndex = firstIssueIndex(data);
 			}
-			if (wasDegraded && data.ready && prevReady === false) {
-				wasDegraded = false;
+			const storageRecovered =
+				(wasStorageOffline || prevStorageOnline === false) && nextStorageOnline === true;
+			const fullReadyRecovered = wasDegraded && data.ready && prevReady === false;
+			if (storageRecovered || fullReadyRecovered) {
+				wasStorageOffline = false;
+				if (data.ready) wasDegraded = false;
 				autoRetryAttempt = 0;
-				setTransientFeedback('Storage and studio checks are back online.', 'ok', 5000);
+				setTransientFeedback(
+					storageRecovered && !data.ready
+						? 'Working storage is back online.'
+						: 'Storage and studio checks are back online.',
+					'ok',
+					5000
+				);
+				if (storageRecovered) {
+					notifyStorageRecovered(data.storageSnapshot);
+				}
 				onStatusRecovered?.();
-			} else if (!data.ready) {
-				wasDegraded = true;
+			} else {
+				if (nextStorageOnline === false) wasStorageOffline = true;
+				if (!data.ready) wasDegraded = true;
 			}
 			scheduleTransientRetry(data);
 
@@ -256,6 +300,16 @@
 			}
 		} catch (error) {
 			if ((error as { name?: string })?.name === 'AbortError') return;
+			if (seq === fetchSeq) {
+				const idx = Math.min(autoRetryAttempt, RETRY_DELAYS_MS.length - 1);
+				const delay = RETRY_DELAYS_MS[idx]!;
+				autoRetryAttempt += 1;
+				clearAutoRetry();
+				autoRetryTimer = setTimeout(() => {
+					autoRetryTimer = null;
+					void fetchReadiness(undefined, false);
+				}, delay);
+			}
 		} finally {
 			signal?.removeEventListener('abort', abortHandler);
 			if (seq === fetchSeq) loading = false;
@@ -369,7 +423,9 @@
 					activeStepIndex = firstIssueIndex(data, 'working_storage');
 				}
 				if (res.ok && data?.ok) {
+					wasStorageOffline = false;
 					setTransientFeedback('Working storage reconnected.', 'ok', 6000);
+					notifyStorageRecovered(data.storageSnapshot);
 					onCatalogRepaired?.();
 					onStatusRecovered?.();
 				} else {
@@ -402,8 +458,64 @@
 	$effect(() => {
 		const controller = new AbortController();
 		void fetchReadiness(controller.signal, true);
+
+		const triggerImmediateProbe = () => {
+			const now = Date.now();
+			if (now - lastFocusProbeMs < 1_500) return;
+			lastFocusProbeMs = now;
+			autoRetryAttempt = 0;
+			void fetchReadiness(undefined, false);
+		};
+		const onFocus = () => {
+			if (report && (!report.ready || report.storageSnapshot?.online === false)) {
+				triggerImmediateProbe();
+			}
+		};
+		const onVis = () => {
+			if (document.visibilityState === 'visible') onFocus();
+		};
+		const onUnavailable = () => {
+			wasStorageOffline = true;
+			triggerImmediateProbe();
+		};
+
+		let sse: EventSource | null = null;
+		if (typeof EventSource !== 'undefined') {
+			try {
+				sse = new EventSource('/api/local/storage/events');
+				sse.addEventListener('recovered', () => {
+					wasStorageOffline = true;
+					autoRetryAttempt = 0;
+					void fetchReadiness(undefined, false);
+				});
+				sse.addEventListener('snapshot', (ev) => {
+					try {
+						const snap = JSON.parse((ev as MessageEvent).data) as { online?: boolean; state?: string };
+						if (snap.online === false) {
+							wasStorageOffline = true;
+						} else if (snap.online === true && wasStorageOffline) {
+							autoRetryAttempt = 0;
+							void fetchReadiness(undefined, false);
+						}
+					} catch {
+						// Ignore malformed SSE frame
+					}
+				});
+			} catch {
+				sse = null;
+			}
+		}
+
+		window.addEventListener('focus', onFocus);
+		document.addEventListener('visibilitychange', onVis);
+		window.addEventListener(STUDIO_STORAGE_UNAVAILABLE_EVENT, onUnavailable);
+
 		return () => {
 			controller.abort();
+			sse?.close();
+			window.removeEventListener('focus', onFocus);
+			document.removeEventListener('visibilitychange', onVis);
+			window.removeEventListener(STUDIO_STORAGE_UNAVAILABLE_EVENT, onUnavailable);
 			clearAutoRetry();
 			if (feedbackTimer) clearTimeout(feedbackTimer);
 		};

@@ -18,6 +18,11 @@
 		type PlanStatusResponse
 	} from '$lib/show-compiler/client';
 	import { clearOperatorContext, publishOperatorContext } from '$lib/agent/telemetry';
+	import {
+		classifyStorage503,
+		notifyStorageUnavailable,
+		STUDIO_STORAGE_RECOVERED_EVENT
+	} from '$lib/studio/storage-recovery';
 	import type { AgentUiCommand } from '$lib/server/agent-os/types';
 	import { openModal } from '$lib/studio/modal-focus';
 	import { pauseAndReleaseMedia, releaseMediaOnDestroy } from '$lib/studio/media-cleanup';
@@ -148,6 +153,11 @@
 	let broadcastPollTimer: ReturnType<typeof setInterval> | null = null;
 	let signoffs = $state<Record<string, CompQcSignoff>>(loadSignoffs());
 	let loading = $state(true);
+	let storageReconnecting = $state(false);
+	let storageReconnectLabel = $state<string | null>(null);
+	let storageRetryTimer: ReturnType<typeof setTimeout> | null = null;
+	let storageRetryAttempt = 0;
+	let qcVideoRetryNonce = $state(0);
 	let statusMessage = $state('');
 	let busyCompId = $state<string | null>(null);
 	let deliveries = $state<Record<string, DeliveryPackageResult>>({});
@@ -176,7 +186,8 @@
 			record.phase === 'publishing_registry' ||
 			record.phase === 'linking_wheel' ||
 			record.phase === 'encoding_hls' ||
-			record.phase === 'attaching_channel'
+			record.phase === 'attaching_channel' ||
+			(record.channelAttachStatus === 'failed' && record.channelAttachRetryable === true)
 		);
 	}
 
@@ -240,7 +251,9 @@
 				const anyWaitingHls = comps.some((comp) => {
 					const rec = currentBroadcastRecord(comp);
 					return (
-						rec?.phase === 'encoding_hls' || rec?.channelAttachStatus === 'deferred_pending_hls'
+						rec?.phase === 'encoding_hls' ||
+						rec?.channelAttachStatus === 'deferred_pending_hls' ||
+						(rec?.channelAttachStatus === 'failed' && rec?.channelAttachRetryable === true)
 					);
 				});
 				// Never block status polls with remote Showrunner HTTP calls during active uploads;
@@ -453,17 +466,64 @@
 		statusMessage = 'Branded Library upload cancelled.';
 	}
 
+	function clearStorageRetry() {
+		if (storageRetryTimer) {
+			clearTimeout(storageRetryTimer);
+			storageRetryTimer = null;
+		}
+	}
+
+	function scheduleStorageRetry(retryAfterMs = 2_500) {
+		clearStorageRetry();
+		const backoff = [1_500, 3_000, 5_000, 8_000, 15_000];
+		const idx = Math.min(storageRetryAttempt, backoff.length - 1);
+		const delay = storageRetryAttempt === 0 ? retryAfterMs : backoff[idx]!;
+		storageRetryAttempt += 1;
+		storageRetryTimer = setTimeout(() => {
+			storageRetryTimer = null;
+			if (!destroyed) void refresh();
+		}, delay);
+	}
+
+	async function loadChannelsNonBlocking() {
+		try {
+			const chanRes = await showCompilerApi.fetchBroadcastChannels();
+			if (chanRes.ok && Array.isArray(chanRes.data.channels)) {
+				broadcastChannels = chanRes.data.channels;
+				const preferred = selectedChannelId || chanRes.data.defaultChannelId;
+				selectedChannelId =
+					broadcastChannels.find((channel) => channel.id === preferred)?.id ??
+					(broadcastChannels.length === 1 ? broadcastChannels[0].id : '');
+			}
+		} catch {
+			// Best-effort channel list
+		}
+	}
+
 	async function refresh() {
-		loading = true;
-		broadcastChannels = [];
+		clearStorageRetry();
+		if (!storageReconnecting) loading = true;
 		statusMessage = '';
 		try {
-			const [planRes, bcastRes, chanRes] = await Promise.all([
+			// Load fast local plan + broadcast status first so review & wheel cards paint immediately
+			// without blocking on remote Showrunner channels or full SMB branded-library scans.
+			const [planRes, bcastRes] = await Promise.all([
 				showCompilerApi.fetchPlan(),
-				showCompilerApi.fetchBroadcastStatus(),
-				showCompilerApi.fetchBroadcastChannels().catch(() => null),
-				refreshBrandedSummary()
+				showCompilerApi.fetchBroadcastStatus()
 			]);
+			if (!planRes.ok) {
+				const s503 = classifyStorage503(planRes.status, planRes.data);
+				if (s503.isStorage503) {
+					storageReconnecting = true;
+					storageReconnectLabel = s503.label;
+					notifyStorageUnavailable(s503);
+					scheduleStorageRetry(s503.retryAfterMs);
+					return;
+				}
+			}
+			storageReconnecting = false;
+			storageReconnectLabel = null;
+			storageRetryAttempt = 0;
 			if (planRes.ok) {
 				plan = planRes.data;
 				if (pendingSelectCompId) {
@@ -478,18 +538,27 @@
 			if (bcastRes.ok && bcastRes.data.records) {
 				broadcastRecords = bcastRes.data.records;
 			}
-			if (planRes.ok && bcastRes.ok && chanRes?.ok && Array.isArray(chanRes.data.channels)) {
-				broadcastChannels = chanRes.data.channels;
-				const preferred = selectedChannelId || chanRes.data.defaultChannelId;
-				selectedChannelId =
-					broadcastChannels.find((channel) => channel.id === preferred)?.id ??
-					(broadcastChannels.length === 1 ? broadcastChannels[0].id : '');
-			}
 			ensureBroadcastPolling();
+			// Fetch remote channels & branded sync summary lazily when on the Broadcast & Sync tab
+			if (activeTab === 'wheels') {
+				void loadChannelsNonBlocking();
+				void refreshBrandedSummary();
+			}
+		} catch {
+			storageReconnecting = true;
+			notifyStorageUnavailable({ state: 'reconnecting', recoverable: true });
+			scheduleStorageRetry(2_000);
 		} finally {
 			loading = false;
 		}
 	}
+
+	$effect(() => {
+		if (activeTab === 'wheels' && !loading && !storageReconnecting) {
+			if (broadcastChannels.length === 0) void loadChannelsNonBlocking();
+			if (!brandedSummary) void refreshBrandedSummary();
+		}
+	});
 
 	async function publishWheel(comp: CompPlanSummary) {
 		if (!plan || !comp.plan || loading || publishingCompId) return;
@@ -637,13 +706,18 @@
 	});
 
 	onMount(() => {
+		const onStorageRecovered = () => {
+			if (storageReconnecting || !plan) void refresh();
+		};
 		window.addEventListener('agent-os:ui-command', handleAgentUiCommand);
+		window.addEventListener(STUDIO_STORAGE_RECOVERED_EVENT, onStorageRecovered);
 		window.dispatchEvent(
 			new CustomEvent('agent-os:station-ready', { detail: { station: 'master' } })
 		);
 		void refresh();
 		return () => {
 			window.removeEventListener('agent-os:ui-command', handleAgentUiCommand);
+			window.removeEventListener(STUDIO_STORAGE_RECOVERED_EVENT, onStorageRecovered);
 			window.dispatchEvent(
 				new CustomEvent('agent-os:station-unmounted', { detail: { station: 'master' } })
 			);
@@ -652,6 +726,7 @@
 	});
 	onDestroy(() => {
 		destroyed = true;
+		clearStorageRetry();
 		pauseAndReleaseMedia(qcVideoEl);
 		stopUploadPolling();
 		stopBroadcastPolling();
@@ -877,7 +952,11 @@
 			/>
 		</div>
 	{:else if activeTab === 'final-review'}
-		{#if loading}
+		{#if storageReconnecting && !plan}
+			<p class="empty" role="status">
+				Reconnecting to {storageReconnectLabel ?? 'working storage'} — Final Review will load automatically…
+			</p>
+		{:else if loading}
 			<p class="empty" role="status">Loading final review status…</p>
 		{:else if !plan || plan.comps.length === 0}
 			<div class="empty">
@@ -941,7 +1020,17 @@
 								</div>
 								<div>
 									<dt>Broadcast Status</dt>
-									<dd>{pub ? pub.phase.replaceAll('_', ' ') : 'Local only'}</dd>
+									<dd>
+										{#if !pub}
+											Local only
+										{:else if pub.channelAttachStatus === 'failed'}
+											{pub.channelAttachRetryable
+												? 'Reconciling channel attach…'
+												: 'Channel attach failed'}
+										{:else}
+											{pub.phase.replaceAll('_', ' ')}
+										{/if}
+									</dd>
 								</div>
 								<div>
 									<dt>Show notes</dt>
@@ -1073,7 +1162,14 @@
 										use:releaseMediaOnDestroy
 										playsinline
 										preload="metadata"
-										src={`/api/local/show-compiler/media?comp=${encodeURIComponent(comp.compId)}&profile=broadcast`}
+										src={`/api/local/show-compiler/media?comp=${encodeURIComponent(comp.compId)}&profile=broadcast${qcVideoRetryNonce > 0 ? `&r=${qcVideoRetryNonce}` : ''}`}
+										onerror={() => {
+											if (qcVideoRetryNonce < 3) {
+												setTimeout(() => {
+													qcVideoRetryNonce += 1;
+												}, 2_500);
+											}
+										}}
 										onloadedmetadata={(e) => {
 											const d = e.currentTarget.duration;
 											if (Number.isFinite(d) && d > 0) qcDuration = d;
@@ -1157,6 +1253,10 @@
 				</div>
 			</section>
 		{/if}
+	{:else if storageReconnecting && !plan}
+		<p class="empty" role="status">
+			Reconnecting to {storageReconnectLabel ?? 'working storage'} — broadcast wheels will load automatically…
+		</p>
 	{:else if loading}
 		<p class="empty" role="status">Loading broadcast wheels…</p>
 	{:else if !plan || plan.comps.length === 0}

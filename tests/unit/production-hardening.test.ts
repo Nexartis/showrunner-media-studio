@@ -410,4 +410,169 @@ describe('Production hardening & latency optimizations', () => {
 		expect(await workingStorageAvailable()).toBe(true);
 		expect(await workingStorageAvailableCached(6_000)).toBe(true);
 	});
+
+	it('confirms healed playlistDid in 200 OK add-to-channel replies and reconciles retryable attach failures in background', async () => {
+		const outDir = join(workDir, 'broadcast-healed-did');
+		mkdirSync(outDir, { recursive: true });
+		const sessionPath = join(workDir, 'desktop-session.json');
+		vi.stubEnv('MEDIA_STUDIO_SHOWRUNNER_SESSION_PATH', sessionPath);
+		vi.stubEnv('MEDIA_STUDIO_DISABLE_AUTOPILOT', '0');
+
+		writeFileSync(
+			sessionPath,
+			JSON.stringify({
+				schemaVersion: 1,
+				plane: 'prod',
+				email: 'operator@nexartis.com',
+				accessToken: 'jwt-valid-token',
+				refreshToken: 'refresh-token',
+				expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+				showrunnerBaseUrl: 'https://musicvideoshow.ai',
+				showrunnerName: 'Music Video Show',
+				showrunnerSlug: 'musicvideoshow',
+				showrunnerDid:
+					'did:webvh:QmPyQ8DprxXxuxZHXTEQRh8kdPayx2gMmH86E8EidKQao1:did.ocmeregistry.com:showrunner:aimvs',
+				siteDid:
+					'did:webvh:QmPyQ8DprxXxuxZHXTEQRh8kdPayx2gMmH86E8EidKQao1:did.ocmeregistry.com:site:aimvs',
+				connectedAt: new Date().toISOString()
+			})
+		);
+
+		const playlistDid =
+			'did:webvh:QmPyQ8DprxXxuxZHXTEQRh8kdPayx2gMmH86E8EidKQao1:did.ocmeregistry.com:playlist:healed-1';
+		const broadcastDid =
+			'did:webvh:QmPyQ8DprxXxuxZHXTEQRh8kdPayx2gMmH86E8EidKQao1:did.ocmeregistry.com:broadcast:healed-live-1';
+		const channelId = 'channel-aimvs-1';
+
+		writeFileSync(
+			join(outDir, 'broadcast-publish-state.json'),
+			JSON.stringify(
+				{
+					schema: 'aimvs-broadcast-publish-state/v1',
+					updatedAt: new Date().toISOString(),
+					records: {
+						'comp-70': {
+							compId: 'comp-70',
+							title: 'Healed Playlist DID Test',
+							planDigest: 'digest-70',
+							masterSha256: 'b'.repeat(64),
+							masterPath: join(outDir, 'comp-70.mp4'),
+							phase: 'ready_for_broadcast',
+							percent: 100,
+							message: 'HLS ready',
+							error: null,
+							playlistId: 'legacy-uuid-playlist-70',
+							playlistDid,
+							wheelContentDid:
+								'did:webvh:QmPyQ8DprxXxuxZHXTEQRh8kdPayx2gMmH86E8EidKQao1:did.ocmeregistry.com:content:w70',
+							wheelMediaDid: null,
+							wheelStorageKey: 'wheels/w70.mp4',
+							hlsStatus: 'ready',
+							hlsPercent: 100,
+							hlsStageLabel: 'Complete',
+							hlsEtaLabel: null,
+							channelId,
+							channelName: 'The AI Music and Video Channel',
+							channelAttachStatus: 'none',
+							showrunnerBaseUrl: 'https://musicvideoshow.ai',
+							startedAt: new Date().toISOString(),
+							updatedAt: new Date().toISOString(),
+							completedAt: new Date().toISOString()
+						},
+						'comp-71': {
+							compId: 'comp-71',
+							title: 'Background Reconcile Test',
+							planDigest: 'digest-71',
+							masterSha256: 'c'.repeat(64),
+							masterPath: join(outDir, 'comp-71.mp4'),
+							phase: 'ready_for_broadcast',
+							percent: 100,
+							message: 'HLS ready, attach failed',
+							error: 'Reconcile pending receipt',
+							playlistId: playlistDid,
+							playlistDid,
+							wheelContentDid:
+								'did:webvh:QmPyQ8DprxXxuxZHXTEQRh8kdPayx2gMmH86E8EidKQao1:did.ocmeregistry.com:content:w71',
+							wheelMediaDid: null,
+							wheelStorageKey: 'wheels/w71.mp4',
+							hlsStatus: 'ready',
+							hlsPercent: 100,
+							hlsStageLabel: 'Complete',
+							hlsEtaLabel: null,
+							channelId,
+							channelName: 'The AI Music and Video Channel',
+							channelAttachStatus: 'failed',
+							channelAttachRetryable: true,
+							channelAttachRetryMode: 'reconcile_only',
+							channelAttachAttempts: 1,
+							channelAttachNextRetryAt: new Date(Date.now() - 1_000).toISOString(),
+							showrunnerBaseUrl: 'https://musicvideoshow.ai',
+							startedAt: new Date().toISOString(),
+							updatedAt: new Date().toISOString(),
+							completedAt: new Date().toISOString()
+						}
+					}
+				},
+				null,
+				2
+			)
+		);
+
+		let addPostCalls = 0;
+		const mockFetch: typeof fetch = async (input) => {
+			const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+			if (url.endsWith('/api/showrunner/playlists/add-to-channel')) {
+				addPostCalls += 1;
+				return new Response(
+					JSON.stringify({
+						success: true,
+						deferred: false,
+						data: {
+							playlistId: playlistDid, // Healed DID instead of legacy UUID!
+							channelId,
+							broadcast: { id: broadcastDid, broadcastDid, channelId }
+						}
+					}),
+					{ status: 200, headers: { 'content-type': 'application/json' } }
+				);
+			}
+			if (url.includes('/airings')) {
+				return new Response(
+					JSON.stringify({
+						success: true,
+						data: {
+							playlistDid,
+							summary: { publicationState: 'published' },
+							records: [{ playlistDid, channelId, broadcastDid }]
+						}
+					}),
+					{ status: 200, headers: { 'content-type': 'application/json' } }
+				);
+			}
+			return new Response(JSON.stringify({ success: false }), { status: 404 });
+		};
+
+		const mgr = getShowrunnerWheelPublishManager();
+		const attached = await mgr.attachChannel({
+			outDir,
+			compId: 'comp-70',
+			channelId,
+			channelName: 'The AI Music and Video Channel',
+			fetchFn: mockFetch
+		});
+		expect(attached.phase).toBe('published_to_broadcaster');
+		expect(attached.channelAttachStatus).toBe('published');
+		expect(attached.broadcastDid).toBe(broadcastDid);
+		expect(addPostCalls).toBe(1);
+
+		// Background poll reconciles comp-71 via read-only /airings WITHOUT posting add-to-channel!
+		const status = await mgr.getStatus(outDir, 'comp-71', {
+			pollRemoteHls: true,
+			fetchFn: mockFetch
+		});
+		expect(addPostCalls).toBe(1);
+		expect(status['comp-71']?.phase).toBe('published_to_broadcaster');
+		expect(status['comp-71']?.channelAttachStatus).toBe('published');
+		expect(status['comp-71']?.broadcastDid).toBe(broadcastDid);
+	});
 });

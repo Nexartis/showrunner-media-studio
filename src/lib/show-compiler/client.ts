@@ -420,6 +420,13 @@ export interface CompilationBroadcastRecord {
 	channelId: string | null;
 	channelName: string | null;
 	channelAttachStatus: 'none' | 'deferred_pending_hls' | 'published' | 'failed';
+	broadcastDid?: string;
+	channelAttachLastErrorCode?: string | null;
+	channelAttachRetryable?: boolean;
+	channelAttachRetryMode?: 'post' | 'reconcile_only' | null;
+	channelAttachAttempts?: number;
+	channelAttachNextRetryAt?: string | null;
+	channelAttachRemoteState?: 'not-channel-published' | 'published-never-aired' | 'aired' | null;
 	showrunnerBaseUrl: string | null;
 	startedAt: string;
 	updatedAt: string;

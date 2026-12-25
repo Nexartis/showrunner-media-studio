@@ -14,6 +14,11 @@
 	import { pauseAllDocumentMedia, releaseMediaOnDestroy } from '$lib/studio/media-cleanup';
 	import { formatBytes } from '$lib/utils/format';
 	import { publishOperatorContext } from '$lib/agent/telemetry';
+	import {
+		classifyStorage503,
+		notifyStorageUnavailable,
+		STUDIO_STORAGE_RECOVERED_EVENT
+	} from '$lib/studio/storage-recovery';
 	import type { AgentUiCommand } from '$lib/server/agent-os/types';
 
 	interface Props {
@@ -246,6 +251,11 @@
 	}
 	let loading = $state(true);
 	let error = $state('');
+	let storageReconnecting = $state(false);
+	let storageReconnectLabel = $state<string | null>(null);
+	let storageRetryTimer: ReturnType<typeof setTimeout> | null = null;
+	let storageRetryAttempt = 0;
+	let previewRetryCount = 0;
 	let promotingSha = $state<string | null>(null);
 	let filter = $state<Filter>('review');
 	let search = $state('');
@@ -1031,11 +1041,24 @@
 		}
 	}
 
+	function handleStorageRecovered(): void {
+		if (storageRetryTimer) {
+			clearTimeout(storageRetryTimer);
+			storageRetryTimer = null;
+		}
+		if (storageReconnecting || (items.length === 0 && dirtyRows.length === 0)) {
+			storageReconnecting = false;
+			storageRetryAttempt = 0;
+			void load();
+		}
+	}
+
 	onMount(() => {
 		researchLinks = readResearchLinks();
 		window.addEventListener('beforeunload', warnUnsaved);
 		window.addEventListener('keydown', handleGlobalKeydown);
 		window.addEventListener('agent-os:ui-command', handleAgentUiCommand);
+		window.addEventListener(STUDIO_STORAGE_RECOVERED_EVENT, handleStorageRecovered);
 		window.dispatchEvent(
 			new CustomEvent('agent-os:station-ready', { detail: { station: 'branding' } })
 		);
@@ -1048,6 +1071,7 @@
 	});
 	onDestroy(() => {
 		pauseAllDocumentMedia();
+		if (storageRetryTimer) clearTimeout(storageRetryTimer);
 		if (autosaveTimer) clearTimeout(autosaveTimer);
 		if (jobTimer) clearTimeout(jobTimer);
 		if (toastTimer) clearTimeout(toastTimer);
@@ -1057,6 +1081,7 @@
 			window.removeEventListener('beforeunload', warnUnsaved);
 			window.removeEventListener('keydown', handleGlobalKeydown);
 			window.removeEventListener('agent-os:ui-command', handleAgentUiCommand);
+			window.removeEventListener(STUDIO_STORAGE_RECOVERED_EVENT, handleStorageRecovered);
 			window.dispatchEvent(
 				new CustomEvent('agent-os:station-unmounted', { detail: { station: 'branding' } })
 			);
@@ -1420,17 +1445,48 @@
 		}
 	}
 
+	function scheduleStorageRetry(retryAfterMs = 2_500): void {
+		if (storageRetryTimer) clearTimeout(storageRetryTimer);
+		const schedule = [1_500, 3_000, 5_000, 8_000, 15_000];
+		const delay =
+			storageRetryAttempt === 0
+				? retryAfterMs
+				: schedule[Math.min(storageRetryAttempt, schedule.length - 1)]!;
+		storageRetryAttempt += 1;
+		storageRetryTimer = setTimeout(() => {
+			storageRetryTimer = null;
+			void load();
+		}, delay);
+	}
+
 	async function load(): Promise<void> {
 		if (dirtyRows.length > 0) {
-			error = 'Save or discard your edits before reloading.';
+			showToast('Save or discard your edits before reloading.');
 			return;
 		}
-		loading = true;
+		if (storageRetryTimer) {
+			clearTimeout(storageRetryTimer);
+			storageRetryTimer = null;
+		}
+		if (!storageReconnecting) loading = true;
 		error = '';
 		try {
 			const response = await fetch('/api/branding/review');
-			const data = await response.json();
-			if (!response.ok || !data.ok) throw new Error(data.message ?? 'Branding review unavailable');
+			const data = await response.json().catch(() => ({}));
+			if (!response.ok || !data.ok) {
+				const s503 = classifyStorage503(response.status, data);
+				if (s503.isStorage503) {
+					storageReconnecting = true;
+					storageReconnectLabel = s503.label;
+					notifyStorageUnavailable(s503);
+					scheduleStorageRetry(s503.retryAfterMs);
+					return;
+				}
+				throw new Error(data.message ?? 'Branding review unavailable');
+			}
+			storageReconnecting = false;
+			storageReconnectLabel = null;
+			storageRetryAttempt = 0;
 			excluded = data.excluded ?? null;
 			items = data.items;
 			rememberBaseline(items);
@@ -1455,7 +1511,13 @@
 				}
 			}
 		} catch (cause) {
-			error = cause instanceof Error ? cause.message : String(cause);
+			if (cause instanceof TypeError) {
+				storageReconnecting = true;
+				notifyStorageUnavailable({ state: 'reconnecting', recoverable: true });
+				scheduleStorageRetry(2_000);
+			} else {
+				error = cause instanceof Error ? cause.message : String(cause);
+			}
 		} finally {
 			loading = false;
 		}
@@ -2540,7 +2602,13 @@
 		</div>
 	{/if}
 
-	{#if loading}
+	{#if storageReconnecting && items.length === 0}
+		<div class="empty-state" role="status" aria-live="polite">
+			<h2>Reconnecting to {storageReconnectLabel ?? 'working storage'}…</h2>
+			<p>Brand &amp; Label intake will load automatically as soon as storage responds.</p>
+			<button type="button" class="btn-ghost" onclick={() => void load()}>Retry now</button>
+		</div>
+	{:else if loading}
 		<div class="empty-state" role="status">Scanning incoming videos…</div>
 	{:else if items.length === 0}
 		<div class="empty-state">
@@ -2761,9 +2829,21 @@
 											});
 										}
 									}}
-									onplay={() => (isPlaying = true)}
+									onplay={() => {
+										previewRetryCount = 0;
+										isPlaying = true;
+									}}
 									onpause={() => (isPlaying = false)}
 									onended={() => (isPlaying = false)}
+									onerror={() => {
+										isPlaying = false;
+										if (previewRetryCount < 2) {
+											previewRetryCount += 1;
+											setTimeout(() => {
+												mediaVersion += 1;
+											}, 2_000);
+										}
+									}}
 								>
 									<track kind="captions" />
 								</video>

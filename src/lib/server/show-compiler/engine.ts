@@ -990,11 +990,33 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 				status: 401 | 404;
 		  };
 
+	const cloudStreamInFlight = new Map<string, Promise<CloudStreamResolution>>();
+
 	async function resolveCloudStreamTarget(
 		meta: CatalogCloudMeta,
 		forceRefresh = false
 	): Promise<CloudStreamResolution> {
 		const cacheKey = meta.mediaDid || meta.contentDid || meta.id;
+		if (!forceRefresh) {
+			const existing = cloudStreamInFlight.get(cacheKey);
+			if (existing) return existing;
+		}
+		const op = resolveCloudStreamTargetUnlocked(meta, forceRefresh, cacheKey).finally(() => {
+			if (cloudStreamInFlight.get(cacheKey) === op) {
+				cloudStreamInFlight.delete(cacheKey);
+			}
+		});
+		if (!forceRefresh) {
+			cloudStreamInFlight.set(cacheKey, op);
+		}
+		return op;
+	}
+
+	async function resolveCloudStreamTargetUnlocked(
+		meta: CatalogCloudMeta,
+		forceRefresh: boolean,
+		cacheKey: string
+	): Promise<CloudStreamResolution> {
 		const fetchImpl = options.fetchFn ?? fetch;
 		const stored = readStoredDesktopSession();
 		const rawOrigin = stored?.showrunnerBaseUrl || process.env.SHOWRUNNER_BASE_URL;
@@ -1920,22 +1942,30 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 
 	let preparedInputs: any;
 	let preparedSources: { catalog: any; manifest: any; metadata: any } | undefined;
+	let programmingInputsInFlight: Promise<any> | null = null;
 	async function programmingInputs() {
-		await ensureInitialized();
-		const [catalog, manifest, metadata] = await Promise.all(
-			[CATALOG_FILE, MANIFEST_FILE, METADATA_FILE].map(readJson)
-		);
-		if (
-			!preparedSources ||
-			catalog !== preparedSources.catalog ||
-			manifest !== preparedSources.manifest ||
-			metadata !== preparedSources.metadata
-		) {
-			const next = { catalog, manifest, metadata };
-			preparedInputs = prepareProgrammingInputs(next);
-			preparedSources = next;
-		}
-		return preparedInputs;
+		if (programmingInputsInFlight) return programmingInputsInFlight;
+		const op = (async () => {
+			await ensureInitialized();
+			const [catalog, manifest, metadata] = await Promise.all(
+				[CATALOG_FILE, MANIFEST_FILE, METADATA_FILE].map(readJson)
+			);
+			if (
+				!preparedSources ||
+				catalog !== preparedSources.catalog ||
+				manifest !== preparedSources.manifest ||
+				metadata !== preparedSources.metadata
+			) {
+				const next = { catalog, manifest, metadata };
+				preparedInputs = prepareProgrammingInputs(next);
+				preparedSources = next;
+			}
+			return preparedInputs;
+		})().finally(() => {
+			if (programmingInputsInFlight === op) programmingInputsInFlight = null;
+		});
+		programmingInputsInFlight = op;
+		return op;
 	}
 
 	function currentPlan(comp: any, inputs: any) {
@@ -2696,7 +2726,10 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 					const publishManager = getShowrunnerWheelPublishManager();
 					await publishManager.reconcileInterruptedJobs(OUT);
 					const pendingHls = Object.values(publishManager.getPersistedRecords?.(OUT) ?? {}).some(
-						(r: any) => r.phase === 'encoding_hls' || r.channelAttachStatus === 'deferred_pending_hls'
+						(r: any) =>
+							r.phase === 'encoding_hls' ||
+							r.channelAttachStatus === 'deferred_pending_hls' ||
+							(r.channelAttachStatus === 'failed' && r.channelAttachRetryable === true)
 					);
 					if (pendingHls) {
 						publishManager.ensureHlsWatcher(OUT, options.fetchFn);

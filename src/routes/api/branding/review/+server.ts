@@ -9,6 +9,7 @@ import {
 	projectBrandingReviewRecord,
 	saveBrandingReview
 } from '$lib/server/branding-service';
+import { TRANSIENT_STORAGE_ERROR_CODES } from '$lib/server/working-storage';
 import {
 	BRANDING_CONTENT_TAGS,
 	BRANDING_CONTEXT_FLAGS,
@@ -42,14 +43,19 @@ export const GET: RequestHandler = async (event) => {
 	try {
 		const runtime = { ...env, ...(event.platform?.env ?? {}) } as Record<string, unknown>;
 		return json({ ok: true, ...projectBrandingReviewList(listBrandingReviews(runtime)) });
-	} catch {
+	} catch (err) {
+		const code = (err as NodeJS.ErrnoException | null)?.code ?? null;
+		const isTransientStorage = Boolean(code && TRANSIENT_STORAGE_ERROR_CODES.has(code));
 		return json(
 			{
 				ok: false,
-				error: 'branding_review_list_failed',
-				message: 'The branding review list could not be loaded.'
+				error: isTransientStorage ? 'working_storage_offline' : 'branding_review_list_failed',
+				...(isTransientStorage ? { storageState: 'warming_up', recoverable: true, retryAfterMs: 2500 } : {}),
+				message: isTransientStorage
+					? 'Working storage is waking up — retrying automatically…'
+					: 'The branding review list could not be loaded.'
 			},
-			{ status: 500 }
+			{ status: isTransientStorage ? 503 : 500 }
 		);
 	}
 };

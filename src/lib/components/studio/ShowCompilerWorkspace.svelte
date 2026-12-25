@@ -26,6 +26,11 @@
 		studioLayout
 	} from '$lib/studio/workspace-preferences.svelte';
 	import { clearOperatorContext, publishOperatorContext } from '$lib/agent/telemetry';
+	import {
+		classifyStorage503,
+		notifyStorageUnavailable,
+		STUDIO_STORAGE_RECOVERED_EVENT
+	} from '$lib/studio/storage-recovery';
 	import './show-compiler/studio-controls.css';
 	import {
 		analyzeCatalogIntelligence,
@@ -127,6 +132,14 @@
 
 	let loading = $state(true);
 	let loadError = $state('');
+	let loadErrorKind = $state<'storage' | 'not_initialized' | 'error' | null>(null);
+	let storageRecoveryLabel = $state<string | null>(null);
+	let storageRetryAttempt = $state(0);
+	let storageRetryTimer: ReturnType<typeof setTimeout> | null = null;
+	let videoRetryTimer: ReturnType<typeof setTimeout> | null = null;
+	let saveRetryTimer: ReturnType<typeof setTimeout> | null = null;
+	let broadcastLoadInFlight: Promise<void> | null = null;
+	let externalDriveLoadedOnce = false;
 	let resolvedOut = $state('');
 	let initializing = $state(false);
 	let showSafeGuides = $state(false);
@@ -1306,36 +1319,44 @@
 					? 'warn'
 					: pubCurrent && pub?.phase === 'failed'
 						? 'danger'
-						: pubCurrent && pub?.phase === 'published_to_broadcaster'
-							? 'signal'
-							: pubCurrent && (pub?.phase === 'encoding_hls' || pub?.phase === 'uploading_wheel')
-								? 'info'
-								: pubCurrent && pub?.phase === 'ready_for_broadcast'
-									? 'ok'
-									: summary?.broadcastMaster?.profileCurrent && summary?.matchesRender
+						: pubCurrent && pub?.channelAttachStatus === 'failed'
+							? pub?.channelAttachRetryable
+								? 'warn'
+								: 'danger'
+							: pubCurrent && pub?.phase === 'published_to_broadcaster'
+								? 'signal'
+								: pubCurrent && (pub?.phase === 'encoding_hls' || pub?.phase === 'uploading_wheel')
+									? 'info'
+									: pubCurrent && pub?.phase === 'ready_for_broadcast'
 										? 'ok'
-										: summary?.matchesRender
-											? 'muted'
-											: 'muted';
+										: summary?.broadcastMaster?.profileCurrent && summary?.matchesRender
+											? 'ok'
+											: summary?.matchesRender
+												? 'muted'
+												: 'muted';
 			const stageLabel = isRendering
 				? 'Rendering…'
 				: isDirty
 					? 'Unsaved'
 					: pubCurrent && pub?.phase === 'failed'
 						? 'Publish failed'
-						: pubCurrent && pub?.phase === 'published_to_broadcaster'
-							? 'On Broadcaster'
-							: pubCurrent && pub?.phase === 'encoding_hls'
-								? `HLS ${pub.hlsPercent ?? 0}%`
-								: pubCurrent && pub?.phase === 'uploading_wheel'
-									? `Upload ${pub.percent}%`
-									: pubCurrent && pub?.phase === 'ready_for_broadcast'
-										? 'HLS Ready'
-										: summary?.broadcastMaster?.profileCurrent && summary?.matchesRender
-											? 'Mastered'
-											: summary?.matchesRender
-												? 'Rendered'
-												: 'Draft';
+						: pubCurrent && pub?.channelAttachStatus === 'failed'
+							? pub?.channelAttachRetryable
+								? 'Reconciling attach…'
+								: 'Attach failed'
+							: pubCurrent && pub?.phase === 'published_to_broadcaster'
+								? 'On Broadcaster'
+								: pubCurrent && pub?.phase === 'encoding_hls'
+									? `HLS ${pub.hlsPercent ?? 0}%`
+									: pubCurrent && pub?.phase === 'uploading_wheel'
+										? `Upload ${pub.percent}%`
+										: pubCurrent && pub?.phase === 'ready_for_broadcast'
+											? 'HLS Ready'
+											: summary?.broadcastMaster?.profileCurrent && summary?.matchesRender
+												? 'Mastered'
+												: summary?.matchesRender
+													? 'Rendered'
+													: 'Draft';
 			return {
 				order: idx + 1,
 				comp,
@@ -1546,12 +1567,24 @@
 			videoErrorReason = 'auth';
 			return;
 		}
-		if (status === 503 || reason === 'working_storage_offline') {
-			videoError = 'Working storage is offline. Reconnect your drive in Settings to continue.';
+		if (status === 503 || reason === 'working_storage_offline' || status === 0) {
+			videoError =
+				status === 503 || reason === 'working_storage_offline'
+					? 'Reconnecting to working storage — preview will resume automatically…'
+					: 'Preview stream interrupted — retrying automatically…';
 			videoErrorReason = 'storage';
+			notifyStorageUnavailable({ state: 'reconnecting', recoverable: true });
+			if (videoRetryTimer) clearTimeout(videoRetryTimer);
+			videoRetryTimer = setTimeout(() => {
+				videoRetryTimer = null;
+				if (activePlayerUrl === failedUrl && videoErrorReason === 'storage') {
+					retriedMediaUrls.delete(failedUrl);
+					playerRetryNonce += 1;
+				}
+			}, 3_000);
 			return;
 		}
-		if (playerSource !== 'rendered' && !retriedMediaUrls.has(failedUrl)) {
+		if (playerSource !== 'rendered' && activePlayerItem?.cloudBacked && !retriedMediaUrls.has(failedUrl)) {
 			retriedMediaUrls.add(failedUrl);
 			await repairAndRetryCurrentVideo(false);
 			return;
@@ -1766,9 +1799,29 @@
 		window.open(url, 'show-compiler-player', 'width=1280,height=820,menubar=no,toolbar=no');
 	}
 
+	function clearStorageRetryTimer() {
+		if (storageRetryTimer) {
+			clearTimeout(storageRetryTimer);
+			storageRetryTimer = null;
+		}
+	}
+
+	function scheduleStorageRetry(retryAfterMs = 2_500) {
+		clearStorageRetryTimer();
+		const schedule = [1_500, 3_000, 5_000, 8_000, 15_000];
+		const idx = Math.min(storageRetryAttempt, schedule.length - 1);
+		const delay = Math.max(1_500, Math.min(15_000, storageRetryAttempt === 0 ? retryAfterMs : schedule[idx]!));
+		storageRetryAttempt += 1;
+		storageRetryTimer = setTimeout(() => {
+			storageRetryTimer = null;
+			void loadAll();
+		}, delay);
+	}
+
 	async function loadAll() {
-		loading = true;
-		loadError = '';
+		clearStorageRetryTimer();
+		loading = loadErrorKind !== 'storage';
+		if (loadErrorKind !== 'storage') loadError = '';
 		try {
 			const [stateRes, catRes, corrRes, planRes] = await Promise.all([
 				showCompilerApi.fetchState(),
@@ -1777,7 +1830,20 @@
 				showCompilerApi.fetchPlan()
 			]);
 			if (!stateRes.ok || !catRes.ok) {
+				const s503 = !stateRes.ok
+					? classifyStorage503(stateRes.status, stateRes.data)
+					: classifyStorage503(catRes.status, catRes.data);
+				if (s503.isStorage503) {
+					loadErrorKind = 'storage';
+					storageRecoveryLabel = s503.label;
+					loadError = s503.message;
+					notifyStorageUnavailable(s503);
+					scheduleStorageRetry(s503.retryAfterMs);
+					loading = false;
+					return;
+				}
 				resolvedOut = stateRes.data?.out ?? '';
+				loadErrorKind = stateRes.status === 404 ? 'not_initialized' : 'error';
 				loadError =
 					stateRes.status === 404
 						? 'Show compiler workspace is not initialized yet.'
@@ -1785,6 +1851,10 @@
 				loading = false;
 				return;
 			}
+			loadErrorKind = null;
+			loadError = '';
+			storageRecoveryLabel = null;
+			storageRetryAttempt = 0;
 			resolvedOut = stateRes.data.out ?? '';
 			externalRevisionNotice = null;
 			revision = stateRes.data.revision;
@@ -1819,8 +1889,13 @@
 				}
 			}
 		} catch (error) {
+			loadErrorKind = 'storage';
 			loadError =
-				error instanceof Error ? error.message : 'Failed to connect to local show compiler.';
+				error instanceof Error
+					? `Connecting to local Studio API (${error.message}) — retrying automatically…`
+					: 'Connecting to local Studio API — retrying automatically…';
+			notifyStorageUnavailable({ state: 'reconnecting', recoverable: true });
+			scheduleStorageRetry(2_000);
 		} finally {
 			loading = false;
 		}
@@ -1854,12 +1929,15 @@
 					broadcastRecords = { ...broadcastRecords, [compId]: rec };
 					if (
 						rec.phase === 'published_to_broadcaster' ||
-						rec.phase === 'ready_for_broadcast' ||
-						rec.phase === 'failed'
+						rec.phase === 'failed' ||
+						(rec.phase === 'ready_for_broadcast' && !rec.channelAttachRetryable)
 					) {
 						clearInterval(timer);
 						pollTimers.delete(pollKey);
-						setStatus(rec.message, rec.phase === 'failed' ? 'error' : 'ok');
+						setStatus(
+							rec.message,
+							rec.phase === 'failed' || rec.channelAttachStatus === 'failed' ? 'error' : 'ok'
+						);
 					}
 				}
 			} catch {
@@ -1882,11 +1960,17 @@
 	function watchRenderJob(log: string, compIds: string[] = [], autoPublish = false) {
 		if (pollTimers.has(log)) return;
 		let inFlight = false;
+		let transientMisses = 0;
 		const timer = setInterval(async () => {
 			if (inFlight) return;
 			inFlight = true;
 			try {
 				const res = await showCompilerApi.fetchRenderJob(log);
+				if (!res.ok && (res.status === 503 || res.status >= 500) && transientMisses < 6) {
+					transientMisses += 1;
+					return;
+				}
+				transientMisses = 0;
 				if (!res.ok || res.data.status !== 'running') {
 					clearInterval(timer);
 					pollTimers.delete(log);
@@ -2075,7 +2159,35 @@
 				if (!updates.length) return true;
 
 				const sentSnapshots = new Map(updates.map((u) => [u.after.id, JSON.stringify(u.after)]));
-				const res = await showCompilerApi.saveStateUpdates(revision, updates);
+				let res: Awaited<ReturnType<typeof showCompilerApi.saveStateUpdates>>;
+				try {
+					res = await showCompilerApi.saveStateUpdates(revision, updates);
+				} catch {
+					setStatus('Waiting for working storage to save your edits…', 'info');
+					notifyStorageUnavailable({ state: 'reconnecting', recoverable: true });
+					if (saveRetryTimer) clearTimeout(saveRetryTimer);
+					saveRetryTimer = setTimeout(() => {
+						saveRetryTimer = null;
+						if (dirtyIds.size > 0) void flushSave();
+					}, 3_000);
+					return false;
+				}
+				if (res.status === 503 || res.status === 502 || res.status === 504) {
+					const s503 = classifyStorage503(res.status, res.data);
+					setStatus(
+						s503.isStorage503
+							? 'Working storage is reconnecting — your edits are buffered and will auto-save.'
+							: 'Temporary save interruption — retrying automatically…',
+						'info'
+					);
+					if (s503.isStorage503) notifyStorageUnavailable(s503);
+					if (saveRetryTimer) clearTimeout(saveRetryTimer);
+					saveRetryTimer = setTimeout(() => {
+						saveRetryTimer = null;
+						if (dirtyIds.size > 0) void flushSave();
+					}, s503.retryAfterMs);
+					return false;
+				}
 				if (res.ok && res.data.revision !== undefined) {
 					revision = res.data.revision;
 					externalRevisionNotice = null;
@@ -2659,29 +2771,38 @@
 	});
 
 	async function loadBroadcastState(poll = false, forceChannels = false) {
-		try {
-			const shouldFetchChannels =
-				!desktopNeedsReconnect && (forceChannels || broadcastChannels.length === 0);
-			const [statusRes, chRes] = await Promise.all([
-				showCompilerApi.fetchBroadcastStatus({ poll }),
-				shouldFetchChannels ? showCompilerApi.fetchBroadcastChannels() : Promise.resolve(null)
-			]);
-			if (statusRes.ok && statusRes.data.records) {
-				broadcastRecords = statusRes.data.records;
-			}
-			if (chRes) {
-				if (chRes.ok) {
-					broadcastChannels = chRes.data.channels ?? [];
-					defaultChannelId = chRes.data.defaultChannelId ?? null;
-				} else if (chRes.status === 401 || chRes.data?.needsReconnect) {
-					broadcastChannels = [];
-					defaultChannelId = null;
-					onRefreshConnection?.();
-				}
-			}
-		} catch {
-			// non-fatal offline check
+		if (broadcastLoadInFlight && !poll && !forceChannels) {
+			return broadcastLoadInFlight;
 		}
+		const run = (async () => {
+			try {
+				const shouldFetchChannels =
+					!desktopNeedsReconnect && (forceChannels || broadcastChannels.length === 0);
+				const [statusRes, chRes] = await Promise.all([
+					showCompilerApi.fetchBroadcastStatus({ poll }),
+					shouldFetchChannels ? showCompilerApi.fetchBroadcastChannels() : Promise.resolve(null)
+				]);
+				if (statusRes.ok && statusRes.data.records) {
+					broadcastRecords = statusRes.data.records;
+				}
+				if (chRes) {
+					if (chRes.ok) {
+						broadcastChannels = chRes.data.channels ?? [];
+						defaultChannelId = chRes.data.defaultChannelId ?? null;
+					} else if (chRes.status === 401 || chRes.data?.needsReconnect) {
+						broadcastChannels = [];
+						defaultChannelId = null;
+						onRefreshConnection?.();
+					}
+				}
+			} catch {
+				// non-fatal offline check
+			}
+		})().finally(() => {
+			if (broadcastLoadInFlight === run) broadcastLoadInFlight = null;
+		});
+		broadcastLoadInFlight = run;
+		return run;
 	}
 
 	function setActiveTargetMinutes(minutes: number) {
@@ -2828,6 +2949,10 @@
 			if (!res.ok || !res.data.record) {
 				if (res.status === 401 || res.data?.needsReconnect) {
 					onRefreshConnection?.();
+				}
+				const latest = await showCompilerApi.fetchBroadcastStatus({ compId }).catch(() => null);
+				if (latest?.ok && latest.data.records?.[compId]) {
+					broadcastRecords = { ...broadcastRecords, [compId]: latest.data.records[compId] };
 				}
 				setStatus(res.data.message ?? res.data.error ?? 'Could not attach channel.', 'error');
 				return;
@@ -3035,7 +3160,21 @@
 			return;
 		}
 		modal = { kind: 'playlist', data: res.data, handoff };
-		if (handoff) void loadBroadcastState(true);
+		if (handoff) {
+			void loadBroadcastState(true).then(() => {
+				const rec = broadcastRecords[compId];
+				if (
+					rec &&
+					(rec.phase === 'uploading_wheel' ||
+						rec.phase === 'encoding_hls' ||
+						rec.phase === 'attaching_channel' ||
+						rec.channelAttachStatus === 'deferred_pending_hls' ||
+						rec.channelAttachRetryable)
+				) {
+					startBroadcastPoll(compId);
+				}
+			});
+		}
 	}
 
 	let syncingSignal = $state(false);
@@ -3431,19 +3570,34 @@
 		}
 	}
 
+	function recoverFromStorageOnline() {
+		clearStorageRetryTimer();
+		if (loadError || loadErrorKind === 'storage' || comps.length === 0) {
+			void loadAll();
+		} else {
+			void syncExternalRevision();
+		}
+		if (dirtyIds.size > 0) {
+			void flushSave();
+		}
+		if (videoError && !videoRepairing && activePlayerUrl) {
+			retriedMediaUrls.clear();
+			videoError = '';
+			videoErrorReason = null;
+			playerRetryNonce += 1;
+		}
+		if (librarySource === 'external_drive' || externalDriveLoadedOnce) {
+			void loadExternalDrive(0, false, false);
+		}
+	}
+
 	function handleAgentUiCommand(event: Event) {
 		const cmd = (event as CustomEvent<{ type?: string; payload?: Record<string, unknown> }>).detail;
 		if (!cmd || !cmd.type) return;
 		if (cmd.payload?.station && cmd.payload.station !== 'compiler') return;
 		const p = cmd.payload ?? {};
 		if (cmd.type === 'refresh_station') {
-			void syncExternalRevision();
-			if (videoError && !videoRepairing && activePlayerUrl && playerSource !== 'rendered') {
-				retriedMediaUrls.clear();
-				videoError = '';
-				videoErrorReason = null;
-				playerRetryNonce += 1;
-			}
+			recoverFromStorageOnline();
 		} else if (cmd.type === 'select_item') {
 			const compTarget =
 				typeof p.compId === 'string'
@@ -3559,8 +3713,11 @@
 	onMount(() => {
 		workingCrates = loadWorkingCrates();
 		void loadAll();
-		void loadExternalDrive(0, false, false);
-		const onFocus = () => void syncExternalRevision();
+		const onFocus = () => {
+			if (loadErrorKind === 'storage') void loadAll();
+			else void syncExternalRevision();
+		};
+		const onStorageRecovered = () => recoverFromStorageOnline();
 		const onBeforeUnload = (event: BeforeUnloadEvent) => {
 			if (dirtyIds.size > 0) {
 				event.preventDefault();
@@ -3568,6 +3725,7 @@
 			}
 		};
 		window.addEventListener('focus', onFocus);
+		window.addEventListener(STUDIO_STORAGE_RECOVERED_EVENT, onStorageRecovered);
 		window.addEventListener('keydown', handleGlobalKeydown);
 		window.addEventListener('beforeunload', onBeforeUnload);
 		window.addEventListener('agent-os:ui-command', handleAgentUiCommand);
@@ -3577,6 +3735,7 @@
 		externalSyncTimer = setInterval(() => void syncExternalRevision(), 10_000);
 		return () => {
 			window.removeEventListener('focus', onFocus);
+			window.removeEventListener(STUDIO_STORAGE_RECOVERED_EVENT, onStorageRecovered);
 			window.removeEventListener('keydown', handleGlobalKeydown);
 			window.removeEventListener('beforeunload', onBeforeUnload);
 			window.removeEventListener('agent-os:ui-command', handleAgentUiCommand);
@@ -3691,6 +3850,9 @@
 
 	onDestroy(() => {
 		pauseAndReleaseMedia(videoEl);
+		clearStorageRetryTimer();
+		if (videoRetryTimer) clearTimeout(videoRetryTimer);
+		if (saveRetryTimer) clearTimeout(saveRetryTimer);
 		if (autosaveTimer) clearTimeout(autosaveTimer);
 		if (searchTimer) clearTimeout(searchTimer);
 		if (aiSearchTimer) clearTimeout(aiSearchTimer);
@@ -4087,6 +4249,14 @@
 		</div>
 	{:else if loading}
 		<div class="empty-state" role="status">Loading show compiler…</div>
+	{:else if loadErrorKind === 'storage'}
+		<div class="empty-state" role="status" aria-live="polite">
+			<h2>Reconnecting to {storageRecoveryLabel ?? 'working storage'}…</h2>
+			<p>{loadError || 'Waiting for storage to respond — Show Compiler will load automatically.'}</p>
+			<div class="empty-actions">
+				<button type="button" class="btn-ghost" onclick={() => void loadAll()}>Retry now</button>
+			</div>
+		</div>
 	{:else if loadError}
 		<div class="empty-state">
 			<h2>Choose a workspace for your drafts</h2>
@@ -4860,25 +5030,38 @@
 									{:else if activePubCurrent && activePub?.phase === 'uploading_wheel'}
 										<span class="chip info tabular">Uploading {activePub.percent}%</span>
 									{:else if activePubCurrent && activePub?.phase === 'ready_for_broadcast' && activePub.channelAttachStatus === 'failed'}
-										<span class="chip danger" title={activePub.error ?? 'Channel attach failed'}>Attach failed</span>
-										{#if activePub.channelId || defaultChannelId}
-											<button
-												type="button"
-												class="btn-mini"
-												disabled={busy}
-												onclick={() =>
+										<span
+											class={activePub.channelAttachRetryable ? 'chip warn' : 'chip danger'}
+											title={activePub.error ?? 'Channel attach failed'}
+										>
+											{activePub.channelAttachRetryable
+												? 'Reconciling attach…'
+												: activePub.channelAttachRemoteState === 'published-never-aired'
+													? 'Awaiting receipt'
+													: 'Attach failed'}
+										</span>
+										<button
+											type="button"
+											class="btn-mini"
+											disabled={busy}
+											onclick={() => {
+												const chId = activePub.channelId || defaultChannelId;
+												if (chId) {
 													void handleAttachChannel(
 														activeComp.id,
-														activePub.channelId || defaultChannelId!,
+														chId,
 														activePub.channelName ||
-															broadcastChannels.find((c) => c.id === (activePub.channelId || defaultChannelId))?.name ||
+															broadcastChannels.find((c) => c.id === chId)?.name ||
 															null
-													)}
-												title="Reconcile with Showrunner /airings and retry channel attachment without re-uploading"
-											>
-												Reconcile &amp; Retry Attach
-											</button>
-										{/if}
+													);
+												} else {
+													void openPlaylistModal(activeComp.id, true);
+												}
+											}}
+											title="Reconcile with Showrunner /airings and retry channel attachment without re-uploading"
+										>
+											Reconcile &amp; Retry Attach
+										</button>
 									{:else if activePubCurrent && activePub?.phase === 'ready_for_broadcast'}
 										<span class="chip ok">HLS Ready</span>
 									{:else if activeSummary?.broadcastMaster?.profileCurrent && activeSummary?.matchesRender}

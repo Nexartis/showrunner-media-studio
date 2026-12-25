@@ -16,6 +16,7 @@ import { dirname, join, resolve } from 'node:path';
 import { withTimeout, writeJsonAtomicSync } from './atomic-file.ts';
 import {
 	findMountForPath,
+	isLastMountTableTimedOut,
 	readMountTableAsync,
 	readStorageLocations,
 	type MountEntry,
@@ -93,8 +94,15 @@ async function verifyLocation(
 	if (!loc) throw new Error(STORAGE_OFFLINE);
 	const needsMountCheck =
 		loc.kind === 'nas' || loc.kind === 'external' || loc.path.startsWith('/Volumes/');
-	if (needsMountCheck && !checkMountedLocation(loc, table ?? (await readMountTableAsync())))
-		throw new Error(STORAGE_OFFLINE);
+	if (needsMountCheck) {
+		const mountTable = table ?? (await readMountTableAsync());
+		if (!checkMountedLocation(loc, mountTable)) {
+			if (!table && isLastMountTableTimedOut()) {
+				throw Object.assign(new Error(STORAGE_OFFLINE), { code: 'ETIMEDOUT' });
+			}
+			throw new Error(STORAGE_OFFLINE);
+		}
+	}
 	const root = workingDirectory(plan);
 	const marker = join(root, WORKING_STORAGE_MARKER);
 	// Run all identity/symlink/marker/folder checks in one parallel batch (collapses 4+ sequential SMB RTTs to 1).
@@ -116,14 +124,22 @@ async function verifyLocation(
 		throw new Error(STORAGE_OFFLINE);
 }
 
-const TRANSIENT_STORAGE_ERROR_CODES = new Set([
+export const TRANSIENT_STORAGE_ERROR_CODES = new Set([
 	'EMFILE',
 	'ENFILE',
 	'EIO',
 	'ESTALE',
 	'EBUSY',
 	'EAGAIN',
-	'ETIMEDOUT'
+	'ETIMEDOUT',
+	'ENOTCONN',
+	'EHOSTDOWN',
+	'EHOSTUNREACH',
+	'ENETDOWN',
+	'ENETUNREACH',
+	'ECONNRESET',
+	'ENXIO',
+	'EINTR'
 ]);
 
 let checking: Promise<boolean> | undefined;
@@ -252,6 +268,52 @@ export async function workingStorageAvailableCached(
 		return true;
 	}
 	return workingStorageAvailable(mounts);
+}
+
+/**
+ * Bounded read-only grace wrapper for `GET`/`HEAD` requests during brief SMB
+ * stalls (e.g., Synology disk spin-up or heavy render I/O): if the exact same
+ * workspace identity verified online within `graceMs` AND the volume is STILL
+ * mounted in the kernel mount table AND the failure was strictly a transient
+ * I/O/timeout errno (never marker mismatch, never `EACCES`/`EPERM`, never
+ * unmounted), return `true` so read-only UI refreshes don't flash spurious 503s.
+ * Mutating requests and background writers MUST continue calling strict checks.
+ */
+export async function workingStorageReadGraceAvailable(
+	ttlMs = 6_000,
+	graceMs = 15_000
+): Promise<boolean> {
+	const active = activePlan();
+	if (!active) return true;
+	const now = Date.now();
+	if (
+		ttlMs > 0 &&
+		lastVerifiedIdentity === active.identity &&
+		lastVerifiedAtMs > 0 &&
+		now - lastVerifiedAtMs < ttlMs
+	) {
+		return true;
+	}
+	const prevVerifiedAtMs = lastVerifiedIdentity === active.identity ? lastVerifiedAtMs : 0;
+	const ok = await workingStorageAvailable();
+	if (ok) return true;
+	const transient =
+		lastCheckTimedOut ||
+		Boolean(lastCheckErrorCode && TRANSIENT_STORAGE_ERROR_CODES.has(lastCheckErrorCode));
+	if (
+		graceMs > 0 &&
+		transient &&
+		prevVerifiedAtMs > 0 &&
+		Date.now() - prevVerifiedAtMs < graceMs
+	) {
+		const loc = readStorageLocations().find(
+			(l) => l.id === active.locationId && l.enabled && l.path === active.volume
+		);
+		if (loc && checkMountedLocation(loc, await readMountTableAsync())) {
+			return true;
+		}
+	}
+	return false;
 }
 
 export async function workingStorageStatus(mounts?: Map<string, MountEntry>) {

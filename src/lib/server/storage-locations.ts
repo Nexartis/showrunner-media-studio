@@ -356,10 +356,16 @@ function readMountTableSync(): Map<string, MountEntry> {
 
 let mountTableCache: { at: number; table: Map<string, MountEntry> } | null = null;
 let mountTableInFlight: Promise<Map<string, MountEntry>> | null = null;
+let lastMountTableTimedOut = false;
 const MOUNT_TABLE_CACHE_TTL_MS = 3_500;
+
+export function isLastMountTableTimedOut(): boolean {
+	return lastMountTableTimedOut;
+}
 
 export function invalidateMountTableCache(): void {
 	mountTableCache = null;
+	lastMountTableTimedOut = false;
 	capacityCache.clear();
 }
 
@@ -386,8 +392,10 @@ export async function readMountTableAsync(options?: {
 			});
 			const table = parseMountOutput(stdout);
 			mountTableCache = { at: Date.now(), table };
+			lastMountTableTimedOut = false;
 			return table;
 		} catch {
+			lastMountTableTimedOut = true;
 			return mountTableCache?.table ?? new Map();
 		}
 	})().finally(() => {
@@ -723,51 +731,77 @@ export function getPrimaryStoragePathForRole(
 	return matches.length > 0 ? matches[0]!.path : null;
 }
 
+const reconnectInFlightById = new Map<
+	string,
+	Promise<{ ok: boolean; message: string; permissionRequired?: boolean; location?: StorageLocationStatus }>
+>();
+
+function isMacPermissionOrCancelError(message: string): boolean {
+	return /\(-128\)|\(-1743\)|\(-1719\)|user canceled|not authorized to send apple events|operation not permitted/iu.test(
+		message
+	);
+}
+
 export async function reconnectNasStorageLocation(
 	id: string
-): Promise<{ ok: boolean; message: string; location?: StorageLocationStatus }> {
-	const existing = readStorageLocations();
-	const loc = existing.find((item) => item.id === id);
-	if (!loc) return { ok: false, message: `Storage location not found: ${id}` };
-	const beforeMounts = await readMountTableAsync({ bypassCache: true });
-	if (isStoragePathMounted(loc.path, beforeMounts)) {
-		return {
-			ok: true,
-			message: `${loc.label} is already connected.`,
-			location: { ...loc, ...(await statCapacityAsync(loc.path, beforeMounts)) }
-		};
-	}
-	if (!loc.smbUrl) {
-		return { ok: false, message: `${loc.label} has no SMB URL configured for auto-reconnect.` };
-	}
-	if (process.platform !== 'darwin') {
-		return { ok: false, message: 'Automatic SMB reconnect is currently supported on macOS.' };
-	}
-	try {
-		const escaped = loc.smbUrl.replace(/["\\]/gu, '\\$&');
-		await execFileAsync('osascript', ['-e', `mount volume "${escaped}"`], {
-			timeout: 30_000,
-			killSignal: 'SIGKILL'
-		});
-		invalidateMountTableCache();
-		const afterMounts = await readMountTableAsync({ bypassCache: true });
-		const status: StorageLocationStatus = {
-			...loc,
-			...(await statCapacityAsync(loc.path, afterMounts))
-		};
-		return {
-			ok: status.online,
-			message: status.online
-				? `Mounted ${loc.label}.`
-				: `Mount command completed, waiting for ${loc.path}.`,
-			location: status
-		};
-	} catch (err) {
-		return {
-			ok: false,
-			message: err instanceof Error ? err.message : 'Failed to reconnect SMB share.'
-		};
-	}
+): Promise<{
+	ok: boolean;
+	message: string;
+	permissionRequired?: boolean;
+	location?: StorageLocationStatus;
+}> {
+	const existingOp = reconnectInFlightById.get(id);
+	if (existingOp) return existingOp;
+	const op = (async () => {
+		const existing = readStorageLocations();
+		const loc = existing.find((item) => item.id === id);
+		if (!loc) return { ok: false, message: `Storage location not found: ${id}` };
+		const beforeMounts = await readMountTableAsync({ bypassCache: true });
+		if (isStoragePathMounted(loc.path, beforeMounts)) {
+			return {
+				ok: true,
+				message: `${loc.label} is already connected.`,
+				location: { ...loc, ...(await statCapacityAsync(loc.path, beforeMounts)) }
+			};
+		}
+		if (!loc.smbUrl) {
+			return { ok: false, message: `${loc.label} has no SMB URL configured for auto-reconnect.` };
+		}
+		if (process.platform !== 'darwin') {
+			return { ok: false, message: 'Automatic SMB reconnect is currently supported on macOS.' };
+		}
+		try {
+			const escaped = loc.smbUrl.replace(/["\\]/gu, '\\$&');
+			await execFileAsync('osascript', ['-e', `mount volume "${escaped}"`], {
+				timeout: 30_000,
+				killSignal: 'SIGKILL'
+			});
+			invalidateMountTableCache();
+			const afterMounts = await readMountTableAsync({ bypassCache: true });
+			const status: StorageLocationStatus = {
+				...loc,
+				...(await statCapacityAsync(loc.path, afterMounts))
+			};
+			return {
+				ok: status.online,
+				message: status.online
+					? `Mounted ${loc.label}.`
+					: `Mount command completed, waiting for ${loc.path}.`,
+				location: status
+			};
+		} catch (err) {
+			const msg = err instanceof Error ? err.message : 'Failed to reconnect SMB share.';
+			return {
+				ok: false,
+				permissionRequired: isMacPermissionOrCancelError(msg),
+				message: msg
+			};
+		}
+	})().finally(() => {
+		if (reconnectInFlightById.get(id) === op) reconnectInFlightById.delete(id);
+	});
+	reconnectInFlightById.set(id, op);
+	return op;
 }
 
 export async function openNativeSmbConnectDialog(
