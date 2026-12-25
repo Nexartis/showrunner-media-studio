@@ -428,12 +428,12 @@ describe('4. Async non-blocking /api/health & Linux HW probe hardening', () => {
 			slowFfmpeg,
 			`#!/bin/sh
 if [ "$2" = "-encoders" ]; then
-  sleep 0.4
+  sleep 1.0
   echo " V..... h264_vaapi"
   exit 0
 fi
 if [ "$2" = "-filters" ]; then
-  sleep 0.4
+  sleep 1.0
   echo " T.. drawtext"
   exit 0
 fi
@@ -462,7 +462,25 @@ exit 0
 		const elapsedMs = performance.now() - started;
 
 		expect(res.status).toBe(200);
-		expect(elapsedMs).toBeLessThan(100);
+		if (process.platform === 'linux') {
+			// Linux warm-up already in flight -> returns immediately without waiting for cold budget
+			expect(elapsedMs).toBeLessThan(100);
+		} else {
+			// Non-Linux cold boot -> bounded by 250ms budget instead of blocking for the 1000ms probe
+			expect(elapsedMs).toBeLessThan(600);
+		}
+
+		// Subsequent request while probe is in flight returns immediately on every OS
+		const started2 = performance.now();
+		const res2 = await healthGet({
+			locals: { requestId: 'req-warm-2' },
+			request: new Request('http://127.0.0.1:5191/api/health'),
+			platform: { env: { MEDIA_STUDIO_RUNTIME: 'local' } }
+		} as never);
+		const elapsed2Ms = performance.now() - started2;
+		expect(res2.status).toBe(200);
+		expect(elapsed2Ms).toBeLessThan(100);
+
 		const body = (await res.json()) as {
 			data: { capabilities: { hardwareAcceleration: string } };
 		};
