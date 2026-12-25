@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 import * as env from '$app/env/private';
 import { json, type RequestHandler } from '@sveltejs/kit';
+import { existsSync } from 'node:fs';
 import { dirname, isAbsolute, relative, resolve } from 'node:path';
 
 import { isResponse, localApiError, requireLocalControlPlane } from '../../_control-plane';
@@ -164,15 +165,18 @@ export const POST: RequestHandler = async (event) => {
 					? runtime.MEDIA_STUDIO_FFPROBE_PATH
 					: undefined,
 			fontFile: resolve(
-				typeof runtime.MEDIA_STUDIO_FONT_DIR === 'string' && runtime.MEDIA_STUDIO_FONT_DIR.trim()
-					? runtime.MEDIA_STUDIO_FONT_DIR.trim()
-					: typeof (runtime as Record<string, unknown>).MEDIA_STUDIO_RUNTIME_ROOT === 'string' &&
-						  String((runtime as Record<string, unknown>).MEDIA_STUDIO_RUNTIME_ROOT).trim()
-						? resolve(
-								String((runtime as Record<string, unknown>).MEDIA_STUDIO_RUNTIME_ROOT).trim(),
-								'static/fonts'
-							)
-						: resolve(process.cwd(), 'static/fonts'),
+				(() => {
+					if (typeof runtime.MEDIA_STUDIO_FONT_DIR === 'string' && runtime.MEDIA_STUDIO_FONT_DIR.trim()) {
+						return runtime.MEDIA_STUDIO_FONT_DIR.trim();
+					}
+					const rawRuntimeRoot = (runtime as Record<string, unknown>).MEDIA_STUDIO_RUNTIME_ROOT;
+					const runtimeRoot = typeof rawRuntimeRoot === 'string' ? rawRuntimeRoot.trim() : '';
+					if (runtimeRoot) {
+						const clientFonts = resolve(runtimeRoot, 'build/client/fonts');
+						return existsSync(clientFonts) ? clientFonts : resolve(runtimeRoot, 'static/fonts');
+					}
+					return resolve(process.cwd(), 'static/fonts');
+				})(),
 				'inter-700-normal.ttf'
 			),
 			timeoutMs: 21_600_000,

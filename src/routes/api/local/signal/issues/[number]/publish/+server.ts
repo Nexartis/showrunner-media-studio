@@ -3,8 +3,8 @@
 
 import { json } from '@sveltejs/kit';
 import { spawn } from 'node:child_process';
-import { existsSync } from 'node:fs';
-import { resolve, sep } from 'node:path';
+import { realpathSync, statSync } from 'node:fs';
+import { dirname, resolve, sep } from 'node:path';
 import type { RequestHandler } from './$types';
 import { getIssueWorkspace, publishIssue, SignalCoreError } from '@nexartis/signal-core';
 import { getEmbeddedSignalRuntime } from '$lib/server/signal-runtime';
@@ -12,10 +12,20 @@ import { isResponse, localApiError, requireLocalControlPlane } from '../../../..
 
 const NO_STORE = { 'cache-control': 'no-store' } as const;
 
-function openPathInOs(targetPath: string): void {
-	const cmd = process.platform === 'darwin' ? 'open' : process.platform === 'win32' ? 'cmd' : 'xdg-open';
-	const args = process.platform === 'win32' ? ['/c', 'start', '', targetPath] : [targetPath];
+function hasAppBundleSegment(filePath: string): boolean {
+	return filePath.split(/[/\\]+/u).some((segment) => segment.toLowerCase().endsWith('.app'));
+}
+
+function openPathInOs(targetDir: string): void {
+	const cmd =
+		process.platform === 'darwin'
+			? 'open'
+			: process.platform === 'win32'
+				? 'explorer'
+				: 'xdg-open';
+	const args = process.platform === 'darwin' ? ['-a', 'Finder', targetDir] : [targetDir];
 	const child = spawn(cmd, args, { detached: true, stdio: 'ignore' });
+	child.on('error', () => {});
 	child.unref();
 }
 
@@ -39,17 +49,35 @@ export const POST: RequestHandler = async (event) => {
 	const action = typeof body.action === 'string' ? body.action.trim() : 'publish';
 
 	if (action === 'open_bundle') {
-		const target = typeof body.path === 'string' ? resolve(body.path) : '';
+		const rawPath = typeof body.path === 'string' ? body.path.trim() : '';
+		const target = rawPath ? resolve(rawPath) : '';
 		const allowedRoot = resolve(runtime.workspaceRoot, 'publications');
-		if (
-			!target ||
-			(target !== allowedRoot && !target.startsWith(`${allowedRoot}${sep}`)) ||
-			!existsSync(target)
-		) {
+		if (!target) {
 			return localApiError('bundle_path_invalid', 400, 'Publication artifact path is invalid or missing.');
 		}
-		openPathInOs(target);
-		return json({ ok: true, opened: target }, { headers: NO_STORE });
+		let realRoot: string;
+		let realTarget: string;
+		let targetDir: string;
+		try {
+			realRoot = realpathSync(allowedRoot);
+			realTarget = realpathSync(target);
+			if (realTarget !== realRoot && !realTarget.startsWith(`${realRoot}${sep}`)) {
+				return localApiError('bundle_path_invalid', 400, 'Publication artifact path is invalid or missing.');
+			}
+			const st = statSync(realTarget);
+			targetDir = st.isDirectory() ? realTarget : dirname(realTarget);
+			if (
+				(targetDir !== realRoot && !targetDir.startsWith(`${realRoot}${sep}`)) ||
+				hasAppBundleSegment(realTarget) ||
+				hasAppBundleSegment(targetDir)
+			) {
+				return localApiError('bundle_path_invalid', 400, 'Publication artifact path is invalid or missing.');
+			}
+		} catch {
+			return localApiError('bundle_path_invalid', 400, 'Publication artifact path is invalid or missing.');
+		}
+		openPathInOs(targetDir);
+		return json({ ok: true, opened: targetDir }, { headers: NO_STORE });
 	}
 
 	try {

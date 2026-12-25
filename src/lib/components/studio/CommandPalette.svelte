@@ -449,21 +449,39 @@
 <style>
 	.command-palette {
 		width: min(42rem, calc(100vw - 2rem));
+		max-height: calc(100dvh - 1rem);
+		display: flex;
+		flex-direction: column;
 		padding: 0;
 		border: 1px solid var(--color-border-glass-strong);
 		border-radius: var(--radius-2xl);
-		background: var(--color-surface-glass-strong);
-		backdrop-filter: blur(20px);
-		-webkit-backdrop-filter: blur(20px);
+		background: var(--color-surface-card);
 		color: var(--color-text-primary);
 		box-shadow: var(--shadow-dock);
+		overflow: hidden;
+	}
+	.command-palette:not([open]) {
+		display: none;
 	}
 	.command-palette::backdrop {
 		background: var(--color-surface-scrim);
-		backdrop-filter: blur(6px);
+	}
+	@media (prefers-reduced-transparency: no-preference) {
+		.command-palette {
+			background: var(--color-surface-glass-strong);
+			backdrop-filter: blur(10px);
+			-webkit-backdrop-filter: blur(10px);
+		}
+		.command-palette::backdrop {
+			backdrop-filter: blur(6px);
+		}
 	}
 	.palette-shell {
-		display: grid;
+		display: flex;
+		flex-direction: column;
+		flex: 1 1 auto;
+		min-height: 0;
+		overflow: hidden;
 	}
 	.palette-search {
 		display: grid;
@@ -472,6 +490,7 @@
 		gap: 0.5rem;
 		padding: 0.7rem 0.85rem;
 		border-bottom: 1px solid var(--color-border-subtle);
+		flex-shrink: 0;
 	}
 	.search-mark,
 	.close,
@@ -504,7 +523,9 @@
 		color: var(--color-text-muted);
 	}
 	.palette-actions {
-		max-height: min(28rem, 62vh);
+		flex: 1;
+		min-height: 0;
+		max-height: min(28rem, 62dvh);
 		overflow: auto;
 		margin: 0;
 		padding: 0.45rem;
@@ -598,5 +619,6 @@
 		margin: 0;
 		padding: 0.5rem 0.75rem;
 		border-top: 1px solid var(--color-border-subtle);
+		flex-shrink: 0;
 	}
 </style>

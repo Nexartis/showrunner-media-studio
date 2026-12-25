@@ -10,6 +10,15 @@ export interface StudioAttachResult {
 
 export const STUDIO_SERVICE_ID = "musicvideoshow-media-studio";
 
+export const DEFAULT_STUDIO_PORTS = [
+  5191,
+  5176,
+  5173,
+  5276,
+  4173,
+  4176,
+] as const;
+
 export async function probeHttpOrigin(
   origin: string,
   timeoutMs = 2000,
@@ -61,35 +70,54 @@ export async function probeHttpOrigin(
   }
 }
 
-async function localStudioOrigins(workspaceRoot?: string, strict = false): Promise<string[]> {
-  const candidates: string[] = [];
-  // Discover from .ozzydev/ports.json if workspace provided
-  if (workspaceRoot) {
-    try {
-      const portsPath = join(workspaceRoot, ".ozzydev", "ports.json");
-      const text = await Deno.readTextFile(portsPath);
-      const data = JSON.parse(text);
-      if (data.ports?.roles?.["media-studio"]) {
-        candidates.push(`http://127.0.0.1:${data.ports.roles["media-studio"]}`);
-      }
-    } catch (error) {
-      if (strict && !(error instanceof Deno.errors.NotFound)) throw error;
-      // Discovery normally tolerates missing/unreadable ports.json.
+export async function resolveOzzyStudioPort(
+  workspaceRoot?: string,
+  strict = false,
+): Promise<number | null> {
+  if (!workspaceRoot) return null;
+  try {
+    const portsPath = join(workspaceRoot, ".ozzydev", "ports.json");
+    const text = await Deno.readTextFile(portsPath);
+    const data = JSON.parse(text);
+    const raw = data?.ports?.roles?.["media-studio"];
+    const parsed = typeof raw === "number" ? raw : Number.parseInt(String(raw ?? ""), 10);
+    if (Number.isSafeInteger(parsed) && parsed >= 1 && parsed <= 65535) {
+      return parsed;
     }
+  } catch (error) {
+    if (strict && !(error instanceof Deno.errors.NotFound)) throw error;
+    // Discovery normally tolerates missing/unreadable ports.json.
+  }
+  return null;
+}
+
+export async function resolveAllowedStudioPorts(
+  workspaceRoot?: string,
+): Promise<string[]> {
+  const ports = new Set<string>();
+  const ozzyPort = await resolveOzzyStudioPort(workspaceRoot, false);
+  if (ozzyPort !== null) ports.add(String(ozzyPort));
+  for (const port of DEFAULT_STUDIO_PORTS) {
+    ports.add(String(port));
+  }
+  return [...ports];
+}
+
+async function localStudioOrigins(workspaceRoot?: string, strict = false): Promise<string[]> {
+  const candidates = new Set<string>();
+  const ozzyPort = await resolveOzzyStudioPort(workspaceRoot, strict);
+  if (ozzyPort !== null) {
+    candidates.add(`http://127.0.0.1:${ozzyPort}`);
   }
 
-  // Standard Vite / SvelteKit dev & preview defaults
-  candidates.push("http://127.0.0.1:5276");
-  candidates.push("http://127.0.0.1:5173");
-  candidates.push("http://127.0.0.1:5176");
-  // The bundled Studio runtime (Contents/Resources/StudioRuntime) binds here.
-  candidates.push("http://127.0.0.1:5191");
-  candidates.push("http://127.0.0.1:4173");
-  candidates.push("http://127.0.0.1:4176");
-  candidates.push("http://localhost:5173");
-  candidates.push("http://localhost:5176");
+  // Known local Studio ports (bundled StudioRuntime 5191 + standard Vite/SvelteKit dev/preview defaults)
+  for (const port of DEFAULT_STUDIO_PORTS) {
+    candidates.add(`http://127.0.0.1:${port}`);
+  }
+  candidates.add("http://localhost:5173");
+  candidates.add("http://localhost:5176");
 
-  return candidates;
+  return [...candidates];
 }
 
 // In disabled mode never contact a prior Studio over HTTP, even to discover it:

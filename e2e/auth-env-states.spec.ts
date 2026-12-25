@@ -381,23 +381,24 @@ test.describe('environment + Showrunner auth states', () => {
 		const rail = page.getByRole('complementary', { name: 'Studio navigation rail' });
 		const toggle = rail.getByTestId('sidebar-toggle-button');
 		await expect(toggle).toHaveCount(1);
+		await expect(toggle).toHaveAccessibleName('Collapse navigation rail');
+		await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+		await toggle.press('Enter');
 		await expect(toggle).toHaveAccessibleName('Expand navigation rail');
 		await expect(toggle).toHaveAttribute('aria-expanded', 'false');
-		await toggle.press('Enter');
+		await expect(toggle).toBeFocused();
+		await expect(rail).toHaveAttribute('data-sidebar-state', 'collapsed');
+
+		await page.reload();
+		await expect(page.locator('#studio-boot')).toHaveCount(0, { timeout: 15_000 });
+		await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+		await toggle.press('Space');
 		await expect(toggle).toHaveAccessibleName('Collapse navigation rail');
 		await expect(toggle).toHaveAttribute('aria-expanded', 'true');
 		await expect(toggle).toBeFocused();
-		await expect(rail).toHaveAttribute('data-sidebar-state', 'expanded');
-
-		await page.reload();
-		await expect(toggle).toHaveAttribute('aria-expanded', 'true');
-		await toggle.press('Space');
-		await expect(toggle).toHaveAccessibleName('Expand navigation rail');
-		await expect(toggle).toHaveAttribute('aria-expanded', 'false');
-		await expect(toggle).toBeFocused();
 		await page.reload();
 		await expect(page.locator('#studio-boot')).toHaveCount(0, { timeout: 15_000 });
-		await expect(rail).toHaveAttribute('data-sidebar-state', 'collapsed');
+		await expect(rail).toHaveAttribute('data-sidebar-state', 'expanded');
 		expect(changes).toEqual([]);
 	});
 

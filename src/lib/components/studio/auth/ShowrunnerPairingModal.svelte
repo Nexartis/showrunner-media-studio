@@ -90,7 +90,13 @@
 				<p class="pair-eyebrow">1-Click AEAD Pairing</p>
 				<h2 id="showrunner-pair-title">Connect Showrunner Cubi v2</h2>
 			</div>
-			<button type="button" class="pair-close" onclick={onClose} aria-label="Cancel pairing">
+			<button
+				type="button"
+				class="pair-close"
+				onclick={onClose}
+				disabled={busy}
+				aria-label="Cancel pairing"
+			>
 				✕
 			</button>
 		</div>
@@ -137,17 +143,30 @@
 <style>
 	.pair-modal {
 		width: min(500px, calc(100vw - 32px));
+		max-height: min(92dvh, 42rem);
+		display: flex;
+		flex-direction: column;
 		border: 1px solid var(--color-border-strong);
 		border-radius: var(--radius-lg);
-		background: var(--color-surface-elevated);
+		background: var(--color-surface-card);
 		color: var(--color-text-primary);
 		padding: 0;
 		box-shadow: var(--shadow-lg);
+		overflow: hidden;
+	}
+
+	.pair-modal:not([open]) {
+		display: none;
 	}
 
 	.pair-modal::backdrop {
-		background: var(--color-surface-overlay);
-		backdrop-filter: blur(4px);
+		background: var(--color-surface-scrim);
+	}
+
+	@media (prefers-reduced-transparency: no-preference) {
+		.pair-modal::backdrop {
+			backdrop-filter: blur(4px);
+		}
 	}
 
 	.pair-head {
@@ -157,6 +176,7 @@
 		gap: var(--space-3);
 		padding: var(--space-4) var(--space-5) var(--space-3);
 		border-bottom: 1px solid var(--color-border-subtle);
+		flex-shrink: 0;
 	}
 
 	.pair-eyebrow {
@@ -190,6 +210,9 @@
 	}
 
 	.pair-body {
+		flex: 1 1 auto;
+		min-height: 0;
+		overflow-y: auto;
 		padding: var(--space-4) var(--space-5);
 		display: flex;
 		flex-direction: column;
@@ -246,6 +269,7 @@
 		gap: var(--space-2);
 		padding: var(--space-3) var(--space-5) var(--space-4);
 		border-top: 1px solid var(--color-border-subtle);
+		flex-shrink: 0;
 	}
 
 	.btn-primary,

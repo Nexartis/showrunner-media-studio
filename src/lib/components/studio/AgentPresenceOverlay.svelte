@@ -147,10 +147,12 @@
 		</div>
 	</div>
 {/if}
-<div class="sr-only" role="status" aria-live="polite" aria-atomic="true">
-	{#if cursor?.visible}
-		{cursor.agentLabel}: {cursor.caption}
-	{/if}
+<div class="sr-only" role="region" aria-label="Agent presence status">
+	<span role="status" aria-live="polite" aria-atomic="true">
+		{#if cursor?.visible}
+			{cursor.agentLabel}: {cursor.caption}
+		{/if}
+	</span>
 </div>
 
 <style>
@@ -207,9 +209,7 @@
 		padding: 4px 10px;
 		border-radius: var(--radius-full);
 		border: 1px solid var(--color-border-glass-strong);
-		background: var(--color-surface-glass);
-		backdrop-filter: blur(16px);
-		-webkit-backdrop-filter: blur(16px);
+		background: var(--color-surface-card);
 		color: var(--color-text-primary);
 		font-family: var(--font-sans);
 		font-size: var(--text-2xs);

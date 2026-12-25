@@ -9,6 +9,17 @@ import type { RequestHandler } from './$types';
 import { getEmbeddedSignalRuntime } from '$lib/server/signal-runtime';
 import { isResponse, localApiError, requireLocalControlPlane } from '../../../_control-plane';
 
+const SAFE_INLINE_MEDIA_MIMES = new Set([
+	'image/jpeg',
+	'image/png',
+	'image/webp',
+	'image/gif',
+	'video/mp4',
+	'video/webm',
+	'audio/mpeg',
+	'audio/wav'
+]);
+
 export const GET: RequestHandler = async (event) => {
 	const context = requireLocalControlPlane(event);
 	if (isResponse(context)) return context;
@@ -40,13 +51,21 @@ export const GET: RequestHandler = async (event) => {
 		const nodeStream = handle.createReadStream({ start: 0, autoClose: true });
 		handedOff = true;
 		const webStream = Readable.toWeb(nodeStream) as unknown as ReadableStream;
+		const normalizedMime = (row.mime || '').split(';')[0]?.trim().toLowerCase() ?? '';
+		const isSafeInline = SAFE_INLINE_MEDIA_MIMES.has(normalizedMime);
+		const headers: Record<string, string> = {
+			'content-type': isSafeInline ? normalizedMime : 'application/octet-stream',
+			'content-length': String(stat.size),
+			'cache-control': 'private, max-age=3600',
+			'content-security-policy': "default-src 'none'; sandbox",
+			'x-content-type-options': 'nosniff'
+		};
+		if (!isSafeInline) {
+			headers['content-disposition'] = 'attachment';
+		}
 		return new Response(webStream, {
 			status: 200,
-			headers: {
-				'content-type': row.mime || 'image/jpeg',
-				'content-length': String(stat.size),
-				'cache-control': 'private, max-age=3600'
-			}
+			headers
 		});
 	} catch {
 		return localApiError('media_file_missing', 404, 'Media file missing on disk.');

@@ -11,6 +11,7 @@ import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { promisify } from 'node:util';
 import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { cpus } from 'node:os';
 import { dirname, join, basename, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { acquireProductionLock } from './dj-sets-render-cache.mts';
@@ -40,6 +41,81 @@ function arg(name: string): string | undefined {
 const FFMPEG_BIN = process.env.MEDIA_STUDIO_FFMPEG_PATH?.trim() || 'ffmpeg';
 const FFPROBE_BIN = process.env.MEDIA_STUDIO_FFPROBE_PATH?.trim() || 'ffprobe';
 
+function resolveFfmpegThreads(): number | null {
+	const raw = process.env.MEDIA_STUDIO_FFMPEG_THREADS?.trim();
+	if (raw) {
+		const parsed = Number.parseInt(raw, 10);
+		if (Number.isSafeInteger(parsed) && parsed >= 1 && parsed <= 64) return parsed;
+	}
+	if (process.platform === 'linux') {
+		return Math.max(2, Math.min(8, cpus().length - 2));
+	}
+	return null;
+}
+
+const FFMPEG_THREADS = resolveFfmpegThreads();
+const FFMPEG_THREAD_ARGS = FFMPEG_THREADS !== null ? ['-threads', String(FFMPEG_THREADS)] : [];
+const REENCODE_ENCODER = process.env.DJ_SETS_VIDEO_ENCODER?.trim() || 'libx264';
+const HARDWARE_ENCODER_FALLBACK_RE =
+	/(h264_vaapi|vaapi|vaInitialize|Failed to initialise VAAPI|h264_nvenc|nvenc|Cannot load libcuda|No NVENC capable devices|OpenEncodeSessionEx failed|h264_videotoolbox|videotoolbox|vtenc|cannot create compression session)/i;
+
+function isHardwareEncoderFailure(error: unknown): boolean {
+	const err = error as { stderr?: string; message?: string } | null;
+	return HARDWARE_ENCODER_FALLBACK_RE.test(`${err?.stderr ?? ''} ${err?.message ?? ''}`);
+}
+
+function buildMasterVideoArgs(videoMode: 'copy' | 'reencode', encoder: string): {
+	preInputArgs: string[];
+	videoArgs: string[];
+} {
+	if (videoMode !== 'reencode') {
+		return { preInputArgs: [], videoArgs: ['-c:v', 'copy'] };
+	}
+	if (encoder === 'h264_vaapi') {
+		return {
+			preInputArgs: [
+				'-vaapi_device',
+				process.env.MEDIA_STUDIO_VAAPI_DEVICE?.trim() || '/dev/dri/renderD128'
+			],
+			videoArgs: [
+				...FFMPEG_THREAD_ARGS,
+				'-vf',
+				'format=nv12,hwupload',
+				'-c:v',
+				'h264_vaapi',
+				'-b:v',
+				'18M'
+			]
+		};
+	}
+	if (encoder === 'h264_nvenc') {
+		return {
+			preInputArgs: [],
+			videoArgs: [
+				...FFMPEG_THREAD_ARGS,
+				'-c:v',
+				'h264_nvenc',
+				'-preset',
+				'p4',
+				'-b:v',
+				'18M',
+				'-pix_fmt',
+				'yuv420p'
+			]
+		};
+	}
+	if (encoder === 'h264_videotoolbox') {
+		return {
+			preInputArgs: [],
+			videoArgs: [...FFMPEG_THREAD_ARGS, '-c:v', 'h264_videotoolbox', '-b:v', '18M', '-pix_fmt', 'yuv420p']
+		};
+	}
+	return {
+		preInputArgs: [],
+		videoArgs: [...FFMPEG_THREAD_ARGS, '-c:v', 'libx264', '-crf', '18', '-preset', 'slow', '-pix_fmt', 'yuv420p']
+	};
+}
+
 async function measureLoudness(input: string, target: { I: number; TP: number; LRA: number }) {
 	const { stderr } = await run(
 		FFMPEG_BIN,
@@ -54,6 +130,7 @@ async function measureLoudness(input: string, target: { I: number; TP: number; L
 			'-vn',
 			'-sn',
 			'-dn',
+			...FFMPEG_THREAD_ARGS,
 			'-af',
 			`loudnorm=I=${target.I}:TP=${target.TP}:LRA=${target.LRA}:print_format=json`,
 			'-f',
@@ -154,10 +231,6 @@ async function masterOne(
 	}
 	// Keep headroom for peaks reconstructed by the AAC encoder.
 	const baseTpHeadroom = targetName === 'publication' ? -3 : target.TP - 0.6;
-	const videoArgs =
-		videoMode === 'reencode'
-			? ['-c:v', 'libx264', '-crf', '18', '-preset', 'slow', '-pix_fmt', 'yuv420p']
-			: ['-c:v', 'copy'];
 	const temporary = join(dirname(output), `.${basename(output)}.partial.mp4`);
 	const audioFormat = `aresample=${rate},apad,atrim=end_sample=${samples},asetpts=N/SR/TB`;
 	const attempts: Array<{ tp: number; useLimiter: boolean }> = [
@@ -190,11 +263,12 @@ async function masterOne(
 				`loudnorm=I=${target.I}:TP=${analysisTarget.TP}:LRA=${target.LRA}` +
 				`:measured_I=${m.input_i}:measured_TP=${m.input_tp}:measured_LRA=${m.input_lra}` +
 				`:measured_thresh=${m.input_thresh}:offset=${m.target_offset}:linear=true${limiter},${audioFormat}`;
-			await run(
-				FFMPEG_BIN,
-				[
+			const buildEncodeCmd = (activeEncoder: string) => {
+				const { preInputArgs, videoArgs } = buildMasterVideoArgs(videoMode, activeEncoder);
+				return [
 					'-nostdin',
 					'-y',
+					...preInputArgs,
 					'-i',
 					input,
 					...(sound === input ? [] : ['-i', sound]),
@@ -202,6 +276,7 @@ async function masterOne(
 					'0:v:0',
 					'-map',
 					sound === input ? '0:a:0' : '1:a:0',
+					...(videoMode === 'copy' ? FFMPEG_THREAD_ARGS : []),
 					'-af',
 					af,
 					...videoArgs,
@@ -232,9 +307,28 @@ async function masterOne(
 					'-metadata',
 					`title=${title}`,
 					temporary
-				],
-				{ maxBuffer: 128 * 1024 * 1024 }
-			);
+				];
+			};
+			try {
+				await run(FFMPEG_BIN, buildEncodeCmd(REENCODE_ENCODER), {
+					maxBuffer: 128 * 1024 * 1024
+				});
+			} catch (error) {
+				if (
+					videoMode === 'reencode' &&
+					REENCODE_ENCODER !== 'libx264' &&
+					isHardwareEncoderFailure(error)
+				) {
+					console.warn(
+						`[dj-sets-master] hardware encoder ${REENCODE_ENCODER} failed; falling back to libx264`
+					);
+					await run(FFMPEG_BIN, buildEncodeCmd('libx264'), {
+						maxBuffer: 128 * 1024 * 1024
+					});
+				} else {
+					throw error;
+				}
+			}
 			[streams, verified] = await Promise.all([
 				readStreams(temporary),
 				measureLoudness(temporary, target)

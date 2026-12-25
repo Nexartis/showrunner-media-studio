@@ -8,14 +8,14 @@
 # Produces a self-contained portable archive containing:
 #   - Compiled Deno Desktop native binary (`bin/Showrunner-MediaStudio`)
 #   - Wayland/Hyprland/Omarchy launcher wrapper (`bin/showrunner-studio`)
-#   - Self-contained `StudioRuntime/` (adapter-node server + host `node` binary
-#     + Linux native addons `better-sqlite3` & `sharp` + `static/fonts` +
-#     `static/assets` + bundled esbuild show-compiler workers)
-#   - XDG `.desktop` entry (`StartupWMClass=Showrunner-MediaStudio`,
+#   - Self-contained `StudioRuntime/` (adapter-node server + portable `node` binary
+#     + Linux native addons `better-sqlite3`, `sharp`, `onnxruntime-node` +
+#     `build/client/fonts` + bundled esbuild show-compiler workers)
+#   - XDG `.desktop` entry (`StartupWMClass=com.deno.desktop.showrunner-mediastudio`,
 #     `x-scheme-handler/showrunner;x-scheme-handler/aimvs;`)
-#   - `hicolor` application icon
-#   - Standalone `install.sh` / `uninstall.sh` (zero repo or pnpm dependency)
-#   - Arch Linux / Omarchy `PKGBUILD` recipe for `makepkg -si`
+#   - Multi-size `hicolor` application icons (48x48, 128x128, 256x256, 512x512, 1024x1024)
+#   - Standalone atomic `install.sh` / `uninstall.sh` (zero repo or pnpm dependency)
+#   - Arch Linux / Omarchy `PKGBUILD` recipe for `makepkg -si` (`options=('!strip' '!debug')`)
 #   - Machine-readable SHA-256 distribution receipt (plus optional minisign sig)
 #
 # usage: desktop/package/build-linux.sh [--plan]
@@ -57,10 +57,16 @@ case "${HOST_ARCH}" in
 	*) ARCH="${HOST_ARCH}" ;;
 esac
 
+BUILD_TASK="build:linux"
+if [ "${ARCH}" = "aarch64" ]; then
+	BUILD_TASK="build:linux:arm64"
+fi
+
 BUNDLE_BASE="${APP_NAME}-${VERSION}-linux-${ARCH}"
 TARBALL="${DIST_DIR}/${BUNDLE_BASE}.tar.gz"
 PKGBUILD_OUT="${DIST_DIR}/PKGBUILD"
 RECEIPT="${DIST_DIR}/${BUNDLE_BASE}.receipt.json"
+STAGE_BASE="${NEXARTIS_BUILD_TMP:-${DIST_DIR}/.stage}"
 
 deno_status="absent"; command -v deno >/dev/null 2>&1 && deno_status="present"
 node_status="absent"; command -v node >/dev/null 2>&1 && node_status="present"
@@ -71,19 +77,20 @@ minisign_status="absent"; command -v minisign >/dev/null 2>&1 && minisign_status
 cat <<PLAN
 build-linux plan (${APP_NAME} ${VERSION} · Linux / Omarchy ${ARCH})
   host             ${HOST_OS} (${HOST_ARCH})
-  deno             [${deno_status}]
+  deno             [${deno_status}] (task: ${BUILD_TASK})
   node             [${node_status}]
   tar              [${tar_status}]
   ffmpeg           [${ffmpeg_status}]
   minisign         [${minisign_status}] (MINISIGN_SECRET_KEY=$([ -n "${MINISIGN_SECRET_KEY:-}" ] && printf 'set' || printf 'UNSET'))
+  stage base       ${STAGE_BASE}
   tarball          ${TARBALL}
   arch pkgbuild    ${PKGBUILD_OUT}
   receipt          ${RECEIPT}
 
-  1. node scripts/build-icons.mjs                  (application icons)
-  2. node scripts/desktop-runtime.mjs --verify     (self-contained StudioRuntime + native addons + fonts + assets + workers)
-  3. deno task --config desktop/deno.json build:linux
-  4. stage self-contained bundle (bin/, StudioRuntime/, node, .desktop, hicolor icon, install.sh, uninstall.sh)
+  1. node scripts/build-icons.mjs                  (application icons + multi-size hicolor set)
+  2. node scripts/desktop-runtime.mjs --verify     (self-contained StudioRuntime + native addons + workers)
+  3. deno task --config desktop/deno.json ${BUILD_TASK}
+  4. stage self-contained bundle (bin/, StudioRuntime/, portable node, .desktop, multi-size hicolor icons, atomic install.sh, uninstall.sh)
   5. create ${TARBALL} and Arch/Omarchy ${PKGBUILD_OUT}
   6. optional minisign signature when MINISIGN_SECRET_KEY is set
   7. write sha256 + machine-readable receipt ${RECEIPT}
@@ -116,10 +123,12 @@ RUNTIME_SRC="${SCRIPT_DIR}/runtime"
 
 printf '\n== Step 3/5: Compiling native Deno Desktop Linux binary ==\n'
 rm -rf "${DESKTOP_DIR}/${APP_NAME}"
-PAGE_SIZE="$(getconf PAGESIZE 2>/dev/null || echo 4096)"
-if [ "${ARCH}" = "aarch64" ] && [ "${PAGE_SIZE}" -gt 4096 ]; then
-	echo "[build-linux] Detected ${PAGE_SIZE}-byte ARM64 pages; compiling Deno Desktop with --engine quickjs"
-	(cd "${DESKTOP_DIR}" && deno desktop --backend webview --engine quickjs --no-check -o "${APP_NAME}" --allow-net --allow-read --allow-write --allow-env --allow-run main.ts)
+if [ "${ARCH}" = "aarch64" ]; then
+	# Always compile ARM64 Linux binaries with --engine quickjs regardless of
+	# builder page size (4 KB CI runners vs 16 KB Apple Silicon Omarchy/Asahi
+	# hosts) so V8 4 KB allocator assumptions never segfault at launch.
+	echo "[build-linux] Compiling ARM64 Linux Deno Desktop with --engine quickjs (16 KB-page safe)"
+	(cd "${DESKTOP_DIR}" && deno task build:linux:arm64)
 else
 	(cd "${DESKTOP_DIR}" && deno task build:linux)
 fi
@@ -127,19 +136,23 @@ fi
 	refuse "ms_linux_binary_absent" "expected compiled binary/bundle not found: ${DESKTOP_DIR}/${APP_NAME}"
 
 printf '\n== Step 4/5: Staging self-contained Linux / Omarchy bundle ==\n'
-STAGE_PARENT="$(mktemp -d)"
+mkdir -p "${STAGE_BASE}"
+STAGE_PARENT="$(mktemp -d "${STAGE_BASE}/build-linux.XXXXXX")"
 trap 'rm -rf "${STAGE_PARENT}"' EXIT
 STAGE="${STAGE_PARENT}/${BUNDLE_BASE}"
 mkdir -p \
 	"${STAGE}/bin" \
 	"${STAGE}/share/applications" \
-	"${STAGE}/share/icons/hicolor/1024x1024/apps"
+	"${STAGE}/share/icons/hicolor"
 
 if [ -d "${DESKTOP_DIR}/${APP_NAME}" ]; then
 	cp -a "${DESKTOP_DIR}/${APP_NAME}/." "${STAGE}/bin/"
 else
 	cp "${DESKTOP_DIR}/${APP_NAME}" "${STAGE}/bin/${APP_NAME}"
 fi
+# Remove any stray Deno-generated desktop entry from bin/ so only our canonical
+# XDG entry is shipped.
+rm -f "${STAGE}/bin"/com.deno.desktop.*.desktop
 chmod 755 "${STAGE}/bin/${APP_NAME}"
 
 cp -a "${RUNTIME_SRC}" "${STAGE}/StudioRuntime"
@@ -151,9 +164,9 @@ for doc in LICENSE NOTICE README.md; do
 	fi
 done
 
-if [ -f "${REPO_DIR}/static/assets/app-icon-1024.png" ]; then
-	cp "${REPO_DIR}/static/assets/app-icon-1024.png" "${STAGE}/share/icons/hicolor/1024x1024/apps/${SLUG}.png"
-fi
+node "${REPO_DIR}/scripts/build-icons.mjs" \
+	--linux-hicolor "${STAGE}/share/icons/hicolor" \
+	--slug "${SLUG}"
 
 # Launcher wrapper supporting Wayland / Hyprland / Omarchy and protocol URLs
 cat <<'LAUNCHER' > "${STAGE}/bin/showrunner-studio"
@@ -165,57 +178,216 @@ SELF_PATH="$(readlink -f "${BASH_SOURCE[0]}")"
 BIN_DIR="$(cd "$(dirname "${SELF_PATH}")" && pwd)"
 ROOT_DIR="$(cd "${BIN_DIR}/.." && pwd)"
 APP_BIN="${BIN_DIR}/Showrunner-MediaStudio"
+RUNTIME_DIR="${ROOT_DIR}/StudioRuntime"
+RUNTIME_NODE="${RUNTIME_DIR}/node"
+RUNTIME_ENTRY="${RUNTIME_DIR}/build/index.js"
+XDG_DATA="${XDG_DATA_HOME:-${HOME}/.local/share}"
+ENV_FILE="${XDG_CONFIG_HOME:-${HOME}/.config}/showrunner-media-studio/env"
+
+if [ -f "${ENV_FILE}" ] && [ ! -L "${ENV_FILE}" ] && [ -O "${ENV_FILE}" ]; then
+	while IFS= read -r line || [ -n "${line}" ]; do
+		line="${line#"${line%%[![:space:]]*}"}"
+		[ -z "${line}" ] && continue
+		[[ "${line}" == \#* ]] && continue
+		if [[ "${line}" =~ ^export[[:space:]]+(.+)$ ]]; then
+			line="${BASH_REMATCH[1]}"
+		fi
+		[[ "${line}" == *=* ]] || continue
+		key="${line%%=*}"
+		val="${line#*=}"
+		key="${key#"${key%%[![:space:]]*}"}"
+		key="${key%"${key##*[![:space:]]}"}"
+		val="${val#"${val%%[![:space:]]*}"}"
+		val="${val%"${val##*[![:space:]]}"}"
+		if [ "${#val}" -ge 2 ] && [[ "${val}" == \'*\' ]]; then
+			val="${val:1:${#val}-2}"
+		elif [ "${#val}" -ge 2 ] && [[ "${val}" == \"*\" ]]; then
+			val="${val:1:${#val}-2}"
+		fi
+		[ -n "${val}" ] || continue
+		case "${key}" in
+			SHOWRUNNER_BASE_URL|SHOWRUNNER_ALLOWED_ORIGINS|MEDIA_STUDIO_DATA_DIR|MEDIA_STUDIO_INTAKE_ROOT|MEDIA_STUDIO_ARTIFACT_ROOT|MEDIA_STUDIO_VAAPI_DEVICE|MEDIA_STUDIO_FFMPEG_THREADS|MEDIA_STUDIO_DISABLE_AUTOPILOT|DJ_SETS_VIDEO_ENCODER|LIBVA_DRIVER_NAME|LIBVA_DRIVERS_PATH|WEBKIT_DISABLE_DMABUF_RENDERER|WEBKIT_DISABLE_COMPOSITING_MODE)
+				if [ -z "${!key:-}" ]; then
+					export "${key}=${val}"
+				fi
+				;;
+		esac
+	done < "${ENV_FILE}"
+fi
+
+DATA_DIR="${MEDIA_STUDIO_DATA_DIR:-${XDG_DATA}/showrunner-mediastudio/data}"
+LOCK_FILE="${DATA_DIR}/media-studio-desktop.lock.json"
+
+is_owned_pid() {
+	local pid="$1"
+	[[ "${pid}" =~ ^[0-9]+$ ]] || return 1
+	[ "${pid}" -gt 1 ] || return 1
+	[ "${pid}" -ne "$$" ] || return 1
+	[ -d "/proc/${pid}" ] || return 1
+	[ -O "/proc/${pid}" ] || return 1
+	local exe exe_base cmdline argv0
+	exe="$(readlink "/proc/${pid}/exe" 2>/dev/null || true)"
+	exe="${exe% (deleted)}"
+	if [ "${exe}" = "${APP_BIN}" ] || [ "${exe}" = "${RUNTIME_NODE}" ]; then
+		return 0
+	fi
+	cmdline="$(tr '\0' '\n' < "/proc/${pid}/cmdline" 2>/dev/null || true)"
+	argv0="$(head -n1 <<<"${cmdline}")"
+	if [ "${argv0}" = "${APP_BIN}" ]; then
+		return 0
+	fi
+	exe_base="${exe##*/}"
+	if [[ "${exe_base}" == "node" || "${exe_base}" =~ ^node[0-9]+$ ]]; then
+		if grep -Fxq "${RUNTIME_ENTRY}" <<<"${cmdline}"; then
+			return 0
+		fi
+	fi
+	return 1
+}
+
+stop_owned_processes() {
+	local -a pids=()
+	local seen=" "
+	if [ -f "${LOCK_FILE}" ]; then
+		local lock_pid
+		lock_pid="$(sed -nE 's/.*"pid"[[:space:]]*:[[:space:]]*([0-9]+).*/\1/p' "${LOCK_FILE}" | head -n1 || true)"
+		if [ -n "${lock_pid}" ] && is_owned_pid "${lock_pid}"; then
+			pids+=("${lock_pid}")
+			seen="${seen}${lock_pid} "
+		fi
+	fi
+	local proc_dir p
+	for proc_dir in /proc/[0-9]*; do
+		p="${proc_dir#/proc/}"
+		case "${seen}" in
+			*" ${p} "*) continue ;;
+		esac
+		if is_owned_pid "${p}"; then
+			pids+=("${p}")
+			seen="${seen}${p} "
+		fi
+	done
+
+	if [ "${#pids[@]}" -gt 0 ]; then
+		for p in "${pids[@]}"; do
+			kill -TERM "${p}" 2>/dev/null || true
+		done
+		local i=0
+		while [ "${i}" -lt 25 ]; do
+			local still_alive=0
+			for p in "${pids[@]}"; do
+				if is_owned_pid "${p}"; then
+					still_alive=1
+					break
+				fi
+			done
+			[ "${still_alive}" = "0" ] && break
+			sleep 0.1
+			i=$((i + 1))
+		done
+		for p in "${pids[@]}"; do
+			if is_owned_pid "${p}"; then
+				kill -KILL "${p}" 2>/dev/null || true
+			fi
+		done
+	fi
+
+	if [ -f "${LOCK_FILE}" ]; then
+		local lp
+		lp="$(sed -nE 's/.*"pid"[[:space:]]*:[[:space:]]*([0-9]+).*/\1/p' "${LOCK_FILE}" | head -n1 || true)"
+		if [ -z "${lp}" ] || ! kill -0 "${lp}" 2>/dev/null; then
+			rm -f "${LOCK_FILE}"
+		fi
+	fi
+}
 
 if [ "${1:-}" = "--status" ]; then
+	VERSION="unknown"
+	if [ -f "${RUNTIME_DIR}/package.json" ]; then
+		VERSION="$(sed -nE 's/^[[:space:]]*"version"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p' "${RUNTIME_DIR}/package.json" | head -n1 || printf 'unknown')"
+	fi
+	DESKTOP_PORT="5180"
+	RUNTIME_PORT="5191"
+	LOCK_STATE="absent"
+	if [ -f "${LOCK_FILE}" ]; then
+		LOCK_PID="$(sed -nE 's/.*"pid"[[:space:]]*:[[:space:]]*([0-9]+).*/\1/p' "${LOCK_FILE}" | head -n1 || true)"
+		LOCK_DPORT="$(sed -nE 's/.*"port"[[:space:]]*:[[:space:]]*([0-9]+).*/\1/p' "${LOCK_FILE}" | head -n1 || true)"
+		LOCK_RPORT="$(sed -nE 's/.*"runtimePort"[[:space:]]*:[[:space:]]*([0-9]+).*/\1/p' "${LOCK_FILE}" | head -n1 || true)"
+		[ -n "${LOCK_DPORT}" ] && DESKTOP_PORT="${LOCK_DPORT}"
+		[ -n "${LOCK_RPORT}" ] && RUNTIME_PORT="${LOCK_RPORT}"
+		if [ -n "${LOCK_PID}" ] && kill -0 "${LOCK_PID}" 2>/dev/null; then
+			LOCK_STATE="pid ${LOCK_PID} (running)"
+		else
+			LOCK_STATE="pid ${LOCK_PID:-unknown} (stale)"
+		fi
+	fi
+	DESKTOP_HEALTH="offline"
+	RUNTIME_HEALTH="offline"
+	if command -v curl >/dev/null 2>&1; then
+		if curl -fsS --max-time 2 "http://127.0.0.1:${DESKTOP_PORT}/health" >/dev/null 2>&1; then
+			DESKTOP_HEALTH="online (http://127.0.0.1:${DESKTOP_PORT}/health)"
+		fi
+		if curl -fsS --max-time 2 "http://127.0.0.1:${RUNTIME_PORT}/api/health" >/dev/null 2>&1; then
+			RUNTIME_HEALTH="online (http://127.0.0.1:${RUNTIME_PORT}/api/health)"
+		fi
+	else
+		DESKTOP_HEALTH="unprobed (curl not installed)"
+		RUNTIME_HEALTH="unprobed (curl not installed)"
+	fi
 	echo "=== Showrunner Media Studio (Linux / Omarchy) ==="
+	echo "Version:      ${VERSION}"
 	echo "Install Root: ${ROOT_DIR}"
 	echo "Binary:       ${APP_BIN}"
-	echo "Runtime:      ${ROOT_DIR}/StudioRuntime"
+	echo "Runtime:      ${RUNTIME_DIR}"
+	echo "Data Dir:     ${DATA_DIR}"
+	echo "Lockfile:     ${LOCK_STATE}"
+	echo "Desktop HTTP: ${DESKTOP_HEALTH}"
+	echo "Runtime API:  ${RUNTIME_HEALTH}"
+	echo "Session:      desktop=${XDG_CURRENT_DESKTOP:-unknown} wayland=${WAYLAND_DISPLAY:-unset} hyprland=$([ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ] && printf 'active' || printf 'inactive') gdk=${GDK_BACKEND:-wayland,x11}"
 	if command -v ffmpeg >/dev/null 2>&1; then
 		FFMPEG_FILTERS="$(ffmpeg -hide_banner -filters 2>/dev/null || true)"
+		FFMPEG_ENCODERS="$(ffmpeg -hide_banner -encoders 2>/dev/null || true)"
+		DRAWTEXT_STATE="WARNING: drawtext missing"
 		if grep -q '\bdrawtext\b' <<<"${FFMPEG_FILTERS}"; then
-			echo "FFmpeg:       $(command -v ffmpeg) (drawtext OK)"
-		else
-			echo "FFmpeg:       $(command -v ffmpeg) (WARNING: drawtext filter missing)"
+			DRAWTEXT_STATE="drawtext OK"
 		fi
+		VAAPI_DEV="${MEDIA_STUDIO_VAAPI_DEVICE:-/dev/dri/renderD128}"
+		VAAPI_STATE="vaapi unavailable"
+		if grep -q '\bh264_vaapi\b' <<<"${FFMPEG_ENCODERS}" && [ -e "${VAAPI_DEV}" ]; then
+			VAAPI_STATE="vaapi OK (${VAAPI_DEV})"
+		elif grep -q '\bh264_vaapi\b' <<<"${FFMPEG_ENCODERS}"; then
+			VAAPI_STATE="vaapi encoder present (device ${VAAPI_DEV} absent)"
+		fi
+		echo "FFmpeg:       $(command -v ffmpeg) (${DRAWTEXT_STATE}; ${VAAPI_STATE})"
 	else
 		echo "FFmpeg:       NOT FOUND (install ffmpeg)"
 	fi
 	exit 0
 elif [ "${1:-}" = "--stop" ]; then
-	pkill -f "${APP_BIN}" 2>/dev/null || true
-	pkill -f "${ROOT_DIR}/StudioRuntime/build/index.js" 2>/dev/null || true
+	stop_owned_processes
 	exit 0
 fi
 
-export MEDIA_STUDIO_RUNTIME_ROOT="${ROOT_DIR}/StudioRuntime"
-ENV_FILE="${XDG_CONFIG_HOME:-${HOME}/.config}/showrunner-media-studio/env"
-if [ -f "${ENV_FILE}" ] && [ -z "${SHOWRUNNER_BASE_URL:-}" ]; then
-	while IFS='=' read -r key val; do
-		case "${key}" in
-			SHOWRUNNER_BASE_URL)
-				val="${val#\'}"
-				val="${val%\'}"
-				val="${val#\"}"
-				val="${val%\"}"
-				[ -n "${val}" ] && export SHOWRUNNER_BASE_URL="${val}"
-				;;
-			SHOWRUNNER_ALLOWED_ORIGINS)
-				val="${val#\'}"
-				val="${val%\'}"
-				val="${val#\"}"
-				val="${val%\"}"
-				[ -n "${val}" ] && export SHOWRUNNER_ALLOWED_ORIGINS="${val}"
-				;;
-		esac
-	done < "${ENV_FILE}"
-fi
+SOFTWARE_GL=0
+FORWARD_ARGS=()
+for arg in "$@"; do
+	if [ "${arg}" = "--software-gl" ]; then
+		SOFTWARE_GL=1
+	else
+		FORWARD_ARGS+=("${arg}")
+	fi
+done
+
+export MEDIA_STUDIO_RUNTIME_ROOT="${RUNTIME_DIR}"
+
 # Preserve Wayland / Hyprland / Omarchy app_id matching Desktop Entry StartupWMClass
 export GDK_BACKEND="${GDK_BACKEND:-wayland,x11}"
-# Prevent blank grey WebKitGTK 2.42+ windows on Wayland / Apple Silicon GPUs
+# Prevent blank WebKitGTK 2.42+ DMABUF presentation bugs on Wayland / Apple Silicon GPUs
 export WEBKIT_DISABLE_DMABUF_RENDERER="${WEBKIT_DISABLE_DMABUF_RENDERER:-1}"
-export WEBKIT_DISABLE_COMPOSITING_MODE="${WEBKIT_DISABLE_COMPOSITING_MODE:-1}"
-exec "${APP_BIN}" "$@"
+if [ "${SOFTWARE_GL}" = "1" ]; then
+	export WEBKIT_DISABLE_COMPOSITING_MODE=1
+fi
+exec "${APP_BIN}" "${FORWARD_ARGS[@]}"
 LAUNCHER
 chmod 755 "${STAGE}/bin/showrunner-studio"
 
@@ -232,11 +404,11 @@ Icon=${SLUG}
 Terminal=false
 Categories=AudioVideo;Video;AudioVideoEditing;
 Keywords=showrunner;video;broadcast;media;studio;
-StartupWMClass=Showrunner-MediaStudio
+StartupWMClass=com.deno.desktop.showrunner-mediastudio
 MimeType=x-scheme-handler/showrunner;x-scheme-handler/aimvs;
 DESKTOP
 
-# Standalone user-local installer (works with zero repo / pnpm checkout)
+# Standalone atomic user-local installer (works with zero repo / pnpm checkout)
 cat <<'INSTALLER' > "${STAGE}/install.sh"
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
@@ -245,11 +417,15 @@ set -euo pipefail
 SITE_URL=""
 while [ "$#" -gt 0 ]; do
 	case "$1" in
-		--site-url)
-			SITE_URL="${2:-}"
+		--site-url|--site)
+			if [ "$#" -lt 2 ]; then
+				echo "Missing value for $1" >&2
+				exit 2
+			fi
+			SITE_URL="$2"
 			shift 2
 			;;
-		--site-url=*)
+		--site-url=*|--site=*)
 			SITE_URL="${1#*=}"
 			shift
 			;;
@@ -260,27 +436,117 @@ while [ "$#" -gt 0 ]; do
 done
 
 BUNDLE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-INSTALL_ROOT="${HOME}/.local/share/showrunner-mediastudio"
+XDG_DATA="${XDG_DATA_HOME:-${HOME}/.local/share}"
+INSTALL_ROOT="${XDG_DATA}/showrunner-mediastudio"
 BIN_DIR="${HOME}/.local/bin"
-APPS_DIR="${HOME}/.local/share/applications"
-ICON_DIR="${HOME}/.local/share/icons/hicolor/1024x1024/apps"
+APPS_DIR="${XDG_DATA}/applications"
+HICOLOR_DIR="${XDG_DATA}/icons/hicolor"
 ENV_DIR="${XDG_CONFIG_HOME:-${HOME}/.config}/showrunner-media-studio"
+ENV_FILE="${ENV_DIR}/env"
+DATA_DIR="${MEDIA_STUDIO_DATA_DIR:-${INSTALL_ROOT}/data}"
+LOCK_FILE="${DATA_DIR}/media-studio-desktop.lock.json"
+
+is_owned_pid() {
+	local pid="$1"
+	local app_bin="${INSTALL_ROOT}/bin/Showrunner-MediaStudio"
+	local runtime_node="${INSTALL_ROOT}/StudioRuntime/node"
+	local runtime_entry="${INSTALL_ROOT}/StudioRuntime/build/index.js"
+	[[ "${pid}" =~ ^[0-9]+$ ]] || return 1
+	[ "${pid}" -gt 1 ] || return 1
+	[ "${pid}" -ne "$$" ] || return 1
+	[ -d "/proc/${pid}" ] || return 1
+	[ -O "/proc/${pid}" ] || return 1
+	local exe exe_base cmdline argv0
+	exe="$(readlink "/proc/${pid}/exe" 2>/dev/null || true)"
+	exe="${exe% (deleted)}"
+	if [ "${exe}" = "${app_bin}" ] || [ "${exe}" = "${runtime_node}" ]; then
+		return 0
+	fi
+	cmdline="$(tr '\0' '\n' < "/proc/${pid}/cmdline" 2>/dev/null || true)"
+	argv0="$(head -n1 <<<"${cmdline}")"
+	if [ "${argv0}" = "${app_bin}" ]; then
+		return 0
+	fi
+	exe_base="${exe##*/}"
+	if [[ "${exe_base}" == "node" || "${exe_base}" =~ ^node[0-9]+$ ]]; then
+		if grep -Fxq "${runtime_entry}" <<<"${cmdline}"; then
+			return 0
+		fi
+	fi
+	return 1
+}
+
+stop_existing_install() {
+	if [ -x "${INSTALL_ROOT}/bin/showrunner-studio" ]; then
+		"${INSTALL_ROOT}/bin/showrunner-studio" --stop 2>/dev/null || true
+	fi
+	local -a pids=()
+	local seen=" "
+	if [ -f "${LOCK_FILE}" ]; then
+		local lp
+		lp="$(sed -nE 's/.*"pid"[[:space:]]*:[[:space:]]*([0-9]+).*/\1/p' "${LOCK_FILE}" | head -n1 || true)"
+		if [ -n "${lp}" ] && is_owned_pid "${lp}"; then
+			pids+=("${lp}")
+			seen="${seen}${lp} "
+		fi
+	fi
+	local proc_dir p
+	for proc_dir in /proc/[0-9]*; do
+		p="${proc_dir#/proc/}"
+		case "${seen}" in
+			*" ${p} "*) continue ;;
+		esac
+		if is_owned_pid "${p}"; then
+			pids+=("${p}")
+			seen="${seen}${p} "
+		fi
+	done
+	if [ "${#pids[@]}" -gt 0 ]; then
+		for p in "${pids[@]}"; do
+			if is_owned_pid "${p}"; then
+				kill -TERM "${p}" 2>/dev/null || true
+			fi
+		done
+		local i=0
+		while [ "${i}" -lt 25 ]; do
+			local alive=0
+			for p in "${pids[@]}"; do
+				if is_owned_pid "${p}"; then
+					alive=1
+					break
+				fi
+			done
+			[ "${alive}" = "0" ] && break
+			sleep 0.1
+			i=$((i + 1))
+		done
+		for p in "${pids[@]}"; do
+			if is_owned_pid "${p}"; then
+				kill -KILL "${p}" 2>/dev/null || true
+			fi
+		done
+	fi
+}
 
 echo "=== Installing Showrunner Media Studio (Linux / Omarchy) ==="
-mkdir -p "${INSTALL_ROOT}" "${BIN_DIR}" "${APPS_DIR}" "${ICON_DIR}" "${ENV_DIR}"
-
-rm -rf "${INSTALL_ROOT}/bin" "${INSTALL_ROOT}/StudioRuntime"
-cp -a "${BUNDLE_DIR}/bin" "${INSTALL_ROOT}/bin"
-cp -a "${BUNDLE_DIR}/StudioRuntime" "${INSTALL_ROOT}/StudioRuntime"
-for doc in LICENSE NOTICE README.md; do
-	[ -f "${BUNDLE_DIR}/${doc}" ] && cp "${BUNDLE_DIR}/${doc}" "${INSTALL_ROOT}/${doc}"
-done
+mkdir -p "${INSTALL_ROOT}" "${BIN_DIR}" "${APPS_DIR}" "${HICOLOR_DIR}" "${ENV_DIR}"
+chmod 700 "${ENV_DIR}"
 
 if [ -n "${SITE_URL}" ]; then
 	if [[ "${SITE_URL}" =~ ^https://[^[:space:]\'\"\$\\\`]+$ ]] || [[ "${SITE_URL}" =~ ^http://(127\.0\.0\.1|localhost|\[::1\])(:[0-9]{1,5})?(/[^[:space:]\'\"\$\\\`]*)?$ ]]; then
 		SITE_URL="${SITE_URL%/}"
-		printf "SHOWRUNNER_BASE_URL='%s'\n" "${SITE_URL}" > "${ENV_DIR}/env"
-		chmod 600 "${ENV_DIR}/env"
+		TMP_ENV="${ENV_FILE}.$$.tmp"
+		(
+			umask 077
+			if [ -f "${ENV_FILE}" ] && [ ! -L "${ENV_FILE}" ] && [ -O "${ENV_FILE}" ]; then
+				grep -v '^SHOWRUNNER_BASE_URL=' "${ENV_FILE}" > "${TMP_ENV}" || true
+			else
+				: > "${TMP_ENV}"
+			fi
+			printf "SHOWRUNNER_BASE_URL='%s'\n" "${SITE_URL}" >> "${TMP_ENV}"
+		)
+		chmod 600 "${TMP_ENV}"
+		mv "${TMP_ENV}" "${ENV_FILE}"
 		echo "Saved default Showrunner Cubi URL: ${SITE_URL}"
 	else
 		echo "Error: --site-url must be an https:// origin or loopback http:// origin." >&2
@@ -288,17 +554,60 @@ if [ -n "${SITE_URL}" ]; then
 	fi
 fi
 
-ln -sf "${INSTALL_ROOT}/bin/showrunner-studio" "${BIN_DIR}/showrunner-studio"
-if [ -f "${BUNDLE_DIR}/share/icons/hicolor/1024x1024/apps/showrunner-mediastudio.png" ]; then
-	cp "${BUNDLE_DIR}/share/icons/hicolor/1024x1024/apps/showrunner-mediastudio.png" "${ICON_DIR}/showrunner-mediastudio.png"
-fi
+stop_existing_install
 
-sed "s|^Exec=.*|Exec=${BIN_DIR}/showrunner-studio %u|" \
+STAGE_DIR="${INSTALL_ROOT}/.stage.$$"
+PREV_DIR="${INSTALL_ROOT}/.prev.$$"
+SWAPPED=0
+
+rollback_install() {
+	if [ "${SWAPPED}" = "1" ]; then
+		rm -rf "${INSTALL_ROOT}/bin" "${INSTALL_ROOT}/StudioRuntime"
+		[ -d "${PREV_DIR}/bin" ] && mv "${PREV_DIR}/bin" "${INSTALL_ROOT}/bin" || true
+		[ -d "${PREV_DIR}/StudioRuntime" ] && mv "${PREV_DIR}/StudioRuntime" "${INSTALL_ROOT}/StudioRuntime" || true
+	fi
+	rm -rf "${STAGE_DIR}" "${PREV_DIR}"
+}
+trap rollback_install ERR
+
+rm -rf "${STAGE_DIR}" "${PREV_DIR}"
+mkdir -p "${STAGE_DIR}" "${PREV_DIR}"
+cp -a "${BUNDLE_DIR}/bin" "${STAGE_DIR}/bin"
+rm -f "${STAGE_DIR}/bin"/com.deno.desktop.*.desktop
+cp -a "${BUNDLE_DIR}/StudioRuntime" "${STAGE_DIR}/StudioRuntime"
+
+# Atomic swap preserving ${INSTALL_ROOT}/data untouched.
+SWAPPED=1
+[ -e "${INSTALL_ROOT}/bin" ] && mv "${INSTALL_ROOT}/bin" "${PREV_DIR}/bin"
+[ -e "${INSTALL_ROOT}/StudioRuntime" ] && mv "${INSTALL_ROOT}/StudioRuntime" "${PREV_DIR}/StudioRuntime"
+mv "${STAGE_DIR}/bin" "${INSTALL_ROOT}/bin"
+mv "${STAGE_DIR}/StudioRuntime" "${INSTALL_ROOT}/StudioRuntime"
+SWAPPED=0
+trap - ERR
+rm -rf "${STAGE_DIR}" "${PREV_DIR}"
+
+for doc in LICENSE NOTICE README.md; do
+	[ -f "${BUNDLE_DIR}/${doc}" ] && cp "${BUNDLE_DIR}/${doc}" "${INSTALL_ROOT}/${doc}"
+done
+
+ln -sf "${INSTALL_ROOT}/bin/showrunner-studio" "${BIN_DIR}/showrunner-studio"
+for size in 48x48 128x128 256x256 512x512 1024x1024; do
+	src_icon="${BUNDLE_DIR}/share/icons/hicolor/${size}/apps/showrunner-mediastudio.png"
+	if [ -f "${src_icon}" ]; then
+		mkdir -p "${HICOLOR_DIR}/${size}/apps"
+		cp "${src_icon}" "${HICOLOR_DIR}/${size}/apps/showrunner-mediastudio.png"
+	fi
+done
+
+TMP_DESKTOP="${APPS_DIR}/showrunner-mediastudio.desktop.$$.tmp"
+EXEC_LINE="Exec=\"${BIN_DIR}/showrunner-studio\" %u" \
+	awk 'BEGIN { e = ENVIRON["EXEC_LINE"] } /^Exec=/ { print e; next } { print }' \
 	"${BUNDLE_DIR}/share/applications/showrunner-mediastudio.desktop" \
-	> "${APPS_DIR}/showrunner-mediastudio.desktop"
+	> "${TMP_DESKTOP}"
+mv "${TMP_DESKTOP}" "${APPS_DIR}/showrunner-mediastudio.desktop"
 
 command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "${APPS_DIR}" 2>/dev/null || true
-command -v gtk-update-icon-cache >/dev/null 2>&1 && gtk-update-icon-cache -f -t "${HOME}/.local/share/icons/hicolor" 2>/dev/null || true
+command -v gtk-update-icon-cache >/dev/null 2>&1 && gtk-update-icon-cache -f -t "${HICOLOR_DIR}" 2>/dev/null || true
 command -v xdg-mime >/dev/null 2>&1 && {
 	xdg-mime default showrunner-mediastudio.desktop x-scheme-handler/showrunner 2>/dev/null || true
 	xdg-mime default showrunner-mediastudio.desktop x-scheme-handler/aimvs 2>/dev/null || true
@@ -326,14 +635,44 @@ chmod 755 "${STAGE}/install.sh"
 
 cat <<'UNINSTALLER' > "${STAGE}/uninstall.sh"
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
 set -euo pipefail
 
+PURGE=0
+for arg in "$@"; do
+	case "${arg}" in
+		--purge|-purge) PURGE=1 ;;
+	esac
+done
+
+XDG_DATA="${XDG_DATA_HOME:-${HOME}/.local/share}"
+INSTALL_ROOT="${XDG_DATA}/showrunner-mediastudio"
+APPS_DIR="${XDG_DATA}/applications"
+HICOLOR_DIR="${XDG_DATA}/icons/hicolor"
+CONFIG_DIR="${XDG_CONFIG_HOME:-${HOME}/.config}/showrunner-media-studio"
+
+if [ -x "${INSTALL_ROOT}/bin/showrunner-studio" ]; then
+	"${INSTALL_ROOT}/bin/showrunner-studio" --stop 2>/dev/null || true
+fi
+
 rm -f "${HOME}/.local/bin/showrunner-studio"
-rm -f "${HOME}/.local/share/applications/showrunner-mediastudio.desktop"
-rm -f "${HOME}/.local/share/icons/hicolor/1024x1024/apps/showrunner-mediastudio.png"
-rm -rf "${HOME}/.local/share/showrunner-mediastudio/bin" "${HOME}/.local/share/showrunner-mediastudio/StudioRuntime"
-command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "${HOME}/.local/share/applications" 2>/dev/null || true
-echo "Uninstalled Showrunner Media Studio binaries (your data in ~/.local/share/showrunner-mediastudio/data was preserved)."
+rm -f "${APPS_DIR}/showrunner-mediastudio.desktop"
+for size in 48x48 128x128 256x256 512x512 1024x1024; do
+	rm -f "${HICOLOR_DIR}/${size}/apps/showrunner-mediastudio.png"
+done
+rm -rf "${INSTALL_ROOT}/bin" "${INSTALL_ROOT}/StudioRuntime"
+
+if [ "${PURGE}" = "1" ]; then
+	rm -rf "${INSTALL_ROOT}" "${CONFIG_DIR}"
+fi
+
+command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "${APPS_DIR}" 2>/dev/null || true
+command -v gtk-update-icon-cache >/dev/null 2>&1 && gtk-update-icon-cache -f -t "${HICOLOR_DIR}" 2>/dev/null || true
+if [ "${PURGE}" = "1" ]; then
+	echo "Purged Showrunner Media Studio installation, data, and config (${CONFIG_DIR})."
+else
+	echo "Uninstalled Showrunner Media Studio binaries (your data in ${INSTALL_ROOT}/data was preserved)."
+fi
 UNINSTALLER
 chmod 755 "${STAGE}/uninstall.sh"
 
@@ -362,15 +701,19 @@ pkgdesc="AIMVS Showrunner Media Studio — multi-Showrunner video intake, downlo
 arch=('${ARCH}')
 url="https://github.com/Nexartis/showrunner-media-studio"
 license=('MIT')
-depends=('ffmpeg' 'webkit2gtk-4.1' 'gtk3')
+provides=('showrunner-mediastudio')
+conflicts=('showrunner-mediastudio')
+depends=('ffmpeg' 'webkit2gtk-4.1' 'gtk3' 'hicolor-icon-theme')
 optdepends=('libva: VA-API hardware video encoding' 'nvidia-utils: NVIDIA NVENC hardware encoding')
+options=('!strip' '!debug')
 source=("${BUNDLE_BASE}.tar.gz")
 sha256sums=('${DIGEST}')
 
 package() {
 	cd "\${srcdir}/${BUNDLE_BASE}"
 	install -dm755 "\${pkgdir}/opt/${SLUG}"
-	cp -a bin StudioRuntime "\${pkgdir}/opt/${SLUG}/"
+	cp -a --no-preserve=ownership bin StudioRuntime "\${pkgdir}/opt/${SLUG}/"
+	chmod -R a+rX "\${pkgdir}/opt/${SLUG}"
 	for doc in LICENSE NOTICE README.md; do
 		if [ -f "\${doc}" ]; then
 			install -Dm644 "\${doc}" "\${pkgdir}/usr/share/licenses/\${pkgname}/\${doc}"
@@ -379,9 +722,11 @@ package() {
 	install -dm755 "\${pkgdir}/usr/bin"
 	ln -s "/opt/${SLUG}/bin/showrunner-studio" "\${pkgdir}/usr/bin/showrunner-studio"
 	install -Dm644 "share/applications/${SLUG}.desktop" "\${pkgdir}/usr/share/applications/${SLUG}.desktop"
-	if [ -f "share/icons/hicolor/1024x1024/apps/${SLUG}.png" ]; then
-		install -Dm644 "share/icons/hicolor/1024x1024/apps/${SLUG}.png" "\${pkgdir}/usr/share/icons/hicolor/1024x1024/apps/${SLUG}.png"
-	fi
+	for size in 48x48 128x128 256x256 512x512 1024x1024; do
+		if [ -f "share/icons/hicolor/\${size}/apps/${SLUG}.png" ]; then
+			install -Dm644 "share/icons/hicolor/\${size}/apps/${SLUG}.png" "\${pkgdir}/usr/share/icons/hicolor/\${size}/apps/${SLUG}.png"
+		fi
+	done
 }
 PKGBUILD
 

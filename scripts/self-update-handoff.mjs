@@ -23,6 +23,10 @@ import {
 import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
+import {
+	resolveLinuxInstallRoot,
+	stopOwnedLinuxProcesses
+} from './linux-process-control.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -46,7 +50,7 @@ function parseArgs(argv) {
 
 const isLinux = process.platform === 'linux';
 const defaultAppDest = isLinux
-	? join(homedir(), '.local', 'share', 'showrunner-mediastudio')
+	? resolveLinuxInstallRoot()
 	: '/Applications/Showrunner-MediaStudio.app';
 const linuxLauncherBin = join(homedir(), '.local', 'bin', 'showrunner-studio');
 
@@ -56,7 +60,7 @@ const worktreePath = args.worktree ? resolve(args.worktree) : process.cwd();
 const statusFile = args.statusFile ? resolve(args.statusFile) : join(process.cwd(), '.media-studio', 'self-dev-install-status.json');
 const signingWorkspace = args.signingWorkspace ? resolve(args.signingWorkspace) : process.env.OZZYDEV_WORKSPACE_ROOT || '';
 const appDest = args.appDest ? resolve(args.appDest) : defaultAppDest;
-const healthUrl = args.healthUrl || 'http://127.0.0.1:5191/api/local/showrunner/autopilot';
+const healthUrl = args.healthUrl || 'http://127.0.0.1:5191/api/health';
 const jobId = args.jobId || `selfupd-${Date.now()}`;
 const commitSha = args.commitSha || null;
 const branch = args.branch || null;
@@ -130,14 +134,10 @@ async function stopRunningApp() {
 		if (existsSync(linuxLauncherBin)) {
 			await runCmd(linuxLauncherBin, ['--stop'], { timeoutMs: 10_000 }).catch(() => {});
 		}
-		const appBinPattern = join(appDest, 'bin', 'Showrunner-MediaStudio');
-		const runtimeEntryPattern = join(appDest, 'StudioRuntime', 'build', 'index.js');
-		await runCmd('pkill', ['-TERM', '-f', appBinPattern], { timeoutMs: 5_000 }).catch(() => {});
-		await runCmd('pkill', ['-TERM', '-f', runtimeEntryPattern], { timeoutMs: 5_000 }).catch(() => {});
-		await new Promise((r) => setTimeout(r, 2500));
-		await runCmd('pkill', ['-KILL', '-f', appBinPattern], { timeoutMs: 5_000 }).catch(() => {});
-		await runCmd('pkill', ['-KILL', '-f', runtimeEntryPattern], { timeoutMs: 5_000 }).catch(() => {});
-		note('Linux / Omarchy desktop processes stopped.');
+		const result = await stopOwnedLinuxProcesses(appDest, { graceMs: 2500 });
+		note(
+			`Linux / Omarchy desktop processes stopped (stopped=${result.stoppedPids.length}, forceKilled=${result.forceKilledPids.length}).`
+		);
 		return;
 	}
 
@@ -179,12 +179,19 @@ async function stopRunningApp() {
 	}
 }
 
-async function waitForHealth(timeoutMs = 35_000) {
+async function waitForHealth(timeoutMs = 50_000) {
 	const deadline = Date.now() + timeoutMs;
 	while (Date.now() < deadline) {
 		try {
 			const res = await fetch(healthUrl, { signal: AbortSignal.timeout(3000) });
-			if (res.ok) return true;
+			if (res.ok) {
+				if (healthUrl.endsWith('/api/health')) {
+					const body = await res.json().catch(() => null);
+					if (body?.ok === true && body?.data?.status === 'ok') return true;
+				} else {
+					return true;
+				}
+			}
 		} catch {
 			// not ready yet
 		}
@@ -280,7 +287,7 @@ async function performRollback(reason) {
 		}
 	}
 	await relaunchApp();
-	const healthy = await waitForHealth(30_000);
+	const healthy = await waitForHealth(50_000);
 	note(healthy ? 'Rollback bundle relaunched and verified healthy.' : 'Rollback relaunched (health probe timed out).');
 	writeStatus(mode === 'rollback' ? (healthy ? 'rolled_back' : 'failed') : 'rolled_back', {
 		restoredFrom: backup,
@@ -334,9 +341,9 @@ async function main() {
 		writeStatus('relaunching');
 		note('Step 4/4: Relaunching Showrunner Media Studio and probing health...');
 		await relaunchApp();
-		const healthy = await waitForHealth(35_000);
+		const healthy = await waitForHealth(50_000);
 		if (!healthy) {
-			await performRollback('New build failed loopback health probe within 35s');
+			await performRollback('New build failed loopback health probe within 50s');
 			return;
 		}
 		note('New build is live and verified healthy on 127.0.0.1:5191.');

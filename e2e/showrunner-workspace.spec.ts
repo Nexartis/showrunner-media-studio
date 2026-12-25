@@ -49,9 +49,7 @@ test.describe('Showrunner Workspace & Workflow Automation E2E', () => {
 		);
 
 		// 7. Accessibility conformance
-		const accessibility = await new AxeBuilder({ page })
-			.disableRules(['color-contrast', 'region'])
-			.analyze();
+		const accessibility = await new AxeBuilder({ page }).analyze();
 		expect(accessibility.violations).toEqual([]);
 	});
 
@@ -69,8 +67,18 @@ test.describe('Showrunner Workspace & Workflow Automation E2E', () => {
 		await expect(page.locator('.ingest-grid')).toBeVisible();
 		const inboxTabs = page.getByRole('tablist', { name: 'Inbox and Sync views' });
 		await inboxTabs.getByRole('tab', { name: 'Downloads' }).click();
+		await expect(page).toHaveURL(/[?&]tab=downloads\b/);
 		await expect(page.getByRole('heading', { name: 'Video Downloads' })).toBeVisible();
 		await inboxTabs.getByRole('tab', { name: 'Ingest' }).click();
+		await expect(page).toHaveURL(/[?&]tab=ingest\b/);
+		await expect(page.locator('.ingest-grid')).toBeVisible();
+
+		await page.goBack();
+		await expect(page).toHaveURL(/[?&]tab=downloads\b/);
+		await expect(page.getByRole('heading', { name: 'Video Downloads' })).toBeVisible();
+
+		await page.goForward();
+		await expect(page).toHaveURL(/[?&]tab=ingest\b/);
 		await expect(page.locator('.ingest-grid')).toBeVisible();
 	});
 
@@ -138,7 +146,48 @@ test.describe('Showrunner Workspace & Workflow Automation E2E', () => {
 	test('submissions show an explicit empty/no-match state with a working clear-filters action', async ({
 		page
 	}) => {
-		await page.goto('/?station=command');
+		await page.route('**/api/showrunner/command', async (route) => {
+			await route.fulfill({
+				json: {
+					source: 'live',
+					items: [],
+					sourcesSummary: []
+				}
+			});
+		});
+		await page.route('**/api/local/showrunner/**', async (route) => {
+			const url = new URL(route.request().url());
+			if (url.pathname.endsWith('/downloads')) {
+				await route.fulfill({
+					json: {
+						ok: true,
+						intakeDir: '/tmp/intake',
+						summary: {
+							total: 0,
+							activeCount: 0,
+							queuedCount: 0,
+							completedCount: 0,
+							failedCount: 0,
+							overallPercent: 0
+						},
+						jobs: []
+					}
+				});
+				return;
+			}
+			if (url.pathname.endsWith('/connection')) {
+				await route.fulfill({
+					json: {
+						ok: true,
+						session: { connected: false, needsReconnect: false, sources: [] }
+					}
+				});
+				return;
+			}
+			await route.fallback();
+		});
+
+		await page.goto('/studio/showrunner');
 		const search = page.locator('input[placeholder*="Search by title"]');
 		await expect(search).toBeVisible();
 		await search.fill('no-such-submission-title');

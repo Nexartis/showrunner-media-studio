@@ -6,7 +6,11 @@
 	import { Button } from '$lib/components/ui';
 	import { VideoScrubOverlay, WorkspaceHeader } from '$lib/components/shared';
 	import StudioIcon from '$lib/components/ui/StudioIcon.svelte';
-	import type { BrandingContentTag, BrandingContextFlag } from '$lib/server/branding-reviews';
+	import type {
+		BrandingContentTag,
+		BrandingContextFlag,
+		BrandingReviewRecord
+	} from '$lib/server/branding-reviews';
 	import type { BrandingReviewItem, RebrandJob } from '$lib/server/branding-service';
 	import type { AutopilotSnapshot } from '$lib/server/showrunner-autopilot';
 	import type { SignalDeskHealth } from '$lib/server/research-validation';
@@ -351,6 +355,22 @@
 		});
 	});
 
+	type BrandingSavedRecord = Pick<
+		BrandingReviewRecord,
+		| 'title'
+		| 'artist'
+		| 'handle'
+		| 'platform'
+		| 'template'
+		| 'decision'
+		| 'note'
+		| 'reviewerName'
+		| 'isPremiere'
+		| 'contentTags'
+		| 'dismissedFlags'
+		| 'updatedAt'
+	>;
+
 	function editableSignature(item: BrandingReviewItem): string {
 		return JSON.stringify([
 			item.label.title,
@@ -364,6 +384,35 @@
 			Boolean(item.isPremiere),
 			[...(item.contentTags ?? [])].sort(),
 			[...(item.dismissedFlags ?? [])].sort()
+		]);
+	}
+
+	function savedRecordSignature(
+		saved: Partial<BrandingSavedRecord> | null | undefined,
+		fallbackRow: BrandingReviewItem
+	): string {
+		return JSON.stringify([
+			saved?.title ?? fallbackRow.label.title,
+			saved?.artist ?? fallbackRow.label.artist,
+			saved?.handle ?? fallbackRow.label.handle,
+			saved?.platform ?? fallbackRow.label.platform,
+			saved?.template ?? fallbackRow.label.template,
+			saved?.decision ?? fallbackRow.decision,
+			saved?.note ?? fallbackRow.note,
+			saved?.reviewerName ?? fallbackRow.reviewerName,
+			saved?.isPremiere !== undefined
+				? Boolean(saved.isPremiere)
+				: Boolean(fallbackRow.isPremiere),
+			[
+				...(Array.isArray(saved?.contentTags)
+					? saved.contentTags
+					: (fallbackRow.contentTags ?? []))
+			].sort(),
+			[
+				...(Array.isArray(saved?.dismissedFlags)
+					? saved.dismissedFlags
+					: (fallbackRow.dismissedFlags ?? []))
+			].sort()
 		]);
 	}
 
@@ -491,6 +540,7 @@
 	const busy = $derived(
 		Boolean(
 			savingSha ||
+			promotingSha ||
 			validating ||
 			validatingSha ||
 			researchSha ||
@@ -695,6 +745,13 @@
 		const sha = pendingAutosaveSha;
 		pendingAutosaveSha = null;
 		if (!sha) return;
+		if (promotingSha === sha) {
+			pendingAutosaveSha = sha;
+			autosaveTimer = setTimeout(() => {
+				flushPendingAutosave();
+			}, 300);
+			return;
+		}
 		const row = items.find((item) => item.sourceSha256 === sha);
 		if (
 			row &&
@@ -1257,6 +1314,10 @@
 		creatorSavingKey = entry.creatorKey;
 		error = '';
 		try {
+			for (const dirty of [...dirtyRows]) {
+				const saved = await saveItem(dirty, dirty.decision, { silent: true });
+				if (!saved) return;
+			}
 			const res = await fetch('/api/branding/creators', {
 				method: 'POST',
 				headers: { 'content-type': 'application/json' },
@@ -1283,10 +1344,12 @@
 				job = data.job;
 				pollJob();
 			}
+			if (dirtyRows.length === 0) {
+				await load();
+			}
 			showToast(
 				`Saved handle for ${entry.displayName} · updated ${data.updatedCount ?? 0} video(s)${data.job ? ' & started re-render.' : '.'}`
 			);
-			await load();
 		} catch (cause) {
 			error = cause instanceof Error ? cause.message : String(cause);
 		} finally {
@@ -1298,6 +1361,10 @@
 		creatorsBusy = true;
 		error = '';
 		try {
+			for (const dirty of [...dirtyRows]) {
+				const saved = await saveItem(dirty, dirty.decision, { silent: true });
+				if (!saved) return;
+			}
 			const res = await fetch('/api/branding/creators', {
 				method: 'POST',
 				headers: { 'content-type': 'application/json' },
@@ -1321,10 +1388,12 @@
 				job = data.job;
 				pollJob();
 			}
+			if (dirtyRows.length === 0) {
+				await load();
+			}
 			showToast(
 				`Synced creator handles · updated ${data.updatedVideosCount ?? 0} video(s)${data.job ? ' & started re-brand.' : '.'}`
 			);
-			await load();
 		} catch (cause) {
 			error = cause instanceof Error ? cause.message : String(cause);
 		} finally {
@@ -1402,7 +1471,13 @@
 	}
 
 	async function promoteToStationAsset(item: BrandingReviewItem): Promise<void> {
-		if (promotingSha) return;
+		if (promotingSha || savingSha === item.sourceSha256) return;
+		const submitted = {
+			title: item.label.title,
+			artist: item.label.artist,
+			note: item.note,
+			reviewerName: item.reviewerName
+		};
 		promotingSha = item.sourceSha256;
 		error = '';
 		toast = '';
@@ -1413,9 +1488,9 @@
 				body: JSON.stringify({
 					sourceSha256: item.sourceSha256,
 					sourcePath: item.filePath,
-					title: item.label.title.trim() || item.fileName.replace(/\.[^.]+$/u, ''),
-					artist: item.label.artist.trim() || 'Station Asset',
-					reviewerName: item.reviewerName || 'Curator',
+					title: submitted.title.trim() || item.fileName.replace(/\.[^.]+$/u, ''),
+					artist: submitted.artist.trim() || 'Station Asset',
+					reviewerName: submitted.reviewerName || 'Curator',
 					expectedUpdatedAt: item.updatedAt ?? null
 				})
 			});
@@ -1423,24 +1498,59 @@
 				ok?: boolean;
 				message?: string;
 				stationAsset?: { id: string; title: string; removedBrandedDuplicates: number };
-				saved?: { updatedAt?: string; decision?: BrandingReviewItem['decision']; note?: string };
+				saved?: Partial<BrandingSavedRecord>;
 			};
 			if (!response.ok || !data.ok) {
-				throw new Error(data.message ?? `Could not move to unbranded station assets (HTTP ${response.status}).`);
+				throw new Error(
+					data.message ?? `Could not move to unbranded station assets (HTTP ${response.status}).`
+				);
 			}
-			items = items.map((row) =>
-				row.sourceSha256 === item.sourceSha256
-					? {
-							...row,
-							decision: 'held',
-							label: { ...row.label, template: 'bumper' },
-							contentTags: ['bumper'],
-							note: data.saved?.note ?? row.note,
-							updatedAt: data.saved?.updatedAt ?? row.updatedAt
-						}
-					: row
-			);
-			rememberBaseline(items);
+			let updatedRow: BrandingReviewItem | null = null;
+			let nextBaselineSig: string | null = null;
+			items = items.map((row) => {
+				if (row.sourceSha256 !== item.sourceSha256) return row;
+				const mergedRow: BrandingReviewItem = {
+					...row,
+					decision: data.saved?.decision ?? 'held',
+					label: {
+						...row.label,
+						title:
+							row.label.title === submitted.title
+								? (data.saved?.title ?? row.label.title)
+								: row.label.title,
+						artist:
+							row.label.artist === submitted.artist
+								? (data.saved?.artist ?? row.label.artist)
+								: row.label.artist,
+						template: data.saved?.template ?? 'bumper'
+					},
+					contentTags: Array.isArray(data.saved?.contentTags) ? data.saved.contentTags : ['bumper'],
+					note: row.note === submitted.note ? (data.saved?.note ?? row.note) : row.note,
+					reviewerName:
+						row.reviewerName === submitted.reviewerName
+							? (data.saved?.reviewerName ?? row.reviewerName)
+							: row.reviewerName,
+					updatedAt: data.saved?.updatedAt ?? row.updatedAt
+				};
+				nextBaselineSig = savedRecordSignature(data.saved, mergedRow);
+				updatedRow = {
+					...mergedRow,
+					saved: nextBaselineSig === editableSignature(mergedRow)
+				};
+				return updatedRow;
+			});
+			if (updatedRow && nextBaselineSig !== null) {
+				baseline = { ...baseline, [item.sourceSha256]: nextBaselineSig };
+				if (!(updatedRow as BrandingReviewItem).saved) {
+					scheduleAutosave(item.sourceSha256, 850);
+				} else if (pendingAutosaveSha === item.sourceSha256) {
+					if (autosaveTimer) {
+						clearTimeout(autosaveTimer);
+						autosaveTimer = null;
+					}
+					pendingAutosaveSha = null;
+				}
+			}
 			const dupNote =
 				(data.stationAsset?.removedBrandedDuplicates ?? 0) > 0
 					? ` and removed ${data.stationAsset!.removedBrandedDuplicates} branded duplicate(s)`
@@ -1726,6 +1836,20 @@
 			}
 			pendingAutosaveSha = null;
 		}
+		const submitted = {
+			title: item.label.title,
+			artist: item.label.artist,
+			handle: item.label.handle,
+			platform: item.label.platform,
+			template: item.label.template,
+			prevDecision: item.decision,
+			decision,
+			note: item.note,
+			reviewerName: item.reviewerName,
+			isPremiere: Boolean(item.isPremiere),
+			contentTagsKey: [...(item.contentTags ?? [])].sort().join('\u0000'),
+			dismissedFlagsKey: [...(item.dismissedFlags ?? [])].sort().join('\u0000')
+		};
 		savingSha = item.sourceSha256;
 		error = '';
 		try {
@@ -1735,53 +1859,103 @@
 				body: JSON.stringify({
 					sourceSha256: item.sourceSha256,
 					sourcePath: item.filePath,
-					title: item.label.title,
-					artist: item.label.artist,
-					handle: item.label.handle,
-					platform: item.label.platform,
-					template: item.label.template,
+					title: submitted.title,
+					artist: submitted.artist,
+					handle: submitted.handle,
+					platform: submitted.platform,
+					template: submitted.template,
 					decision,
-					note: item.note,
+					note: submitted.note,
 					reviewerName:
-						item.reviewerName.trim() && item.reviewerName.trim() !== 'Auto-Pilot'
-							? item.reviewerName.trim()
+						submitted.reviewerName.trim() && submitted.reviewerName.trim() !== 'Auto-Pilot'
+							? submitted.reviewerName.trim()
 							: 'Curator',
-					isPremiere: Boolean(item.isPremiere),
+					isPremiere: submitted.isPremiere,
 					contentTags: item.contentTags ?? [],
 					dismissedFlags: item.dismissedFlags ?? [],
 					reviewedRender: decision === 'approved' ? item.renderId : null,
 					expectedUpdatedAt: item.updatedAt
 				})
 			});
-			const data = await response.json();
+			const data = (await response.json()) as {
+				ok?: boolean;
+				message?: string;
+				saved?: Partial<BrandingSavedRecord>;
+			};
 			if (!response.ok || !data.ok) throw new Error(data.message ?? 'Label save refused');
-			const nextItems = items.map((row) =>
-				row.sourceSha256 === item.sourceSha256
-					? {
-							...row,
-							saved: true,
-							decision: data.saved.decision,
-							label: {
-								...row.label,
-								title: data.saved.title ?? row.label.title,
-								artist: data.saved.artist ?? row.label.artist,
-								handle: data.saved.handle ?? row.label.handle,
-								platform: data.saved.platform ?? row.label.platform,
-								template: data.saved.template ?? row.label.template
-							},
-							reviewerName: data.saved.reviewerName ?? row.reviewerName,
-							isPremiere: Boolean(data.saved.isPremiere),
-							contentTags: Array.isArray(data.saved.contentTags) ? data.saved.contentTags : [],
-							dismissedFlags: Array.isArray(data.saved.dismissedFlags)
-								? data.saved.dismissedFlags
-								: [],
-							updatedAt: data.saved.updatedAt
-						}
-					: row
-			);
+			const saved = data.saved ?? {};
+			let nextBaselineSig: string | null = null;
+			let stillDirty = false;
+			const nextItems = items.map((row) => {
+				if (row.sourceSha256 !== item.sourceSha256) return row;
+				const currentTagsKey = [...(row.contentTags ?? [])].sort().join('\u0000');
+				const currentFlagsKey = [...(row.dismissedFlags ?? [])].sort().join('\u0000');
+				const decisionUnchanged =
+					row.decision === submitted.prevDecision || row.decision === submitted.decision;
+				const mergedRow: BrandingReviewItem = {
+					...row,
+					decision: decisionUnchanged ? (saved.decision ?? decision) : row.decision,
+					label: {
+						...row.label,
+						title:
+							row.label.title === submitted.title ? (saved.title ?? row.label.title) : row.label.title,
+						artist:
+							row.label.artist === submitted.artist
+								? (saved.artist ?? row.label.artist)
+								: row.label.artist,
+						handle:
+							row.label.handle === submitted.handle
+								? (saved.handle ?? row.label.handle)
+								: row.label.handle,
+						platform:
+							row.label.platform === submitted.platform
+								? (saved.platform ?? row.label.platform)
+								: row.label.platform,
+						template:
+							row.label.template === submitted.template
+								? (saved.template ?? row.label.template)
+								: row.label.template
+					},
+					note: row.note === submitted.note ? (saved.note ?? row.note) : row.note,
+					reviewerName:
+						row.reviewerName === submitted.reviewerName
+							? (saved.reviewerName ?? row.reviewerName)
+							: row.reviewerName,
+					isPremiere:
+						Boolean(row.isPremiere) === submitted.isPremiere
+							? saved.isPremiere !== undefined
+								? Boolean(saved.isPremiere)
+								: Boolean(row.isPremiere)
+							: Boolean(row.isPremiere),
+					contentTags:
+						currentTagsKey === submitted.contentTagsKey
+							? Array.isArray(saved.contentTags)
+								? saved.contentTags
+								: (row.contentTags ?? [])
+							: (row.contentTags ?? []),
+					dismissedFlags:
+						currentFlagsKey === submitted.dismissedFlagsKey
+							? Array.isArray(saved.dismissedFlags)
+								? saved.dismissedFlags
+								: (row.dismissedFlags ?? [])
+							: (row.dismissedFlags ?? []),
+					updatedAt: saved.updatedAt ?? row.updatedAt
+				};
+				nextBaselineSig = savedRecordSignature(saved, mergedRow);
+				const isClean = nextBaselineSig === editableSignature(mergedRow);
+				stillDirty = !isClean;
+				return {
+					...mergedRow,
+					saved: isClean
+				};
+			});
 			items = nextItems;
-			const savedRow = nextItems.find((row) => row.sourceSha256 === item.sourceSha256);
-			if (savedRow) baseline = { ...baseline, [item.sourceSha256]: editableSignature(savedRow) };
+			if (nextBaselineSig !== null) {
+				baseline = { ...baseline, [item.sourceSha256]: nextBaselineSig };
+			}
+			if (stillDirty) {
+				scheduleAutosave(item.sourceSha256, 850);
+			}
 			if (options.silent) {
 				autoSavedSha = item.sourceSha256;
 			} else {
@@ -1863,7 +2037,35 @@
 			});
 			const data = await response.json();
 			if (!response.ok || !data.ok) throw new Error(data.message ?? 'Video QC analysis failed');
-			items = data.items;
+			const dirtyBySha: Record<string, BrandingReviewItem> = {};
+			for (const row of items) {
+				if (baseline[row.sourceSha256] !== editableSignature(row)) {
+					dirtyBySha[row.sourceSha256] = row;
+				}
+			}
+			const incoming: BrandingReviewItem[] = Array.isArray(data.items) ? data.items : [];
+			const nextBaseline: Record<string, string> = {};
+			items = incoming.map((serverRow) => {
+				const serverSig = editableSignature(serverRow);
+				nextBaseline[serverRow.sourceSha256] = serverSig;
+				const dirty = dirtyBySha[serverRow.sourceSha256];
+				if (!dirty) return serverRow;
+				const merged: BrandingReviewItem = {
+					...serverRow,
+					label: { ...dirty.label },
+					decision: dirty.decision,
+					note: dirty.note,
+					reviewerName: dirty.reviewerName,
+					isPremiere: dirty.isPremiere,
+					contentTags: [...(dirty.contentTags ?? [])],
+					dismissedFlags: [...(dirty.dismissedFlags ?? [])]
+				};
+				return {
+					...merged,
+					saved: serverSig === editableSignature(merged)
+				};
+			});
+			baseline = nextBaseline;
 			const warnNote =
 				Array.isArray(data.warnings) && data.warnings.length
 					? ` · ${data.warnings.length} warning(s)`
@@ -3556,14 +3758,19 @@
 		padding: var(--space-1);
 		border-radius: var(--radius-xl);
 		border: 1px solid var(--color-border-strong);
-		background: var(--color-surface-glass-strong);
-		backdrop-filter: blur(18px);
-		-webkit-backdrop-filter: blur(18px);
+		background: var(--color-surface-card);
 		box-shadow: var(--shadow-lg);
 		z-index: var(--z-popover);
 		display: flex;
 		flex-direction: column;
 		gap: 2px;
+	}
+	@media (prefers-reduced-transparency: no-preference) {
+		.branding-dropdown {
+			background: var(--color-surface-glass-strong);
+			backdrop-filter: blur(10px);
+			-webkit-backdrop-filter: blur(10px);
+		}
 	}
 	.branding-dropdown-item {
 		display: flex;
@@ -4002,7 +4209,7 @@
 		position: relative;
 		width: 100%;
 		aspect-ratio: 16 / 9;
-		max-height: clamp(320px, 50vh, 560px);
+		max-height: clamp(160px, 46dvh, 560px);
 		background: var(--color-surface-bg);
 		border-radius: var(--radius-md);
 		border: 1px solid var(--color-border-subtle);
@@ -4656,12 +4863,16 @@
 	@media (max-width: 1080px) {
 		.studio-grid {
 			grid-template-columns: 1fr;
+			grid-auto-rows: max-content;
+			align-content: start;
 			overflow: auto;
 		}
 		.stage-pane {
+			min-height: auto;
 			overflow: visible;
 		}
 		.queue-pane {
+			min-height: auto;
 			overflow: visible;
 			max-height: none;
 		}

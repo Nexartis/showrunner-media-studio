@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MIT
 import { assertEquals } from "jsr:@std/assert";
 import {
+  DEFAULT_STUDIO_PORTS,
   probeHttpOrigin,
+  resolveAllowedStudioPorts,
   resolveStudioOrigin,
   STUDIO_SERVICE_ID,
 } from "../src/attach.ts";
@@ -132,5 +134,28 @@ Deno.test("explicit studio origin is identity checked without selecting another 
   } finally {
     if (previous === undefined) Deno.env.delete("MEDIA_STUDIO_ORIGIN");
     else Deno.env.set("MEDIA_STUDIO_ORIGIN", previous);
+  }
+});
+
+Deno.test("resolveAllowedStudioPorts includes all default local Studio ports plus configured ozzyPort", async () => {
+  const temp = await Deno.makeTempDir({ prefix: "desktop-ozzy-ports-" });
+  try {
+    const defaultPorts = await resolveAllowedStudioPorts(temp);
+    for (const port of DEFAULT_STUDIO_PORTS) {
+      assertEquals(defaultPorts.includes(String(port)), true);
+    }
+
+    await Deno.mkdir(`${temp}/.ozzydev`, { recursive: true });
+    await Deno.writeTextFile(
+      `${temp}/.ozzydev/ports.json`,
+      JSON.stringify({ ports: { roles: { "media-studio": 5299 } } }),
+    );
+    const withOzzy = await resolveAllowedStudioPorts(temp);
+    assertEquals(withOzzy[0], "5299");
+    for (const port of DEFAULT_STUDIO_PORTS) {
+      assertEquals(withOzzy.includes(String(port)), true);
+    }
+  } finally {
+    await Deno.remove(temp, { recursive: true });
   }
 });

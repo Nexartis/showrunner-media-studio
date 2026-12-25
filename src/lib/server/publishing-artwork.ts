@@ -5,6 +5,8 @@ import { promisify } from 'node:util';
 import sharp from 'sharp';
 import { z } from 'zod';
 
+sharp.cache({ memory: 64, items: 50 });
+
 const invoke = promisify(execFile);
 const model = 'seedream-5-5';
 const mediaHost = 'pub-9df24522a6c64f2595deebb0e3dd72a6.r2.dev';

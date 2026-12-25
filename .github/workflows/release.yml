@@ -135,6 +135,8 @@ jobs:
     runs-on: ${{ matrix.runner }}
     permissions:
       contents: read
+    env:
+      ONNXRUNTIME_NODE_INSTALL: skip
     strategy:
       fail-fast: false
       matrix:
@@ -165,6 +167,57 @@ jobs:
 
       - name: Package self-contained Linux bundle
         run: pnpm run package:linux
+
+      - name: Verify unpacked Linux bundle
+        run: |
+          set -euo pipefail
+          VERIFY_DIR="${RUNNER_TEMP:-/var/tmp}/verify-linux-bundle-${{ matrix.arch }}"
+          rm -rf "${VERIFY_DIR}"
+          mkdir -p "${VERIFY_DIR}"
+          tar -xzf "dist/linux/showrunner-media-studio-linux-${{ matrix.arch }}.tar.gz" -C "${VERIFY_DIR}"
+          BUNDLE_DIR="$(find "${VERIFY_DIR}" -maxdepth 1 -mindepth 1 -type d -name 'Showrunner-MediaStudio-*' | head -n1)"
+          test -d "${BUNDLE_DIR}"
+
+          bash -n "${BUNDLE_DIR}/install.sh" "${BUNDLE_DIR}/uninstall.sh" "${BUNDLE_DIR}/bin/showrunner-studio" dist/linux/PKGBUILD
+          grep -Fq "options=('!strip' '!debug')" dist/linux/PKGBUILD
+          grep -Fq "provides=('showrunner-mediastudio')" dist/linux/PKGBUILD
+          grep -Fq "conflicts=('showrunner-mediastudio')" dist/linux/PKGBUILD
+          grep -Fq "hicolor-icon-theme" dist/linux/PKGBUILD
+          grep -Fq -- "--no-preserve=ownership" dist/linux/PKGBUILD
+
+          for size in 48x48 128x128 256x256 512x512 1024x1024; do
+            test -s "${BUNDLE_DIR}/share/icons/hicolor/${size}/apps/showrunner-mediastudio.png"
+          done
+          if compgen -G "${BUNDLE_DIR}/bin/com.deno.desktop.*.desktop" >/dev/null; then
+            echo "Error: stray com.deno.desktop.*.desktop found in bin/" >&2
+            exit 1
+          fi
+
+          "${BUNDLE_DIR}/StudioRuntime/node" --version
+          "${BUNDLE_DIR}/bin/showrunner-studio" --status
+
+          if [ -d "${BUNDLE_DIR}/StudioRuntime/node_modules/onnxruntime-web" ]; then
+            echo "Error: browser-only onnxruntime-web was bundled into StudioRuntime" >&2
+            exit 1
+          fi
+          CUDA_LIBS="$(find "${BUNDLE_DIR}/StudioRuntime" -type f \( -name '*onnxruntime_providers_cuda*' -o -name '*onnxruntime_providers_tensorrt*' -o -name '*onnxruntime_providers_shared*' \))"
+          if [ -n "${CUDA_LIBS}" ]; then
+            echo "Error: unexpected CUDA/TensorRT libraries in StudioRuntime: ${CUDA_LIBS}" >&2
+            exit 1
+          fi
+
+          RUNTIME_MB="$(du -sm "${BUNDLE_DIR}/StudioRuntime" | awk '{print $1}')"
+          echo "StudioRuntime unpacked size: ${RUNTIME_MB} MiB"
+          if [ "${RUNTIME_MB}" -gt 260 ]; then
+            echo "Error: StudioRuntime unpacked size ${RUNTIME_MB} MiB exceeds 260 MiB bloat budget" >&2
+            exit 1
+          fi
+
+          (
+            cd "${BUNDLE_DIR}/StudioRuntime"
+            NODE_PATH="" ./node --input-type=module -e "import('@huggingface/transformers').then((m) => { if (typeof m?.pipeline !== 'function') process.exit(1); console.log('bundled-transformers-ok:' + m.env.version); })"
+          )
+          rm -rf "${VERIFY_DIR}"
 
       - name: Upload Linux bundle artifacts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -333,10 +386,13 @@ jobs:
           arch=('x86_64' 'aarch64')
           url="${REPO_URL}"
           license=('MIT')
-          depends=('ffmpeg' 'webkit2gtk-4.1' 'gtk3')
+          provides=('showrunner-mediastudio')
+          conflicts=('showrunner-mediastudio')
+          depends=('ffmpeg' 'webkit2gtk-4.1' 'gtk3' 'hicolor-icon-theme')
           optdepends=('libva: VA-API hardware video encoding' 'nvidia-utils: NVIDIA NVENC hardware encoding')
-          source_x86_64=("showrunner-media-studio-linux-x64.tar.gz::${REPO_URL}/releases/download/${RELEASE_TAG}/showrunner-media-studio-linux-x64.tar.gz")
-          source_aarch64=("showrunner-media-studio-linux-arm64.tar.gz::${REPO_URL}/releases/download/${RELEASE_TAG}/showrunner-media-studio-linux-arm64.tar.gz")
+          options=('!strip' '!debug')
+          source_x86_64=("\${pkgname}-\${pkgver}-linux-x64.tar.gz::${REPO_URL}/releases/download/${RELEASE_TAG}/showrunner-media-studio-linux-x64.tar.gz")
+          source_aarch64=("\${pkgname}-\${pkgver}-linux-arm64.tar.gz::${REPO_URL}/releases/download/${RELEASE_TAG}/showrunner-media-studio-linux-arm64.tar.gz")
           sha256sums_x86_64=('${X64_SHA}')
           sha256sums_aarch64=('${ARM64_SHA}')
 
@@ -345,7 +401,8 @@ jobs:
           	src_root="\$(find "\${srcdir}" -maxdepth 1 -mindepth 1 -type d -name 'Showrunner-MediaStudio-*' | head -n1)"
           	cd "\${src_root}"
           	install -dm755 "\${pkgdir}/opt/showrunner-mediastudio"
-          	cp -a bin StudioRuntime "\${pkgdir}/opt/showrunner-mediastudio/"
+          	cp -a --no-preserve=ownership bin StudioRuntime "\${pkgdir}/opt/showrunner-mediastudio/"
+          	chmod -R a+rX "\${pkgdir}/opt/showrunner-mediastudio"
           	for doc in LICENSE NOTICE README.md; do
           		if [ -f "\${doc}" ]; then
           			install -Dm644 "\${doc}" "\${pkgdir}/usr/share/licenses/\${pkgname}/\${doc}"
@@ -354,9 +411,11 @@ jobs:
           	install -dm755 "\${pkgdir}/usr/bin"
           	ln -s "/opt/showrunner-mediastudio/bin/showrunner-studio" "\${pkgdir}/usr/bin/showrunner-studio"
           	install -Dm644 "share/applications/showrunner-mediastudio.desktop" "\${pkgdir}/usr/share/applications/showrunner-mediastudio.desktop"
-          	if [ -f "share/icons/hicolor/1024x1024/apps/showrunner-mediastudio.png" ]; then
-          		install -Dm644 "share/icons/hicolor/1024x1024/apps/showrunner-mediastudio.png" "\${pkgdir}/usr/share/icons/hicolor/1024x1024/apps/showrunner-mediastudio.png"
-          	fi
+          	for size in 48x48 128x128 256x256 512x512 1024x1024; do
+          		if [ -f "share/icons/hicolor/\${size}/apps/showrunner-mediastudio.png" ]; then
+          			install -Dm644 "share/icons/hicolor/\${size}/apps/showrunner-mediastudio.png" "\${pkgdir}/usr/share/icons/hicolor/\${size}/apps/showrunner-mediastudio.png"
+          		fi
+          	done
           }
           PKGBUILD
 

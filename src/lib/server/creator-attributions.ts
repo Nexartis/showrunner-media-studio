@@ -212,6 +212,7 @@ function openAttributionDb(explicitPath?: string, readOnly = false): Database.Da
 		mkdirSync(dirname(dbPath), { recursive: true });
 		const initDb = new Database(dbPath);
 		try {
+			initDb.pragma('foreign_keys = ON');
 			initDb.pragma('journal_mode = WAL');
 			initDb.pragma('synchronous = NORMAL');
 			initDb.pragma('busy_timeout = 10000');
@@ -229,6 +230,7 @@ function openAttributionDb(explicitPath?: string, readOnly = false): Database.Da
 		}
 		if (!pooled) {
 			pooled = new Database(dbPath, { readonly: true });
+			pooled.pragma('foreign_keys = ON');
 			pooled.pragma('busy_timeout = 10000');
 			pooled.pragma('temp_store = MEMORY');
 			pooled.pragma('cache_size = -16000');
@@ -237,10 +239,27 @@ function openAttributionDb(explicitPath?: string, readOnly = false): Database.Da
 		return pooled;
 	}
 	const db = new Database(dbPath);
+	db.pragma('foreign_keys = ON');
 	db.pragma('busy_timeout = 10000');
 	db.pragma('synchronous = NORMAL');
 	db.pragma('temp_store = MEMORY');
 	return db;
+}
+
+export function isAttributionDatabaseForeignKeysEnabled(dbPath?: string): {
+	readOnly: boolean;
+	readWrite: boolean;
+} {
+	const ro = openAttributionDb(dbPath, true);
+	const rw = openAttributionDb(dbPath, false);
+	try {
+		return {
+			readOnly: ro.pragma('foreign_keys', { simple: true }) === 1,
+			readWrite: rw.pragma('foreign_keys', { simple: true }) === 1
+		};
+	} finally {
+		rw.close();
+	}
 }
 
 export function listCreatorAttributions(dbPath?: string): CreatorAttributionRecord[] {
