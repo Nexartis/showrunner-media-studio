@@ -22,6 +22,7 @@ import { classifyContentTemplateAndTags } from './branding-classification';
 import { inventoryFileSha256, rememberDownloadHash } from './branding-inventory';
 import {
 	analyzeBrandingReviews,
+	invalidateBrandingReviewsCache,
 	listBrandingReviews,
 	getActiveRebrandProtectedPaths,
 	listRebrandJobs,
@@ -52,7 +53,13 @@ import {
 } from './multi-source-catalog';
 import { getEmbeddedSignalRuntime, resolveSignalProviderEnv } from './signal-runtime';
 import { getShowrunnerBrandedUploadManager } from './showrunner-branded-upload';
-import { canSweepCompilerOutput, getOrCreateShowCompilerEngine } from './show-compiler/engine';
+import { getShowrunnerWheelPublishManager } from './showrunner-wheel-publish';
+import {
+	canSweepCompilerOutput,
+	getActiveShowCompilerRenders,
+	getOrCreateShowCompilerEngine,
+	onShowCompilerRenderSettled
+} from './show-compiler/engine';
 import {
 	DEFAULT_AUTO_DELETE_PUBLISHED_WHEELS,
 	DEFAULT_LOCAL_BRANDED_CACHE_LIMIT_GB,
@@ -122,6 +129,7 @@ export type AutopilotState =
 export type AutopilotStage =
 	| 'idle'
 	| 'polling'
+	| 'yielding'
 	| 'qc'
 	| 'research'
 	| 'branding'
@@ -177,6 +185,7 @@ export interface AutopilotSnapshot {
 	config: AutopilotConfig;
 	state: AutopilotState;
 	currentStage: AutopilotStage;
+	deferredReason?: string | null;
 	running: boolean;
 	lastPollAt: string | null;
 	nextPollAt: string | null;
@@ -491,6 +500,8 @@ export class ShowrunnerAutopilot {
 	private config: AutopilotConfig = loadConfig();
 	private state: AutopilotState = this.config.enabled ? 'idle' : 'paused';
 	private currentStage: AutopilotStage = 'idle';
+	private deferredReason: string | null = null;
+	private lastYieldLogAt = 0;
 	private running = false;
 	private pendingPollTrigger: 'manual' | 'scheduled' | 'boot' | null = null;
 	private pendingIntakePass = false;
@@ -509,9 +520,12 @@ export class ShowrunnerAutopilot {
 	private downloadDebounceTimer: ReturnType<typeof setTimeout> | null = null;
 	private uploadDebounceTimer: ReturnType<typeof setTimeout> | null = null;
 	private continuationTimer: ReturnType<typeof setTimeout> | null = null;
+	private foregroundResumeTimer: ReturnType<typeof setTimeout> | null = null;
 	private unsubDownloads: (() => void) | null = null;
 	private unsubUploads: (() => void) | null = null;
 	private unsubRebrands: (() => void) | null = null;
+	private unsubRenders: (() => void) | null = null;
+	private unsubWheelUploads: (() => void) | null = null;
 	private readonly researchCooldown = new FailureCooldown({
 		transientBaseMs: 2 * 60_000,
 		transientMaxMs: 30 * 60_000,
@@ -578,13 +592,63 @@ export class ShowrunnerAutopilot {
 		this.timer.unref?.();
 	}
 
+	private getForegroundBusyReason(): string | null {
+		const renders = typeof getActiveShowCompilerRenders === 'function' ? getActiveShowCompilerRenders() : [];
+		if (renders.length > 0) {
+			return `Active broadcast render in progress (${renders[0]!.compId})`;
+		}
+		const uploads = getShowrunnerWheelPublishManager?.()?.getActiveUploads?.() ?? [];
+		if (uploads.length > 0) {
+			return `Active broadcast wheel upload in progress (${uploads[0]!.compId})`;
+		}
+		return null;
+	}
+
+	private onForegroundSettled(): void {
+		if (this.getForegroundBusyReason()) return;
+		getShowrunnerDownloadManager().setForegroundDeferred?.(false);
+		if (!this.deferredReason) return;
+		this.deferredReason = null;
+		if (this.currentStage === 'yielding' && !this.running) {
+			this.currentStage = 'idle';
+		}
+		if (this.foregroundResumeTimer) clearTimeout(this.foregroundResumeTimer);
+		this.foregroundResumeTimer = setTimeout(() => {
+			this.foregroundResumeTimer = null;
+			if (this.getForegroundBusyReason() || this.running) return;
+			if (this.pendingPollTrigger) {
+				const trigger = this.pendingPollTrigger;
+				this.pendingPollTrigger = null;
+				void this.pollNow(trigger);
+			} else if (this.pendingIntakePass) {
+				const safe = this.pendingIntakeSafeCodriveOnly;
+				this.pendingIntakePass = false;
+				this.pendingIntakeSafeCodriveOnly = false;
+				void this.processIntakeOnly(safe ? { safeCodriveOnly: true } : undefined);
+			}
+		}, 3_000);
+		this.foregroundResumeTimer.unref?.();
+	}
+
 	start(): void {
 		if (process.env.MEDIA_STUDIO_DISABLE_AUTOPILOT === '1') return;
 		if (this.timer) return;
 		this.config = loadConfig();
 		this.scheduleTimer();
+		if (!this.unsubRenders && typeof onShowCompilerRenderSettled === 'function') {
+			this.unsubRenders = onShowCompilerRenderSettled(() => {
+				this.onForegroundSettled();
+			});
+		}
+		if (!this.unsubWheelUploads) {
+			this.unsubWheelUploads =
+				getShowrunnerWheelPublishManager?.()?.onUploadFinished?.(() => {
+					this.onForegroundSettled();
+				}) ?? null;
+		}
 		if (!this.unsubDownloads) {
 			this.unsubDownloads = getShowrunnerDownloadManager().onJobCompleted((job) => {
+				invalidateBrandingReviewsCache();
 				if (job.localPath && job.sha256) {
 					rememberDownloadHash(job.localPath, job.bytesDownloaded, job.sha256);
 				}
@@ -680,6 +744,20 @@ export class ShowrunnerAutopilot {
 			clearTimeout(this.continuationTimer);
 			this.continuationTimer = null;
 		}
+		if (this.foregroundResumeTimer) {
+			clearTimeout(this.foregroundResumeTimer);
+			this.foregroundResumeTimer = null;
+		}
+		if (this.unsubRenders) {
+			this.unsubRenders();
+			this.unsubRenders = null;
+		}
+		if (this.unsubWheelUploads) {
+			this.unsubWheelUploads();
+			this.unsubWheelUploads = null;
+		}
+		getShowrunnerDownloadManager().setForegroundDeferred?.(false);
+		this.deferredReason = null;
 		if (this.unsubDownloads) {
 			this.unsubDownloads();
 			this.unsubDownloads = null;
@@ -882,6 +960,23 @@ export class ShowrunnerAutopilot {
 	async processIntakeOnly(options?: { safeCodriveOnly?: boolean }): Promise<AutopilotSnapshot> {
 		if (process.env.MEDIA_STUDIO_DISABLE_AUTOPILOT === '1') return this.getSnapshot();
 		if (await this.storageBlocked()) return this.getSnapshot();
+		const busyReason = this.getForegroundBusyReason();
+		if (busyReason) {
+			getShowrunnerDownloadManager().setForegroundDeferred?.(true);
+			this.deferredReason = busyReason;
+			this.currentStage = 'yielding';
+			this.pendingIntakePass = true;
+			if (options?.safeCodriveOnly) {
+				this.pendingIntakeSafeCodriveOnly = true;
+			}
+			if (Date.now() - this.lastYieldLogAt > 30_000) {
+				this.lastYieldLogAt = Date.now();
+				this.record('config', `Yielding background intake: ${busyReason}. Will resume automatically when finished.`);
+			}
+			return this.getSnapshot();
+		}
+		getShowrunnerDownloadManager().setForegroundDeferred?.(false);
+		this.deferredReason = null;
 		if (this.running) {
 			this.pendingIntakePass = true;
 			if (options?.safeCodriveOnly) {
@@ -1030,6 +1125,7 @@ export class ShowrunnerAutopilot {
 			directorManaged: managed,
 			state: this.state,
 			currentStage: this.currentStage,
+			deferredReason: this.deferredReason,
 			running: this.running,
 			lastPollAt: this.lastPollAt,
 			nextPollAt: this.nextPollAt,
@@ -1050,6 +1146,22 @@ export class ShowrunnerAutopilot {
 		)
 			return this.getSnapshot();
 		if (await this.storageBlocked()) return this.getSnapshot();
+		const busyReason = this.getForegroundBusyReason();
+		if (busyReason && trigger !== 'manual') {
+			getShowrunnerDownloadManager().setForegroundDeferred?.(true);
+			this.deferredReason = busyReason;
+			this.currentStage = 'yielding';
+			this.pendingPollTrigger = this.pendingPollTrigger ?? trigger;
+			if (Date.now() - this.lastYieldLogAt > 30_000) {
+				this.lastYieldLogAt = Date.now();
+				this.record('config', `Yielding scheduled Auto-Pilot poll: ${busyReason}. Will resume automatically when finished.`);
+			}
+			return this.getSnapshot();
+		}
+		if (!busyReason) {
+			getShowrunnerDownloadManager().setForegroundDeferred?.(false);
+			this.deferredReason = null;
+		}
 		if (this.running) {
 			// Never silently drop a scheduled/manual poll while heavy maintenance is running
 			this.pendingPollTrigger =
@@ -1233,7 +1345,18 @@ export class ShowrunnerAutopilot {
 			}
 
 			// 2. ALWAYS process downloaded videos already on disk (QC + Research + Auto-Brand)
-			// even if remote Showrunner auth is temporarily waiting for reconnect.
+			// even if remote Showrunner auth is temporarily waiting for reconnect — unless
+			// a foreground broadcast render or wheel upload is active (yield CPU & SMB I/O).
+			const postPollBusy = this.getForegroundBusyReason();
+			if (postPollBusy) {
+				getShowrunnerDownloadManager().setForegroundDeferred?.(true);
+				this.deferredReason = postPollBusy;
+				this.currentStage = 'yielding';
+				this.pendingIntakePass = true;
+				this.record('config', `Yielding heavy local processing: ${postPollBusy}.`);
+				this.state = remotePollError ? 'error' : this.config.enabled ? 'idle' : 'paused';
+				return this.getSnapshot();
+			}
 			this.state = 'processing';
 			await this.processPendingIntake(options);
 

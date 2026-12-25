@@ -246,6 +246,7 @@
 	}
 	let loading = $state(true);
 	let error = $state('');
+	let promotingSha = $state<string | null>(null);
 	let filter = $state<Filter>('review');
 	let search = $state('');
 	let selectedSha = $state('');
@@ -1348,9 +1349,75 @@
 	}
 
 	function showToast(message: string): void {
+		error = '';
 		toast = message;
 		if (toastTimer) clearTimeout(toastTimer);
 		toastTimer = setTimeout(() => (toast = ''), 4000);
+	}
+
+	function isBumperCandidate(item: BrandingReviewItem): boolean {
+		if (item.label.template === 'bumper' || (item.contentTags ?? []).includes('bumper')) return true;
+		if (typeof item.durationSeconds === 'number' && item.durationSeconds > 0 && item.durationSeconds <= 45) {
+			return true;
+		}
+		return /\b(bumper|ident|intro|outro|stinger|opener|closer|logo\s*reveal|station\s*id)\b/iu.test(
+			`${item.label.title} ${item.fileName}`
+		);
+	}
+
+	async function promoteToStationAsset(item: BrandingReviewItem): Promise<void> {
+		if (promotingSha) return;
+		promotingSha = item.sourceSha256;
+		error = '';
+		toast = '';
+		try {
+			const response = await fetch('/api/branding/promote-station-asset', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({
+					sourceSha256: item.sourceSha256,
+					sourcePath: item.filePath,
+					title: item.label.title.trim() || item.fileName.replace(/\.[^.]+$/u, ''),
+					artist: item.label.artist.trim() || 'Station Asset',
+					reviewerName: item.reviewerName || 'Curator',
+					expectedUpdatedAt: item.updatedAt ?? null
+				})
+			});
+			const data = (await response.json().catch(() => ({}))) as {
+				ok?: boolean;
+				message?: string;
+				stationAsset?: { id: string; title: string; removedBrandedDuplicates: number };
+				saved?: { updatedAt?: string; decision?: BrandingReviewItem['decision']; note?: string };
+			};
+			if (!response.ok || !data.ok) {
+				throw new Error(data.message ?? `Could not move to unbranded station assets (HTTP ${response.status}).`);
+			}
+			items = items.map((row) =>
+				row.sourceSha256 === item.sourceSha256
+					? {
+							...row,
+							decision: 'held',
+							label: { ...row.label, template: 'bumper' },
+							contentTags: ['bumper'],
+							note: data.saved?.note ?? row.note,
+							updatedAt: data.saved?.updatedAt ?? row.updatedAt
+						}
+					: row
+			);
+			rememberBaseline(items);
+			const dupNote =
+				(data.stationAsset?.removedBrandedDuplicates ?? 0) > 0
+					? ` and removed ${data.stationAsset!.removedBrandedDuplicates} branded duplicate(s)`
+					: '';
+			showToast(
+				`Moved "${data.stationAsset?.title || item.label.title}" to unbranded Station Assets (${data.stationAsset?.id})${dupNote}. Held out of Brand & Label.`
+			);
+		} catch (cause) {
+			toast = '';
+			error = cause instanceof Error ? cause.message : String(cause);
+		} finally {
+			promotingSha = null;
+		}
 	}
 
 	async function load(): Promise<void> {
@@ -2985,6 +3052,19 @@
 								>
 									Approve &amp; Next
 								</button>
+								{#if isBumperCandidate(selectedItem)}
+									<button
+										type="button"
+										class="btn-ghost"
+										onclick={() => void promoteToStationAsset(selectedItem)}
+										disabled={promotingSha === selectedItem.sourceSha256 || savingSha === selectedItem.sourceSha256}
+										title="Copy raw video directly to Show Compiler unbranded Station Assets (no lower-third overlay) and hold out of Brand & Label"
+									>
+										{promotingSha === selectedItem.sourceSha256
+											? 'Moving…'
+											: 'Move to Unbranded Asset'}
+									</button>
+								{/if}
 								{#if selectedItem.decision !== 'held'}
 									<button
 										type="button"
@@ -3078,6 +3158,17 @@
 								<p class="detail-line mono">{selectedItem.filePath}</p>
 
 								<div class="detail-actions">
+									<button
+										type="button"
+										class="btn-mini"
+										onclick={() => void promoteToStationAsset(selectedItem)}
+										disabled={promotingSha === selectedItem.sourceSha256 || savingSha === selectedItem.sourceSha256}
+										title="Copy raw unbranded file into Show Compiler Station Assets (skips lower-third branding) and hold from Brand & Label"
+									>
+										{promotingSha === selectedItem.sourceSha256
+											? 'Moving…'
+											: 'Move to Unbranded Asset'}
+									</button>
 									<button
 										type="button"
 										class="btn-mini"

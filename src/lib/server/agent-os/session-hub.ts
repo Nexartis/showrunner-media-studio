@@ -315,7 +315,9 @@ export class AgentOsSessionHub {
 			}
 			db.pragma('journal_mode = WAL');
 			db.pragma('synchronous = NORMAL');
-			db.pragma('busy_timeout = 4000');
+			db.pragma('busy_timeout = 8000');
+			db.pragma('temp_store = MEMORY');
+			db.pragma('cache_size = -8000');
 			db.exec(CREATE_SCHEMA);
 			this.db = db;
 			if (!this.hydrated) {

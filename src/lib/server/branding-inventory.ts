@@ -94,11 +94,24 @@ function hashCachePath(): string {
 	);
 }
 
+let cachedHashCachePath = '';
+let cachedHashCacheSig = '';
+let cachedHashCacheData: Record<string, HashCacheEntry> | null = null;
+
 function loadHashCache(): Record<string, HashCacheEntry> {
 	const path = hashCachePath();
 	try {
+		const st = statSync(path);
+		const sig = `${st.size}:${st.mtimeMs}`;
+		if (cachedHashCacheData && cachedHashCachePath === path && cachedHashCacheSig === sig) {
+			return cachedHashCacheData;
+		}
 		const parsed = JSON.parse(readFileSync(path, 'utf8'));
-		return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+		const result = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+		cachedHashCachePath = path;
+		cachedHashCacheSig = sig;
+		cachedHashCacheData = result;
+		return result;
 	} catch {
 		// The hash cache is derived state; a missing or corrupt cache costs a
 		// re-hash and must never block the label inventory.
@@ -112,6 +125,14 @@ function saveHashCache(cache: Record<string, HashCacheEntry>): void {
 	const temp = `${path}.${process.pid}.tmp`;
 	writeFileSync(temp, `${JSON.stringify(cache, null, 2)}\n`, { mode: 0o600 });
 	renameSync(temp, path);
+	try {
+		const st = statSync(path);
+		cachedHashCachePath = path;
+		cachedHashCacheSig = `${st.size}:${st.mtimeMs}`;
+		cachedHashCacheData = cache;
+	} catch {
+		cachedHashCacheData = null;
+	}
 }
 
 export function sha256FileSync(filePath: string): string {

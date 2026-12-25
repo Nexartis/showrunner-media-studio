@@ -381,6 +381,11 @@
 
 	let autosaveTimer: ReturnType<typeof setTimeout> | null = null;
 	let searchTimer: ReturnType<typeof setTimeout> | null = null;
+	let previewPlanTimer: ReturnType<typeof setTimeout> | null = null;
+	let previewPlanAbort: AbortController | null = null;
+	let externalSyncInFlight = false;
+	let hideOffline = $state(true);
+	let pruningOffline = $state(false);
 	let saveInFlightPromise: Promise<boolean> | null = null;
 	const pollTimers = new SvelteMap<string, ReturnType<typeof setInterval>>();
 
@@ -408,6 +413,34 @@
 		const hydrated = hydrateCompilationRecord(activeComp);
 		if (Array.isArray(hydrated.items)) return hydrated.items;
 		return hydrated.clipIds.map((id) => ({ id, kind: 'clip' as const }));
+	});
+	const activeItemIdSet = $derived(new SvelteSet<string>(activeItems.map((c) => c.id)));
+	const offlineCatalogCount = $derived(
+		catalogItems.filter((item) => item.playable === false).length
+	);
+	const catalogSearchIndex = $derived.by(() => {
+		const map = new SvelteMap<string, string>();
+		for (const item of catalogItems) {
+			const eff = effectiveCatalogById.get(item.id) ?? item;
+			const corr = corrections.entries[item.id];
+			const parts = [
+				item.id,
+				eff.title,
+				eff.name,
+				eff.creatorName,
+				eff.artist,
+				eff.genre,
+				eff.handle,
+				eff.brandingLabel,
+				corr?.note,
+				...(eff.tags ?? []),
+				...(eff.moods ?? []),
+				...(eff.themes ?? []),
+				...(eff.seasonalTags ?? [])
+			];
+			map.set(item.id, parts.filter(Boolean).join(' ').toLowerCase());
+		}
+		return map;
 	});
 
 	const otherCompUsageByItemId = $derived.by(() => {
@@ -900,7 +933,10 @@
 	const bumperCatalogCount = $derived(catalogItems.filter((item) => item.kind === 'bumper').length);
 
 	const filteredLocalCatalog = $derived.by(() => {
+		const qLower = searchQuery.trim().toLowerCase();
+		const qTokens = qLower ? qLower.split(/\s+/u).filter(Boolean) : [];
 		const filtered = catalogItems.filter((item) => {
+			if (hideOffline && item.playable === false) return false;
 			if (kindFilter && item.kind !== kindFilter) return false;
 			const corr = corrections.entries[item.id];
 			const eff = effectiveCatalogById.get(item.id) ?? item;
@@ -909,7 +945,11 @@
 				if (eff.kind === 'bumper' && kindFilter !== 'bumper') return false;
 				if (!isUploadedLast30Days(eff)) return false;
 			}
-			if (!matchesCatalogSearch(item, searchQuery, corr)) return false;
+			if (qTokens.length > 0) {
+				const hay = catalogSearchIndex.get(item.id) ?? '';
+				const fastMatch = qTokens.every((t) => hay.includes(t));
+				if (!fastMatch && !matchesCatalogSearch(item, searchQuery, corr)) return false;
+			}
 			if (genreFilter && (eff.genre ?? '').trim() !== genreFilter) return false;
 			if (tagFilter && !synthesizedTags(eff).includes(tagFilter)) return false;
 			if (durationFilter) {
@@ -1802,21 +1842,30 @@
 	function startBroadcastPoll(compId: string) {
 		const pollKey = `pub:${compId}`;
 		if (pollTimers.has(pollKey)) clearInterval(pollTimers.get(pollKey)!);
+		let inFlight = false;
 		const timer = setInterval(async () => {
-			// Passive poll lets the 30s server HLS watcher handle remote transcode & auto-attach without racing
-			const pollRes = await showCompilerApi.fetchBroadcastStatus({ compId, poll: false });
-			if (pollRes.ok && pollRes.data.records?.[compId]) {
-				const rec = pollRes.data.records[compId];
-				broadcastRecords = { ...broadcastRecords, [compId]: rec };
-				if (
-					rec.phase === 'published_to_broadcaster' ||
-					rec.phase === 'ready_for_broadcast' ||
-					rec.phase === 'failed'
-				) {
-					clearInterval(timer);
-					pollTimers.delete(pollKey);
-					setStatus(rec.message, rec.phase === 'failed' ? 'error' : 'ok');
+			if (inFlight) return;
+			inFlight = true;
+			try {
+				// Passive poll lets the 30s server HLS watcher handle remote transcode & auto-attach without racing
+				const pollRes = await showCompilerApi.fetchBroadcastStatus({ compId, poll: false });
+				if (pollRes.ok && pollRes.data.records?.[compId]) {
+					const rec = pollRes.data.records[compId];
+					broadcastRecords = { ...broadcastRecords, [compId]: rec };
+					if (
+						rec.phase === 'published_to_broadcaster' ||
+						rec.phase === 'ready_for_broadcast' ||
+						rec.phase === 'failed'
+					) {
+						clearInterval(timer);
+						pollTimers.delete(pollKey);
+						setStatus(rec.message, rec.phase === 'failed' ? 'error' : 'ok');
+					}
 				}
+			} catch {
+				// Ignore transient poll glitches
+			} finally {
+				inFlight = false;
 			}
 		}, 4000);
 		pollTimers.set(pollKey, timer);
@@ -1832,30 +1881,39 @@
 
 	function watchRenderJob(log: string, compIds: string[] = [], autoPublish = false) {
 		if (pollTimers.has(log)) return;
+		let inFlight = false;
 		const timer = setInterval(async () => {
-			const res = await showCompilerApi.fetchRenderJob(log);
-			if (!res.ok || res.data.status !== 'running') {
-				clearInterval(timer);
-				pollTimers.delete(log);
-				const planRes = await showCompilerApi.fetchPlan();
-				if (planRes.ok) planStatus = planRes.data;
-				if (modal?.kind === 'queue') {
-					await openQueueModal();
-				}
-				if (res.data?.status === 'complete') {
-					setStatus(
-						autoPublish
-							? 'Render complete — autonomous broadcast publish started.'
-							: 'Render job complete.',
-						'ok'
-					);
-					if (autoPublish) {
-						void loadBroadcastState(false);
-						for (const id of compIds) startBroadcastPoll(id);
+			if (inFlight) return;
+			inFlight = true;
+			try {
+				const res = await showCompilerApi.fetchRenderJob(log);
+				if (!res.ok || res.data.status !== 'running') {
+					clearInterval(timer);
+					pollTimers.delete(log);
+					const planRes = await showCompilerApi.fetchPlan();
+					if (planRes.ok) planStatus = planRes.data;
+					if (modal?.kind === 'queue') {
+						await openQueueModal();
 					}
-				} else {
-					setStatus(`Render job finished (${res.data?.status ?? 'done'}).`, 'warn');
+					if (res.data?.status === 'complete') {
+						setStatus(
+							autoPublish
+								? 'Render complete — autonomous broadcast publish started.'
+								: 'Render job complete.',
+							'ok'
+						);
+						if (autoPublish) {
+							void loadBroadcastState(false);
+							for (const id of compIds) startBroadcastPoll(id);
+						}
+					} else {
+						setStatus(`Render job finished (${res.data?.status ?? 'done'}).`, 'warn');
+					}
 				}
+			} catch {
+				// Ignore transient poll glitches
+			} finally {
+				inFlight = false;
 			}
 		}, 3000);
 		pollTimers.set(log, timer);
@@ -1885,16 +1943,36 @@
 		}, 400);
 	}
 
+	function schedulePreviewPlan(comp: CompilationRecord) {
+		if (previewPlanTimer) clearTimeout(previewPlanTimer);
+		previewPlanTimer = setTimeout(() => {
+			previewPlanTimer = null;
+			void refreshPreviewPlan(comp, false);
+		}, 250);
+	}
+
 	async function refreshPreviewPlan(comp: CompilationRecord, rotateBumpers = false) {
 		if (rotateBumpers) {
 			if (rotatingBumpers || reviewOnly) return;
 			rotatingBumpers = true;
 		}
+		if (previewPlanTimer) {
+			clearTimeout(previewPlanTimer);
+			previewPlanTimer = null;
+		}
+		previewPlanAbort?.abort();
+		const controller = new AbortController();
+		previewPlanAbort = controller;
 		try {
 			const res = await showCompilerApi.previewPlan(
 				rotateBumpers ? { ...comp, rotateBumpers: true } : comp,
-				{ expectedRevision: revision, expectedCompilation: savedComps.get(comp.id) }
+				{
+					expectedRevision: revision,
+					expectedCompilation: savedComps.get(comp.id),
+					signal: controller.signal
+				}
 			);
+			if (controller.signal.aborted) return;
 			if (!res.ok) {
 				if (rotateBumpers) {
 					setStatus(res.data?.error ?? 'Could not rotate bumpers.', 'error');
@@ -1940,15 +2018,20 @@
 				};
 			}
 		} catch (err) {
+			if ((err as { name?: string })?.name === 'AbortError') return;
 			if (rotateBumpers) {
 				setStatus(err instanceof Error ? err.message : 'Bumper rotation failed.', 'error');
 			}
 		} finally {
+			if (previewPlanAbort === controller) previewPlanAbort = null;
 			if (rotateBumpers) rotatingBumpers = false;
 		}
 	}
 
-	function mutateActiveComp(updater: (draft: CompilationRecord) => CompilationRecord) {
+	function mutateActiveComp(
+		updater: (draft: CompilationRecord) => CompilationRecord,
+		opts?: { skipPreview?: boolean }
+	) {
 		if (!activeComp || reviewOnly) return;
 		const id = activeComp.id;
 		let updated: CompilationRecord | null = null;
@@ -1967,7 +2050,9 @@
 		});
 		if (updated) {
 			markDirty(id);
-			void refreshPreviewPlan(updated);
+			if (!opts?.skipPreview) {
+				schedulePreviewPlan(updated);
+			}
 		}
 	}
 
@@ -2074,6 +2159,53 @@
 		}
 	}
 
+	async function handlePruneOfflineCatalog() {
+		if (reviewOnly || pruningOffline) return;
+		pruningOffline = true;
+		try {
+			const res = await showCompilerApi.pruneOfflineCatalog();
+			if (!res.ok || !res.data.ok) {
+				setStatus(res.data.message ?? res.data.error ?? 'Could not prune offline items.', 'error');
+				return;
+			}
+			const catRes = await showCompilerApi.fetchCatalog();
+			if (catRes.ok) catalogItems = catRes.data.items ?? [];
+			const pruned = res.data.prunedCount ?? 0;
+			const skipped = res.data.skippedReferencedCount ?? 0;
+			setStatus(
+				pruned > 0
+					? `Pruned ${pruned} offline drive item${pruned === 1 ? '' : 's'}${skipped > 0 ? ` (${skipped} kept because referenced in a compilation)` : ''}.`
+					: skipped > 0
+						? `No unreferenced offline items to prune (${skipped} referenced in active compilations).`
+						: 'No offline catalog items to prune.',
+				'ok'
+			);
+		} finally {
+			pruningOffline = false;
+		}
+	}
+
+	function removeUnreadableFromActive() {
+		if (reviewOnly || !activeSummary?.technicalIssues?.length) return;
+		const badIds = new SvelteSet<string>(
+			activeSummary.technicalIssues
+				.filter((t) => t.code === 'render_source_not_readable' || t.code === 'source_missing')
+				.map((t) => t.id)
+				.filter(Boolean)
+		);
+		if (badIds.size === 0) return;
+		mutateActiveComp((draft) => {
+			const items = (draft.items ?? []).filter((cue) => !badIds.has(cue.id));
+			return {
+				...draft,
+				items,
+				clipIds: items.filter((i) => i.kind === 'clip').map((i) => i.id),
+				explicitStationCues: true
+			};
+		});
+		setStatus(`Removed ${badIds.size} unreadable cue(s) from running order.`, 'ok');
+	}
+
 	function addCueToActive(
 		item: CatalogItem,
 		role?: CueRole,
@@ -2081,6 +2213,14 @@
 		mode: 'replace' | 'insert' = 'replace'
 	) {
 		if (reviewOnly) return;
+		if (item.playable === false) {
+			const vol = item.offlineVolume ? ` (${item.offlineVolume})` : '';
+			setStatus(
+				`"${item.title || item.name}" is on an offline volume${vol}. Mount the drive or download a cloud copy before adding it.`,
+				'warn'
+			);
+			return;
+		}
 		mutateActiveComp((draft) => {
 			const items = [...(draft.items ?? [])];
 			const nextItem: CompItemRef = {
@@ -2171,6 +2311,14 @@
 		if (payload.kind === 'catalog' && payload.itemId) {
 			const item = catalogById.get(payload.itemId);
 			if (item) {
+				if (item.playable === false) {
+					const vol = item.offlineVolume ? ` (${item.offlineVolume})` : '';
+					setStatus(
+						`"${item.title || item.name}" is on an offline volume${vol}. Mount the drive before adding it.`,
+						'warn'
+					);
+					return;
+				}
 				addCueToActive(item, undefined, targetIndex === 'end' ? null : targetIndex, 'insert');
 				setStatus(`Added "${item.title || item.name}" to running order.`, 'ok');
 			}
@@ -3059,6 +3207,7 @@
 
 	async function syncExternalRevision() {
 		if (
+			externalSyncInFlight ||
 			typeof document === 'undefined' ||
 			document.visibilityState !== 'visible' ||
 			busy ||
@@ -3068,6 +3217,7 @@
 		) {
 			return;
 		}
+		externalSyncInFlight = true;
 		try {
 			const stateRes = await showCompilerApi.fetchState();
 			if (!stateRes.ok) return;
@@ -3093,6 +3243,8 @@
 			}
 		} catch {
 			// Best-effort background sync; explicit saves still enforce optimistic revision fencing.
+		} finally {
+			externalSyncInFlight = false;
 		}
 	}
 
@@ -3541,6 +3693,9 @@
 		pauseAndReleaseMedia(videoEl);
 		if (autosaveTimer) clearTimeout(autosaveTimer);
 		if (searchTimer) clearTimeout(searchTimer);
+		if (aiSearchTimer) clearTimeout(aiSearchTimer);
+		if (previewPlanTimer) clearTimeout(previewPlanTimer);
+		previewPlanAbort?.abort();
 		if (externalSyncTimer) clearInterval(externalSyncTimer);
 		for (const timer of pollTimers.values()) clearInterval(timer);
 		pollTimers.clear();
@@ -4628,11 +4783,14 @@
 									value={activeComp.title || activeComp.name}
 									oninput={(e) => {
 										const nextTitle = e.currentTarget.value;
-										mutateActiveComp((draft) => ({
-											...draft,
-											title: nextTitle,
-											name: draft.name || nextTitle.trim()
-										}));
+										mutateActiveComp(
+											(draft) => ({
+												...draft,
+												title: nextTitle,
+												name: draft.name || nextTitle.trim()
+											}),
+											{ skipPreview: true }
+										);
 									}}
 									onblur={() => void flushSave()}
 									aria-label="Compilation title"
@@ -4701,6 +4859,26 @@
 										<span class="chip info tabular">HLS {activePub.hlsPercent ?? 0}%</span>
 									{:else if activePubCurrent && activePub?.phase === 'uploading_wheel'}
 										<span class="chip info tabular">Uploading {activePub.percent}%</span>
+									{:else if activePubCurrent && activePub?.phase === 'ready_for_broadcast' && activePub.channelAttachStatus === 'failed'}
+										<span class="chip danger" title={activePub.error ?? 'Channel attach failed'}>Attach failed</span>
+										{#if activePub.channelId || defaultChannelId}
+											<button
+												type="button"
+												class="btn-mini"
+												disabled={busy}
+												onclick={() =>
+													void handleAttachChannel(
+														activeComp.id,
+														activePub.channelId || defaultChannelId!,
+														activePub.channelName ||
+															broadcastChannels.find((c) => c.id === (activePub.channelId || defaultChannelId))?.name ||
+															null
+													)}
+												title="Reconcile with Showrunner /airings and retry channel attachment without re-uploading"
+											>
+												Reconcile &amp; Retry Attach
+											</button>
+										{/if}
 									{:else if activePubCurrent && activePub?.phase === 'ready_for_broadcast'}
 										<span class="chip ok">HLS Ready</span>
 									{:else if activeSummary?.broadcastMaster?.profileCurrent && activeSummary?.matchesRender}
@@ -4930,9 +5108,22 @@
 							</div>
 						{/if}
 						{#if (activeSummary?.technicalIssues?.length ?? 0) > 0}
+							{@const hasUnreadable = activeSummary!.technicalIssues.some(
+								(t) => t.code === 'render_source_not_readable' || t.code === 'source_missing'
+							)}
 							<div class="diag-banner warn" role="status">
 								<strong>{activeSummary!.technicalIssues.length} media integrity note(s):</strong>
 								<span>{activeSummary!.technicalIssues.map((t) => t.message).join(' · ')}</span>
+								{#if hasUnreadable && !reviewOnly}
+									<button
+										type="button"
+										class="btn-mini"
+										onclick={removeUnreadableFromActive}
+										title="Remove unreadable or offline cues from this compilation"
+									>
+										Remove unreadable
+									</button>
+								{/if}
 							</div>
 						{/if}
 
@@ -6120,6 +6311,29 @@
 						{#if isLocalLibraryView}
 							<div class="list-meta">
 								<span>Showing {pagedLocalCatalog.length} of {filteredLocalCatalog.length}</span>
+								{#if offlineCatalogCount > 0}
+									<span class="offline-pill">
+										{offlineCatalogCount} offline {hideOffline ? 'hidden' : 'shown'}
+										<button
+											type="button"
+											class="btn-mini"
+											onclick={() => (hideOffline = !hideOffline)}
+										>
+											{hideOffline ? 'Show' : 'Hide'}
+										</button>
+										{#if !reviewOnly}
+											<button
+												type="button"
+												class="btn-mini"
+												disabled={pruningOffline}
+												onclick={() => void handlePruneOfflineCatalog()}
+												title="Remove unreferenced offline external-drive items from catalog"
+											>
+												{pruningOffline ? 'Pruning…' : 'Prune'}
+											</button>
+										{/if}
+									</span>
+								{/if}
 								{#if filteredLocalCatalog.length > LOCAL_PAGE_SIZE}
 									<span class="pager-btns">
 										<button
@@ -6225,7 +6439,8 @@
 								{#each pagedLocalCatalog as rawItem (rawItem.id)}
 									{@const item = effectiveCatalogById.get(rawItem.id) ?? rawItem}
 									{@const corr = corrections.entries[rawItem.id]}
-									{@const inActive = activeItems.some((c) => c.id === rawItem.id)}
+									{@const inActive = activeItemIdSet.has(rawItem.id)}
+									{@const isOffline = rawItem.playable === false}
 									{@const otherComps = otherCompUsageByItemId.get(rawItem.id) ?? []}
 									{@const gaps = missingMetadataFields(rawItem, corr)}
 									{@const safety = (item.safetyStatus ?? item.safety ?? 'unknown').toLowerCase()}
@@ -6233,9 +6448,10 @@
 										class="catalog-row"
 										class:in-order={inActive}
 										class:auditioning={auditionItem?.id === rawItem.id}
+										class:offline-item={isOffline}
 										data-oaei-target="compiler-catalog-item"
 										data-oaei-item-id={item.id}
-										draggable={!reviewOnly}
+										draggable={!reviewOnly && !isOffline}
 										ondragstart={() => (dragPayload = { kind: 'catalog', itemId: rawItem.id })}
 										ondragend={() => {
 											dragPayload = null;
@@ -6282,7 +6498,16 @@
 													{#if formatShortUploadDate(item)}
 														· {formatShortUploadDate(item)}{/if}
 												</span>
-												{#if inActive}
+												{#if isOffline}
+													<span
+														class="mini-badge warn"
+														title={rawItem.offlineVolume
+															? `Offline volume: ${rawItem.offlineVolume}`
+															: 'Media file is currently unavailable on disk'}
+													>
+														Offline
+													</span>
+												{:else if inActive}
 													<span class="mini-badge ok">In order</span>
 												{:else if otherComps.length > 0}
 													<span
@@ -6331,10 +6556,12 @@
 											<button
 												type="button"
 												class="btn-icon-ghost cat-add-btn"
-												disabled={reviewOnly || !activeComp}
+												disabled={reviewOnly || !activeComp || isOffline}
 												onclick={() => addCueToActive(rawItem)}
-												aria-label="Add to order"
-												title="Add to running order"
+												aria-label={isOffline ? 'Unavailable while volume is offline' : 'Add to order'}
+												title={isOffline
+													? `Offline volume${rawItem.offlineVolume ? ` (${rawItem.offlineVolume})` : ''}`
+													: 'Add to running order'}
 											>
 												<StudioIcon name="plus" size={13} />
 											</button>
@@ -8617,5 +8844,15 @@
 		display: flex;
 		gap: var(--space-1);
 		flex-shrink: 0;
+	}
+	.offline-pill {
+		display: inline-flex;
+		align-items: center;
+		gap: var(--space-1);
+		font-size: var(--text-2xs);
+		color: var(--color-text-muted);
+	}
+	.catalog-row.offline-item {
+		opacity: 0.62;
 	}
 </style>

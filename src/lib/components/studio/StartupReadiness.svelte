@@ -365,6 +365,7 @@
 				const data = (await res.json().catch(() => null)) as ReadinessReport | null;
 				if (data && Array.isArray(data.checks)) {
 					report = data;
+					onReportChange?.(data);
 					activeStepIndex = firstIssueIndex(data, 'working_storage');
 				}
 				if (res.ok && data?.ok) {
@@ -468,6 +469,12 @@
 		const parts = issueChecks.map((c) => `${c.id}:${c.status}:${c.summary}`);
 		if (externalNotice) parts.push(`notice:${externalNotice}`);
 		return parts.join('|');
+	});
+
+	$effect(() => {
+		if (!alertSignature && dismissedSignature) {
+			dismissedSignature = '';
+		}
 	});
 
 	const totalNoticeCount = $derived(

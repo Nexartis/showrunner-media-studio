@@ -162,6 +162,12 @@
 	let jobs = $state<Job[]>([]);
 	let latestWheel = $state<FinalWheel | null>(null);
 	let health = $state<Health>({ state: 'checking' });
+
+	$effect(() => {
+		if (sharedHealth && sharedHealth.state !== 'checking') {
+			health = sharedHealth;
+		}
+	});
 	// Loaded dynamically: Home renders inside the nav component, so a static
 	// import of that component would be a module cycle at SSR.
 	let navStations = $state<ShowrunnerStationDef[]>([]);
@@ -378,19 +384,26 @@
 		error = '';
 		failures = {};
 		try {
+			const parentOwnsStartupProbes = Boolean(onRecheckReadiness);
 			const [readinessResult, brandResult, draftResult, jobResult, healthResult, compilerResult] =
 				await Promise.allSettled([
-					sharedReadiness ? Promise.resolve(sharedReadiness as unknown as JsonRecord) : readJson('/api/local/readiness', controller.signal),
+					sharedReadiness
+						? Promise.resolve(sharedReadiness as unknown as JsonRecord)
+						: parentOwnsStartupProbes && isFirstLoad
+							? Promise.resolve(null)
+							: readJson('/api/local/readiness', controller.signal),
 					readJson('/api/branding/review', controller.signal),
 					readJson('/api/local/compilations', controller.signal),
 					readJson('/api/branding/rebrand', controller.signal),
 					sharedHealth && sharedHealth.state !== 'checking'
 						? Promise.resolve({ data: sharedHealth } as unknown as JsonRecord)
-						: readJson('/api/health', controller.signal),
+						: parentOwnsStartupProbes && isFirstLoad
+							? Promise.resolve(null)
+							: readJson('/api/health', controller.signal),
 					showDirector ? showCompilerApi.fetchState() : null
 				]);
 			if (controller.signal.aborted) return;
-			if (readinessResult.status === 'fulfilled' && !sharedReadiness) {
+			if (readinessResult.status === 'fulfilled' && readinessResult.value && !sharedReadiness) {
 				localReadiness = readinessResult.value as unknown as StudioReadinessSnapshot;
 			}
 			const library = compilerResult.status === 'fulfilled' ? compilerResult.value : null;
@@ -423,7 +436,7 @@
 			}
 
 			const healthData =
-				healthResult.status === 'fulfilled'
+				healthResult.status === 'fulfilled' && healthResult.value
 					? (healthResult.value.data as
 							| {
 									runtime?: string;
@@ -441,9 +454,11 @@
 					hardwareAcceleration: healthData.capabilities?.hardwareAcceleration,
 					checkedAt: healthData.checkedAt
 				};
-			} else {
+			} else if (sharedHealth && sharedHealth.state !== 'checking') {
+				health = sharedHealth;
+			} else if (healthResult.status === 'rejected') {
 				health = { state: 'offline' };
-				if (healthResult.status === 'rejected') failures.health = messageOf(healthResult.reason);
+				failures.health = messageOf(healthResult.reason);
 			}
 
 			const pendingTarget = pendingSelectProjectId;

@@ -166,12 +166,13 @@ export async function workingStorageAvailable(mounts?: Map<string, MountEntry>):
 	}
 	if (lastVerifiedIdentity && lastVerifiedIdentity !== active.identity) {
 		lastVerifiedAt = null;
+		lastVerifiedAtMs = 0;
 		consecutiveFailures = 0;
 	}
 	if (checking && checkingIdentity !== active.identity) {
 		checking = undefined;
 	}
-	// Coalesce simultaneous startup requests for the same identity. Never cache a positive check across polls.
+	// Coalesce simultaneous startup requests for the same identity.
 	// Retry transient I/O or timeouts once with short backoff while failing fast on permanent errors.
 	const TIMEOUT = Symbol('working-storage-timeout');
 	type CheckOutcome = { ok: true } | { ok: false; code: string | null };
@@ -198,7 +199,8 @@ export async function workingStorageAvailable(mounts?: Map<string, MountEntry>):
 			if (outcome !== TIMEOUT && outcome.ok) {
 				lastCheckTimedOut = false;
 				lastCheckErrorCode = null;
-				lastVerifiedAt = new Date().toISOString();
+				lastVerifiedAtMs = Date.now();
+				lastVerifiedAt = new Date(lastVerifiedAtMs).toISOString();
 				lastVerifiedIdentity = active.identity;
 				consecutiveFailures = 0;
 				return true;
@@ -209,6 +211,7 @@ export async function workingStorageAvailable(mounts?: Map<string, MountEntry>):
 			if (!isTransient || i === attempts.length - 1) {
 				lastCheckTimedOut = isTimeout;
 				lastCheckErrorCode = code;
+				lastVerifiedAtMs = 0;
 				consecutiveFailures += 1;
 				return false;
 			}
@@ -220,6 +223,35 @@ export async function workingStorageAvailable(mounts?: Map<string, MountEntry>):
 		checkingIdentity = null;
 	});
 	return checking;
+}
+
+let lastVerifiedAtMs = 0;
+
+export function invalidateWorkingStorageCache(): void {
+	lastVerifiedAtMs = 0;
+}
+
+/**
+ * Short positive TTL wrapper for hot-path request gates (e.g. hooks.server.ts)
+ * so concurrent `/api/*` calls do not spawn `mount` + 10 SMB syscalls on every
+ * request during heavy FFmpeg renders or multi-GB uploads. Negative outcomes are
+ * never cached; readiness/storage endpoints still call `workingStorageAvailable()`.
+ */
+export async function workingStorageAvailableCached(
+	ttlMs = 6_000,
+	mounts?: Map<string, MountEntry>
+): Promise<boolean> {
+	const active = activePlan();
+	if (!active) return true;
+	if (
+		ttlMs > 0 &&
+		lastVerifiedIdentity === active.identity &&
+		lastVerifiedAtMs > 0 &&
+		Date.now() - lastVerifiedAtMs < ttlMs
+	) {
+		return true;
+	}
+	return workingStorageAvailable(mounts);
 }
 
 export async function workingStorageStatus(mounts?: Map<string, MountEntry>) {
@@ -248,7 +280,7 @@ export async function selectWorkingStorage(locationId: string) {
 		const file = settingsFile();
 		const previous = readPreference() ?? activePlan();
 		const loc = readStorageLocations().find((l) => l.id === locationId && l.enabled);
-		if (!loc || !checkMountedLocation(loc, await readMountTableAsync()))
+		if (!loc || !checkMountedLocation(loc, await readMountTableAsync({ bypassCache: true })))
 			throw new Error(STORAGE_OFFLINE);
 		if (!(await lstat(loc.path)).isDirectory())
 			throw new Error('Choose an existing storage folder.');
@@ -296,6 +328,7 @@ export async function selectWorkingStorage(locationId: string) {
 			}
 		}
 		writeJsonAtomicSync(file, plan, 0o600);
+		invalidateWorkingStorageCache();
 	} finally {
 		saving = false;
 	}

@@ -372,7 +372,10 @@ function getOAuthDb(): Database.Database {
 	mkdirSync(dirname(targetPath), { recursive: true, mode: 0o700 });
 	const db = new Database(targetPath);
 	db.pragma('journal_mode = WAL');
-	db.pragma('busy_timeout = 5000');
+	db.pragma('synchronous = NORMAL');
+	db.pragma('busy_timeout = 8000');
+	db.pragma('temp_store = MEMORY');
+	db.pragma('cache_size = -8000');
 	db.exec(OAUTH_SCHEMA);
 	try {
 		if (existsSync(targetPath)) {
@@ -413,16 +416,19 @@ function seedPredefinedClients(db: Database.Database): void {
 	const now = new Date().toISOString();
 	const grantTypes = JSON.stringify(['authorization_code', 'refresh_token']);
 	const scope = DEFAULT_OAUTH_SCOPES.join(' ');
-	for (const client of PREDEFINED_CLIENTS) {
-		upsert.run(
-			client.clientId,
-			client.clientName,
-			JSON.stringify(client.redirectUris),
-			grantTypes,
-			scope,
-			now
-		);
-	}
+	const seedTx = db.transaction(() => {
+		for (const client of PREDEFINED_CLIENTS) {
+			upsert.run(
+				client.clientId,
+				client.clientName,
+				JSON.stringify(client.redirectUris),
+				grantTypes,
+				scope,
+				now
+			);
+		}
+	});
+	seedTx();
 }
 
 function rowToClient(row: Record<string, unknown>): OAuthClientRecord {

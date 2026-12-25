@@ -354,17 +354,47 @@ function readMountTableSync(): Map<string, MountEntry> {
 	}
 }
 
-export async function readMountTableAsync(): Promise<Map<string, MountEntry>> {
-	try {
-		const { stdout } = await execFileAsync('mount', [], {
-			encoding: 'utf8',
-			timeout: 3000,
-			killSignal: 'SIGKILL'
-		});
-		return parseMountOutput(stdout);
-	} catch {
-		return new Map();
+let mountTableCache: { at: number; table: Map<string, MountEntry> } | null = null;
+let mountTableInFlight: Promise<Map<string, MountEntry>> | null = null;
+const MOUNT_TABLE_CACHE_TTL_MS = 3_500;
+
+export function invalidateMountTableCache(): void {
+	mountTableCache = null;
+	capacityCache.clear();
+}
+
+export async function readMountTableAsync(options?: {
+	bypassCache?: boolean;
+}): Promise<Map<string, MountEntry>> {
+	const now = Date.now();
+	if (
+		!options?.bypassCache &&
+		mountTableCache &&
+		now - mountTableCache.at < MOUNT_TABLE_CACHE_TTL_MS
+	) {
+		return mountTableCache.table;
 	}
+	if (!options?.bypassCache && mountTableInFlight) {
+		return mountTableInFlight;
+	}
+	const run = (async () => {
+		try {
+			const { stdout } = await execFileAsync('mount', [], {
+				encoding: 'utf8',
+				timeout: 3000,
+				killSignal: 'SIGKILL'
+			});
+			const table = parseMountOutput(stdout);
+			mountTableCache = { at: Date.now(), table };
+			return table;
+		} catch {
+			return mountTableCache?.table ?? new Map();
+		}
+	})().finally(() => {
+		if (mountTableInFlight === run) mountTableInFlight = null;
+	});
+	mountTableInFlight = run;
+	return run;
 }
 
 /**
@@ -402,6 +432,21 @@ export function isStoragePathMounted(
 	return existsSync(resolved);
 }
 
+const capacityCache = new Map<
+	string,
+	{
+		at: number;
+		result: {
+			online: boolean;
+			totalBytes: number | null;
+			freeBytes: number | null;
+			usedBytes: number | null;
+			usedPercent: number | null;
+		};
+	}
+>();
+const CAPACITY_CACHE_TTL_MS = 10_000;
+
 async function statCapacityAsync(
 	targetPath: string,
 	mounts: Map<string, MountEntry>
@@ -425,7 +470,14 @@ async function statCapacityAsync(
 	// so a slow/sleeping SMB share or macOS TCC dialog can NEVER block Node's main thread or libuv pool.
 	if (resolved.startsWith('/Volumes/')) {
 		const mountMatch = findMountForPath(resolved, mounts);
-		if (!mountMatch) return offline;
+		if (!mountMatch) {
+			capacityCache.delete(resolved);
+			return offline;
+		}
+		const cached = capacityCache.get(mountMatch.mountPoint);
+		if (cached && Date.now() - cached.at < CAPACITY_CACHE_TTL_MS) {
+			return cached.result;
+		}
 		try {
 			const { stdout } = await execFileAsync('df', ['-k', mountMatch.mountPoint], {
 				timeout: 2500,
@@ -446,7 +498,9 @@ async function statCapacityAsync(
 					const usedBytes = Number(parts[blocksIdx + 1]) * 1024;
 					const freeBytes = Number(parts[blocksIdx + 2]) * 1024;
 					const usedPercent = totalBytes > 0 ? Math.round((usedBytes / totalBytes) * 100) : null;
-					return { online: true, totalBytes, freeBytes, usedBytes, usedPercent };
+					const result = { online: true, totalBytes, freeBytes, usedBytes, usedPercent };
+					capacityCache.set(mountMatch.mountPoint, { at: Date.now(), result });
+					return result;
 				}
 			}
 		} catch {
@@ -675,7 +729,7 @@ export async function reconnectNasStorageLocation(
 	const existing = readStorageLocations();
 	const loc = existing.find((item) => item.id === id);
 	if (!loc) return { ok: false, message: `Storage location not found: ${id}` };
-	const beforeMounts = await readMountTableAsync();
+	const beforeMounts = await readMountTableAsync({ bypassCache: true });
 	if (isStoragePathMounted(loc.path, beforeMounts)) {
 		return {
 			ok: true,
@@ -695,7 +749,8 @@ export async function reconnectNasStorageLocation(
 			timeout: 30_000,
 			killSignal: 'SIGKILL'
 		});
-		const afterMounts = await readMountTableAsync();
+		invalidateMountTableCache();
+		const afterMounts = await readMountTableAsync({ bypassCache: true });
 		const status: StorageLocationStatus = {
 			...loc,
 			...(await statCapacityAsync(loc.path, afterMounts))

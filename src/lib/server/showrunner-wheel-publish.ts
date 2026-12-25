@@ -223,18 +223,48 @@ async function readHttpErrorSnippet(response: Response): Promise<string> {
 	return raw.replace(/\s+/gu, ' ').slice(0, 300);
 }
 
+const broadcastStateCache = new Map<
+	string,
+	{ sig: string; records: Record<string, CompilationBroadcastRecord> }
+>();
+
+export function invalidateBroadcastStateCache(outDir?: string): void {
+	if (outDir) broadcastStateCache.delete(stateFilePath(outDir));
+	else broadcastStateCache.clear();
+}
+
 export function readBroadcastStateFile(
 	outDir: string,
 	requireValid = false
 ): Record<string, CompilationBroadcastRecord> {
 	const file = stateFilePath(outDir);
+	// Fast-path cache for non-mutating status reads: check local stat signature first.
+	let statSig: string | null = null;
+	if (!requireValid) {
+		try {
+			const st = statSync(file);
+			statSig = `${st.dev}:${st.ino}:${st.size}:${st.mtimeMs}:${st.ctimeMs}`;
+			const cached = broadcastStateCache.get(file);
+			if (cached && cached.sig === statSig) {
+				return structuredClone(cached.records);
+			}
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') {
+				broadcastStateCache.delete(file);
+				return {};
+			}
+		}
+	}
 	// Read directly so a transient EMFILE/EIO/ESTALE (where existsSync returns false)
 	// can never be misclassified as an absent file and wipe persisted receipts on write.
 	let raw: string;
 	try {
 		raw = readFileSync(file, 'utf8');
 	} catch (error) {
-		if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return {};
+		if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') {
+			broadcastStateCache.delete(file);
+			return {};
+		}
 		if (requireValid) {
 			throw Object.assign(new Error('Restore the unreadable broadcast state before retrying this wheel.'), {
 				status: 409,
@@ -251,6 +281,9 @@ export function readBroadcastStateFile(
 	try {
 		const parsed = JSON.parse(raw) as Partial<BroadcastStateFile>;
 		if (parsed?.records && typeof parsed.records === 'object' && !Array.isArray(parsed.records)) {
+			if (!requireValid && statSig) {
+				broadcastStateCache.set(file, { sig: statSig, records: structuredClone(parsed.records) });
+			}
 			return parsed.records;
 		}
 	} catch {
@@ -268,12 +301,22 @@ async function writeBroadcastStateFile(
 	outDir: string,
 	records: Record<string, CompilationBroadcastRecord>
 ): Promise<void> {
+	const file = stateFilePath(outDir);
 	const payload: BroadcastStateFile = {
 		schema: 'aimvs-broadcast-publish-state/v1',
 		updatedAt: new Date().toISOString(),
 		records
 	};
-	await writeJsonAtomic(stateFilePath(outDir), payload);
+	await writeJsonAtomic(file, payload);
+	try {
+		const st = statSync(file);
+		broadcastStateCache.set(file, {
+			sig: `${st.dev}:${st.ino}:${st.size}:${st.mtimeMs}:${st.ctimeMs}`,
+			records: structuredClone(records)
+		});
+	} catch {
+		broadcastStateCache.delete(file);
+	}
 }
 
 async function probeDurationSeconds(filePath: string): Promise<number | null> {
@@ -547,6 +590,15 @@ export interface StartWheelPublishParams {
 	fetchFn?: typeof fetch;
 }
 
+const ACTIVE_UPLOAD_PHASES = new Set<WheelPublishPhase>([
+	'registering_playlist',
+	'probing_master',
+	'uploading_wheel',
+	'publishing_registry',
+	'linking_wheel',
+	'attaching_channel'
+]);
+
 class ShowrunnerWheelPublishManager {
 	private activeJobs = new Map<string, CompilationBroadcastRecord>();
 	private startingJobs = new Map<string, Promise<CompilationBroadcastRecord>>();
@@ -554,9 +606,44 @@ class ShowrunnerWheelPublishManager {
 	private writeLock: Promise<void> = Promise.resolve();
 	private hlsWatchers = new Map<string, ReturnType<typeof setInterval>>();
 	private hlsPollInFlight = new Set<string>();
+	private lastNonBlockingPollAt = new Map<string, number>();
+	private uploadFinishedListeners = new Set<() => void>();
 
 	private jobKey(outDir: string, compId: string): string {
 		return `${outDir}::${compId}`;
+	}
+
+	getActiveUploads(outDir?: string): Array<{ compId: string; phase: WheelPublishPhase; percent: number }> {
+		const out: Array<{ compId: string; phase: WheelPublishPhase; percent: number }> = [];
+		const prefix = outDir ? `${outDir}::` : null;
+		for (const [key, rec] of this.activeJobs.entries()) {
+			if (prefix && !key.startsWith(prefix)) continue;
+			if (ACTIVE_UPLOAD_PHASES.has(rec.phase)) {
+				out.push({ compId: rec.compId, phase: rec.phase, percent: rec.percent });
+			}
+		}
+		return out;
+	}
+
+	hasActiveUpload(outDir?: string): boolean {
+		return this.getActiveUploads(outDir).length > 0;
+	}
+
+	onUploadFinished(listener: () => void): () => void {
+		this.uploadFinishedListeners.add(listener);
+		return () => {
+			this.uploadFinishedListeners.delete(listener);
+		};
+	}
+
+	private notifyUploadFinished(): void {
+		for (const listener of this.uploadFinishedListeners) {
+			try {
+				listener();
+			} catch {
+				// Listener failure never affects upload completion
+			}
+		}
 	}
 
 	private attachKey(outDir: string, compId: string, channelId: string): string {
@@ -722,7 +809,7 @@ class ShowrunnerWheelPublishManager {
 	async getStatus(
 		outDir: string,
 		compId?: string,
-		options: { pollRemoteHls?: boolean; fetchFn?: typeof fetch } = {}
+		options: { pollRemoteHls?: boolean; nonBlockingPoll?: boolean; fetchFn?: typeof fetch } = {}
 	): Promise<Record<string, CompilationBroadcastRecord>> {
 		const stored = readBroadcastStateFile(outDir);
 		const prefix = `${outDir}::`;
@@ -752,6 +839,27 @@ class ShowrunnerWheelPublishManager {
 					);
 				})
 			: [];
+		if (pollCandidateIds.length > 0 && options.nonBlockingPoll) {
+			const now = Date.now();
+			const lastAt = this.lastNonBlockingPollAt.get(outDir) ?? 0;
+			if (!this.hlsPollInFlight.has(outDir) && now - lastAt >= 4_000) {
+				this.lastNonBlockingPollAt.set(outDir, now);
+				this.hlsPollInFlight.add(outDir);
+				void this.getStatus(outDir, compId, {
+					pollRemoteHls: true,
+					nonBlockingPoll: false,
+					fetchFn: options.fetchFn
+				})
+					.catch(() => undefined)
+					.finally(() => {
+						this.hlsPollInFlight.delete(outDir);
+					});
+			}
+			if (compId) {
+				return stored[compId] ? { [compId]: stored[compId] } : {};
+			}
+			return stored;
+		}
 		if (pollCandidateIds.length > 0) {
 			const fetchFn = options.fetchFn ?? fetch;
 			try {
@@ -1059,17 +1167,38 @@ class ShowrunnerWheelPublishManager {
 			return { res, body };
 		};
 
-		let { res, body } = await callAddToChannel();
+		let res: Response | null = null;
+		let body: {
+			success?: boolean;
+			code?: string;
+			deferred?: boolean;
+			error?: string;
+			message?: string;
+			data?: {
+				playlistId?: string;
+				channelId?: string;
+				broadcast?: { id?: string; broadcastDid?: string; channelId?: string };
+			};
+		} = {};
+		let addToChannelThrown: unknown = null;
+		try {
+			({ res, body } = await callAddToChannel());
+		} catch (err) {
+			addToChannelThrown = err;
+		}
 		let confirmedBroadcastDid: string | undefined;
 
-		// Recover from a stuck non-published intent OR confirm already-published state on 409 CHANNEL_ATTACHED
+		// Recover from a stuck non-published intent OR confirm already-published state via read-only /airings
 		const samePlaylistRef = (a: string | null | undefined, b: string | null | undefined): boolean =>
 			Boolean(a && b && (a === b || areWebvhDidsEquivalent(a, b)));
 
-		if (res.status === 409 && body.code === 'CHANNEL_ATTACHED' && rec.hlsStatus === 'ready') {
+		const reconcileFromAirings = async (): Promise<{
+			pubState?: string;
+			broadcastDid?: string;
+		}> => {
 			try {
 				const airRes = await fetchFn(
-					`${baseUrl}/api/showrunner/playlists/${encodeURIComponent(rec.playlistId)}/airings`,
+					`${baseUrl}/api/showrunner/playlists/${encodeURIComponent(rec.playlistId!)}/airings`,
 					{
 						headers: buildDesktopAuthHeaders(session),
 						redirect: 'error',
@@ -1092,8 +1221,29 @@ class ShowrunnerWheelPublishManager {
 					samePlaylistRef(airBody.data?.playlistDid, playlistDid);
 				const reportedState = airBody.data?.summary?.publicationState;
 				const pubState = exactPlaylist && typeof reportedState === 'string' ? reportedState : undefined;
-				// A local deferred selection never proves ownership of an older remote intent.
-				if (pubState === 'not-channel-published' && rec.attachmentScope === undefined) {
+				let broadcastDid: string | undefined;
+				if (exactPlaylist && (pubState?.startsWith('published') || pubState === 'aired')) {
+					const records = airBody.data?.records;
+					broadcastDid = (Array.isArray(records) ? records : []).find(
+						(row) =>
+							samePlaylistRef(row?.playlistDid, playlistDid) &&
+							row.channelId === params.channelId &&
+							typeof row.broadcastDid === 'string' &&
+							parseOcmeWebvhDid(row.broadcastDid)?.entityType === 'broadcast' &&
+							didMatchesPlane(row.broadcastDid, session.plane)
+					)?.broadcastDid;
+				}
+				return { pubState, broadcastDid };
+			} catch {
+				return {};
+			}
+		};
+
+		if (res && res.status === 409 && body.code === 'CHANNEL_ATTACHED' && rec.hlsStatus === 'ready') {
+			const reconciled = await reconcileFromAirings();
+			// A local deferred selection never proves ownership of an older remote intent.
+			if (reconciled.pubState === 'not-channel-published' && rec.attachmentScope === undefined) {
+				try {
 					const rmRes = await fetchFn(`${baseUrl}/api/showrunner/playlists/remove-from-channel`, {
 						method: 'POST',
 						headers: {
@@ -1111,19 +1261,11 @@ class ShowrunnerWheelPublishManager {
 					if (rmRes.ok) {
 						({ res, body } = await callAddToChannel());
 					}
-				} else if (pubState?.startsWith('published') || pubState === 'aired') {
-					const records = airBody.data?.records;
-					confirmedBroadcastDid = (Array.isArray(records) ? records : []).find(
-						(row) =>
-							samePlaylistRef(row?.playlistDid, playlistDid) &&
-							row.channelId === params.channelId &&
-							typeof row.broadcastDid === 'string' &&
-							parseOcmeWebvhDid(row.broadcastDid)?.entityType === 'broadcast' &&
-							didMatchesPlane(row.broadcastDid, session.plane)
-					)?.broadcastDid;
+				} catch {
+					// Fall through to standard error handling
 				}
-			} catch {
-				// Fall through to standard error handling
+			} else if (reconciled.broadcastDid) {
+				confirmedBroadcastDid = reconciled.broadcastDid;
 			}
 		}
 
@@ -1131,6 +1273,7 @@ class ShowrunnerWheelPublishManager {
 		// before creating an intent. In both cases a pending encode needs a watcher.
 		const pendingHlsStates = new Set(['pending', 'queued', 'encoding', 'processing']);
 		const waitingForHls =
+			res !== null &&
 			res.status === 409 &&
 			body.success === false &&
 			(body.deferred === true ||
@@ -1156,6 +1299,7 @@ class ShowrunnerWheelPublishManager {
 		const broadcast = body.data?.broadcast;
 		const returnedBroadcastDid = broadcast?.broadcastDid;
 		if (
+			res &&
 			res.ok &&
 			body.success === true &&
 			body.deferred === false &&
@@ -1169,16 +1313,44 @@ class ShowrunnerWheelPublishManager {
 		) {
 			confirmedBroadcastDid = returnedBroadcastDid;
 		}
+		// Auto-reconcile ambiguous / 502 / 504 / timeout / unconfirmed add-to-channel replies
+		// against read-only /airings so an upstream receipt lag never strands an operator when
+		// the broadcast is already live on the channel.
+		const ambiguousAttach =
+			!confirmedBroadcastDid &&
+			(addToChannelThrown !== null ||
+				(res !== null &&
+					(res.status === 502 ||
+						res.status === 504 ||
+						res.status === 500 ||
+						(res.ok && body.success !== false))));
+		if (ambiguousAttach) {
+			const reconciled = await reconcileFromAirings();
+			if (reconciled.broadcastDid) {
+				confirmedBroadcastDid = reconciled.broadcastDid;
+				logger.info('showrunner_wheel_attach_reconciled_from_airings', {
+					compId: params.compId,
+					playlistId: rec.playlistId,
+					channelId: params.channelId,
+					broadcastDid: confirmedBroadcastDid,
+					priorStatus: res?.status ?? 'thrown'
+				});
+			}
+		}
 		if (!confirmedBroadcastDid) {
-			if (res.status === 401) {
+			if (res?.status === 401) {
 				markDesktopSessionNeedsReconnect(session.email, session.plane);
 			}
-			const unconfirmed = res.ok && body.success !== false;
+			const unconfirmed = Boolean(res?.ok && body.success !== false);
 			rec.channelAttachStatus = 'failed';
 			delete rec.broadcastDid;
 			rec.error = unconfirmed
 				? 'Showrunner did not return a confirmed broadcast DID. Verify the channel attachment before retrying.'
-				: body.error || body.message || `add-to-channel HTTP ${res.status}`;
+				: body.error ||
+					body.message ||
+					(addToChannelThrown instanceof Error
+						? addToChannelThrown.message
+						: `add-to-channel HTTP ${res?.status ?? 'network_error'}`);
 			if (rec.hlsStatus === 'ready') {
 				rec.phase = 'ready_for_broadcast';
 				rec.message = `HLS ready, but channel attach failed: ${rec.error}`;
@@ -1186,11 +1358,12 @@ class ShowrunnerWheelPublishManager {
 			rec.updatedAt = new Date().toISOString();
 			await this.persistRecord(params.outDir, rec);
 			throw Object.assign(new Error(rec.error), {
-				status: res.ok ? 502 : res.status,
+				status: res ? (res.ok ? 502 : res.status) : 502,
 				code: unconfirmed
 					? 'attach_channel_unconfirmed'
-					: body.code || (res.status === 401 ? 'showrunner_auth_required' : 'attach_channel_failed'),
-				...(res.status === 401 ? { needsReconnect: true } : {})
+					: body.code ||
+						(res?.status === 401 ? 'showrunner_auth_required' : 'attach_channel_failed'),
+				...(res?.status === 401 ? { needsReconnect: true } : {})
 			});
 		}
 		rec.channelId = params.channelId;
@@ -2065,6 +2238,9 @@ class ShowrunnerWheelPublishManager {
 			});
 		} finally {
 			this.activeJobs.delete(this.jobKey(params.outDir, params.compId));
+			if (!this.hasActiveUpload()) {
+				this.notifyUploadFinished();
+			}
 		}
 	}
 }

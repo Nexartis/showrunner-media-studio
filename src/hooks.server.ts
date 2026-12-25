@@ -34,10 +34,10 @@ let mediaReady: (() => Promise<boolean>) | undefined;
 // this branch; the desktop shell sets MEDIA_STUDIO_DESKTOP_RUNTIME=1.
 if (!building && privateEnv.MEDIA_STUDIO_DESKTOP_RUNTIME === '1') {
 	const { ensureLocalControlPlaneRuntime } = await import('$lib/server/local-sqlite/runtime-host');
-	const { workingStorageAvailable } = await import('$lib/server/working-storage');
+	const { workingStorageAvailableCached } = await import('$lib/server/working-storage');
 	let started = false;
 	mediaReady = async () => {
-		if (!(await workingStorageAvailable())) return false;
+		if (!(await workingStorageAvailableCached(6_000))) return false;
 		if (!started) {
 			ensureLocalControlPlaneRuntime();
 			started = true;

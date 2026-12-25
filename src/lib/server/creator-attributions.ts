@@ -72,6 +72,7 @@ CREATE TABLE IF NOT EXISTS creator_attributions (
 ) STRICT;
 CREATE INDEX IF NOT EXISTS idx_creator_attributions_did ON creator_attributions(creator_did);
 CREATE INDEX IF NOT EXISTS idx_creator_attributions_email ON creator_attributions(creator_email);
+CREATE INDEX IF NOT EXISTS idx_creator_attributions_email_lower ON creator_attributions(lower(creator_email));
 `;
 
 export function normalizeCreatorKey(name: string): string {
