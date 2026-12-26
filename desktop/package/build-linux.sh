@@ -14,7 +14,7 @@
 #   - XDG `.desktop` entry (`StartupWMClass=com.deno.desktop.showrunner-mediastudio`,
 #     `x-scheme-handler/showrunner;x-scheme-handler/aimvs;`)
 #   - Multi-size `hicolor` application icons (48x48, 128x128, 256x256, 512x512, 1024x1024)
-#   - Standalone atomic `install.sh` / `uninstall.sh` (zero repo or pnpm dependency)
+#   - Standalone `install.sh` / `uninstall.sh` (zero repo or pnpm dependency)
 #   - Arch Linux / Omarchy `PKGBUILD` recipe for `makepkg -si` (`options=('!strip' '!debug')`)
 #   - Machine-readable SHA-256 distribution receipt (plus optional minisign sig)
 #
@@ -90,7 +90,7 @@ build-linux plan (${APP_NAME} ${VERSION} · Linux / Omarchy ${ARCH})
   1. node scripts/build-icons.mjs                  (application icons + multi-size hicolor set)
   2. node scripts/desktop-runtime.mjs --verify     (self-contained StudioRuntime + native addons + workers)
   3. deno task --config desktop/deno.json ${BUILD_TASK}
-  4. stage self-contained bundle (bin/, StudioRuntime/, portable node, .desktop, multi-size hicolor icons, atomic install.sh, uninstall.sh)
+  4. stage self-contained bundle (bin/, StudioRuntime/, portable node, .desktop, multi-size hicolor icons, install.sh with swap recovery, uninstall.sh)
   5. create ${TARBALL} and Arch/Omarchy ${PKGBUILD_OUT}
   6. optional minisign signature when MINISIGN_SECRET_KEY is set
   7. write sha256 + machine-readable receipt ${RECEIPT}
@@ -124,10 +124,8 @@ RUNTIME_SRC="${SCRIPT_DIR}/runtime"
 printf '\n== Step 3/5: Compiling native Deno Desktop Linux binary ==\n'
 rm -rf "${DESKTOP_DIR}/${APP_NAME}"
 if [ "${ARCH}" = "aarch64" ]; then
-	# Always compile ARM64 Linux binaries with --engine quickjs regardless of
-	# builder page size (4 KB CI runners vs 16 KB Apple Silicon Omarchy/Asahi
-	# hosts) so V8 4 KB allocator assumptions never segfault at launch.
-	echo "[build-linux] Compiling ARM64 Linux Deno Desktop with --engine quickjs (16 KB-page safe)"
+	# QuickJS avoids V8 page assumptions. Check the generated ELF layout separately.
+	echo "[build-linux] Compiling ARM64 Linux Deno Desktop with --engine quickjs"
 	(cd "${DESKTOP_DIR}" && deno task build:linux:arm64)
 else
 	(cd "${DESKTOP_DIR}" && deno task build:linux)
@@ -150,6 +148,11 @@ if [ -d "${DESKTOP_DIR}/${APP_NAME}" ]; then
 else
 	cp "${DESKTOP_DIR}/${APP_NAME}" "${STAGE}/bin/${APP_NAME}"
 fi
+if [ "${ARCH}" = "aarch64" ]; then
+	node "${REPO_DIR}/scripts/verify-linux-arm64.mjs" --portable "${STAGE}/bin" || \
+		refuse "ms_linux_arm64_layout" "ARM64 bundle failed load layout verification" \
+			"rebuild with a compatible Deno toolchain and test native launch on 4 and 16 KiB systems"
+fi
 # Remove any stray Deno-generated desktop entry from bin/ so only our canonical
 # XDG entry is shipped.
 rm -f "${STAGE}/bin"/com.deno.desktop.*.desktop
@@ -167,6 +170,8 @@ done
 node "${REPO_DIR}/scripts/build-icons.mjs" \
 	--linux-hicolor "${STAGE}/share/icons/hicolor" \
 	--slug "${SLUG}"
+
+cp "${SCRIPT_DIR}/check-gstreamer.sh" "${STAGE}/bin/check-gstreamer.sh"
 
 # Launcher wrapper supporting Wayland / Hyprland / Omarchy and protocol URLs
 cat <<'LAUNCHER' > "${STAGE}/bin/showrunner-studio"
@@ -370,12 +375,14 @@ if [ "${1:-}" = "--status" ]; then
 	else
 		echo "FFmpeg:       NOT FOUND (install ffmpeg)"
 	fi
+	bash "${BIN_DIR}/check-gstreamer.sh" --status || true
 	exit 0
 elif [ "${1:-}" = "--stop" ]; then
 	stop_owned_processes
 	exit 0
 fi
 
+bash "${BIN_DIR}/check-gstreamer.sh"
 SOFTWARE_GL=0
 FORWARD_ARGS=()
 for arg in "$@"; do
@@ -418,7 +425,7 @@ StartupNotify=true
 MimeType=x-scheme-handler/showrunner;x-scheme-handler/aimvs;
 DESKTOP
 
-# Standalone atomic user-local installer (works with zero repo / pnpm checkout)
+# Standalone user-local installer (works with zero repo / pnpm checkout)
 cat <<'INSTALLER' > "${STAGE}/install.sh"
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
@@ -446,6 +453,7 @@ while [ "$#" -gt 0 ]; do
 done
 
 BUNDLE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+bash "${BUNDLE_DIR}/bin/check-gstreamer.sh"
 XDG_DATA="${XDG_DATA_HOME:-${HOME}/.local/share}"
 INSTALL_ROOT="${XDG_DATA}/showrunner-mediastudio"
 BIN_DIR="${HOME}/.local/bin"
@@ -545,62 +553,58 @@ chmod 700 "${ENV_DIR}"
 if [ -n "${SITE_URL}" ]; then
 	if [[ "${SITE_URL}" =~ ^https://[^[:space:]\'\"\$\\\`]+$ ]] || [[ "${SITE_URL}" =~ ^http://(127\.0\.0\.1|localhost|\[::1\])(:[0-9]{1,5})?(/[^[:space:]\'\"\$\\\`]*)?$ ]]; then
 		SITE_URL="${SITE_URL%/}"
-		TMP_ENV="${ENV_FILE}.$$.tmp"
-		(
-			umask 077
-			if [ -f "${ENV_FILE}" ] && [ ! -L "${ENV_FILE}" ] && [ -O "${ENV_FILE}" ]; then
-				grep -vE '^[[:space:]]*(export[[:space:]]+)?SHOWRUNNER_BASE_URL[[:space:]]*=' "${ENV_FILE}" > "${TMP_ENV}" || true
-			else
-				: > "${TMP_ENV}"
-			fi
-			printf "SHOWRUNNER_BASE_URL='%s'\n" "${SITE_URL}" >> "${TMP_ENV}"
-		)
-		chmod 600 "${TMP_ENV}"
-		mv "${TMP_ENV}" "${ENV_FILE}"
-		echo "Saved default Showrunner Cubi URL: ${SITE_URL}"
 	else
 		echo "Error: --site-url must be an https:// origin or loopback http:// origin." >&2
 		exit 1
 	fi
 fi
 
-stop_existing_install
-
-STAGE_DIR="${INSTALL_ROOT}/.stage.$$"
-PREV_DIR="${INSTALL_ROOT}/.prev.$$"
-SWAPPED=0
+STAGE_DIR="$(mktemp -d "${INSTALL_ROOT}/.stage.XXXXXXXX")"
+PREV_DIR="${STAGE_DIR}/previous"
+PUBLISHED=()
 
 rollback_install() {
-	if [ "${SWAPPED}" = "1" ]; then
-		rm -rf "${INSTALL_ROOT}/bin" "${INSTALL_ROOT}/StudioRuntime"
-		[ -d "${PREV_DIR}/bin" ] && mv "${PREV_DIR}/bin" "${INSTALL_ROOT}/bin" || true
-		[ -d "${PREV_DIR}/StudioRuntime" ] && mv "${PREV_DIR}/StudioRuntime" "${INSTALL_ROOT}/StudioRuntime" || true
-	fi
-	rm -rf "${STAGE_DIR}" "${PREV_DIR}"
+	local component saved
+	for component in "${PUBLISHED[@]}"; do
+		rm -rf "${INSTALL_ROOT}/${component}" || return 1
+	done
+	for component in bin StudioRuntime; do
+		saved="${PREV_DIR}/${component}"
+		if [ -e "${saved}" ] || [ -L "${saved}" ]; then
+			# Keep the stage for manual recovery if restoration fails.
+			mv -T "${saved}" "${INSTALL_ROOT}/${component}" || return 1
+		fi
+	done
+	rm -rf "${STAGE_DIR}"
 }
-trap rollback_install ERR
+trap rollback_install EXIT
 
-rm -rf "${STAGE_DIR}" "${PREV_DIR}"
-mkdir -p "${STAGE_DIR}" "${PREV_DIR}"
+mkdir "${PREV_DIR}"
 cp -a "${BUNDLE_DIR}/bin" "${STAGE_DIR}/bin"
 rm -f "${STAGE_DIR}/bin"/com.deno.desktop.*.desktop
 cp -a "${BUNDLE_DIR}/StudioRuntime" "${STAGE_DIR}/StudioRuntime"
 
-# Atomic swap preserving ${INSTALL_ROOT}/data untouched.
-SWAPPED=1
-[ -e "${INSTALL_ROOT}/bin" ] && mv "${INSTALL_ROOT}/bin" "${PREV_DIR}/bin"
-[ -e "${INSTALL_ROOT}/StudioRuntime" ] && mv "${INSTALL_ROOT}/StudioRuntime" "${PREV_DIR}/StudioRuntime"
-mv "${STAGE_DIR}/bin" "${INSTALL_ROOT}/bin"
-mv "${STAGE_DIR}/StudioRuntime" "${INSTALL_ROOT}/StudioRuntime"
-SWAPPED=0
-trap - ERR
-rm -rf "${STAGE_DIR}" "${PREV_DIR}"
+stop_existing_install
+
+# Back up both components before replacing either. Never touch data/.
+for component in bin StudioRuntime; do
+	live="${INSTALL_ROOT}/${component}"
+	if [ -e "${live}" ] || [ -L "${live}" ]; then
+		mv -T "${live}" "${PREV_DIR}/${component}"
+	fi
+done
+for component in bin StudioRuntime; do
+	mv -T "${STAGE_DIR}/${component}" "${INSTALL_ROOT}/${component}"
+	PUBLISHED+=("${component}")
+done
+trap - EXIT
+rm -rf "${STAGE_DIR}"
 
 for doc in LICENSE NOTICE README.md; do
 	[ -f "${BUNDLE_DIR}/${doc}" ] && cp "${BUNDLE_DIR}/${doc}" "${INSTALL_ROOT}/${doc}"
 done
 
-ln -sf "${INSTALL_ROOT}/bin/showrunner-studio" "${BIN_DIR}/showrunner-studio"
+ln -sfT "${INSTALL_ROOT}/bin/showrunner-studio" "${BIN_DIR}/showrunner-studio"
 for size in 48x48 128x128 256x256 512x512 1024x1024; do
 	src_icon="${BUNDLE_DIR}/share/icons/hicolor/${size}/apps/showrunner-mediastudio.png"
 	if [ -f "${src_icon}" ]; then
@@ -614,7 +618,7 @@ EXEC_LINE="Exec=\"${BIN_DIR}/showrunner-studio\" %u" \
 	awk 'BEGIN { e = ENVIRON["EXEC_LINE"] } /^Exec=/ { print e; next } { print }' \
 	"${BUNDLE_DIR}/share/applications/showrunner-mediastudio.desktop" \
 	> "${TMP_DESKTOP}"
-mv "${TMP_DESKTOP}" "${APPS_DIR}/showrunner-mediastudio.desktop"
+mv -T "${TMP_DESKTOP}" "${APPS_DIR}/showrunner-mediastudio.desktop"
 
 command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "${APPS_DIR}" 2>/dev/null || true
 command -v gtk-update-icon-cache >/dev/null 2>&1 && gtk-update-icon-cache -f -t "${HICOLOR_DIR}" 2>/dev/null || true
@@ -634,6 +638,20 @@ if command -v ffmpeg >/dev/null 2>&1; then
 	fi
 else
 	echo "  ! ffmpeg not found. On Arch / Omarchy run: sudo pacman -S ffmpeg webkit2gtk-4.1"
+fi
+
+if [ -n "${SITE_URL}" ]; then
+	TMP_ENV="$(mktemp "${ENV_FILE}.XXXXXXXX")"
+	trap 'rm -f "${TMP_ENV}"' EXIT
+	if [ -f "${ENV_FILE}" ] && [ ! -L "${ENV_FILE}" ] && [ -O "${ENV_FILE}" ]; then
+		# grep returns 1 when the old site was the only setting.
+		grep -vE '^[[:space:]]*(export[[:space:]]+)?SHOWRUNNER_BASE_URL[[:space:]]*=' "${ENV_FILE}" > "${TMP_ENV}" || [ "$?" -eq 1 ]
+	fi
+	printf "SHOWRUNNER_BASE_URL='%s'\n" "${SITE_URL}" >> "${TMP_ENV}"
+	chmod 600 "${TMP_ENV}"
+	mv -T "${TMP_ENV}" "${ENV_FILE}"
+	trap - EXIT
+	echo "Saved default Showrunner Cubi URL"
 fi
 
 echo ""
@@ -713,7 +731,7 @@ url="https://github.com/Nexartis/showrunner-media-studio"
 license=('MIT')
 provides=('showrunner-mediastudio')
 conflicts=('showrunner-mediastudio')
-depends=('bash' 'ffmpeg' 'webkit2gtk-4.1' 'gtk3' 'hicolor-icon-theme')
+depends=('bash' 'ffmpeg' 'webkit2gtk-4.1' 'gtk3' 'gst-plugins-good' 'hicolor-icon-theme')
 optdepends=('libva: VA-API hardware video encoding' 'nvidia-utils: NVIDIA NVENC hardware encoding')
 options=('!strip' '!debug')
 source=("${BUNDLE_BASE}.tar.gz")

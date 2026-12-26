@@ -4,9 +4,11 @@
 import { spawnSync } from 'node:child_process';
 import {
 	chmodSync,
+	copyFileSync,
 	existsSync,
 	lstatSync,
 	mkdirSync,
+	mkdtempSync,
 	readdirSync,
 	readFileSync,
 	renameSync,
@@ -31,6 +33,7 @@ export { distributionClaim };
 
 const SCRIPT_DIR = fileURLToPath(new URL('.', import.meta.url));
 const REPO_ROOT = resolve(SCRIPT_DIR, '..');
+const LINUX_GSTREAMER_CHECK = join(REPO_ROOT, 'desktop/package/check-gstreamer.sh');
 const LINUX_ICON_SIZES = ['48x48', '128x128', '256x256', '512x512', '1024x1024'];
 
 const action = process.argv[2]?.toLowerCase() || 'install';
@@ -254,12 +257,14 @@ if [ "\${1:-}" = "--status" ]; then
 	else
 		echo "FFmpeg:       NOT FOUND (install ffmpeg)"
 	fi
+	bash "\${BIN_DIR}/check-gstreamer.sh" --status || true
 	exit 0
 elif [ "\${1:-}" = "--stop" ]; then
 	stop_owned_processes
 	exit 0
 fi
 
+bash "\${BIN_DIR}/check-gstreamer.sh"
 SOFTWARE_GL=0
 FORWARD_ARGS=()
 for arg in "$@"; do
@@ -294,17 +299,22 @@ function parseSiteUrlFlag(argv) {
 	return '';
 }
 
+/** @param {string} siteUrl */
+function validateSiteUrl(siteUrl) {
+	const httpsRe = /^https:\/\/[^\s'"$\\`]+$/u;
+	const loopbackRe = /^http:\/\/(127\.0\.0\.1|localhost|\[::1\])(:[0-9]{1,5})?(\/[^\s'"$\\`]*)?$/u;
+	if (!httpsRe.test(siteUrl) && !loopbackRe.test(siteUrl)) {
+		throw new Error('--site-url must be an https:// origin or loopback http:// origin.');
+	}
+}
+
 /**
  * @param {string} configDir
  * @param {string} siteUrl
  */
 export function updateLinuxEnvSiteUrl(configDir, siteUrl) {
 	if (!siteUrl) return;
-	const httpsRe = /^https:\/\/[^\s'"$\\`]+$/u;
-	const loopbackRe = /^http:\/\/(127\.0\.0\.1|localhost|\[::1\])(:[0-9]{1,5})?(\/[^\s'"$\\`]*)?$/u;
-	if (!httpsRe.test(siteUrl) && !loopbackRe.test(siteUrl)) {
-		throw new Error('--site-url must be an https:// origin or loopback http:// origin.');
-	}
+	validateSiteUrl(siteUrl);
 	const cleanUrl = siteUrl.replace(/\/+$/u, '');
 	mkdirSync(configDir, { recursive: true, mode: 0o700 });
 	chmodSync(configDir, 0o700);
@@ -384,13 +394,9 @@ async function handleLinux(action) {
 		console.log(
 			'[desktop-installer] Installing self-contained Showrunner Media Studio for Linux / Omarchy...'
 		);
+		run('bash', [LINUX_GSTREAMER_CHECK]);
 		const siteUrl = parseSiteUrlFlag(process.argv.slice(3));
-		if (siteUrl) {
-			updateLinuxEnvSiteUrl(configDir, siteUrl);
-		} else {
-			mkdirSync(configDir, { recursive: true, mode: 0o700 });
-			chmodSync(configDir, 0o700);
-		}
+		if (siteUrl) validateSiteUrl(siteUrl);
 
 		// 1. Build icons
 		run('node', [join(REPO_ROOT, 'scripts/build-icons.mjs')]);
@@ -399,13 +405,9 @@ async function handleLinux(action) {
 		run('node', [join(REPO_ROOT, 'scripts/desktop-runtime.mjs'), '--verify']);
 
 		// 3. Compile Deno Desktop Linux binary
-		// Always compile ARM64 Linux with `--engine quickjs` regardless of builder
-		// page size so 16 KB-page Apple Silicon Omarchy/Asahi hosts never crash in V8.
 		const linuxEngineArgs = process.arch === 'arm64' ? ['--engine', 'quickjs'] : [];
 		if (linuxEngineArgs.length > 0) {
-			console.log(
-				'[desktop-installer] Compiling ARM64 Linux Deno Desktop with --engine quickjs (16 KB-page safe)'
-			);
+			console.log('[desktop-installer] Compiling ARM64 Linux Deno Desktop with --engine quickjs');
 		}
 		run(
 			'deno',
@@ -436,25 +438,26 @@ async function handleLinux(action) {
 			throw new Error(`StudioRuntime build/index.js not found at ${runtimeSrc}`);
 		}
 
-		// 4. Stop owned running instances cleanly before atomic swap (no pkill -f)
-		await stopOwnedLinuxProcesses(installRoot, { dataDir });
+		if (process.arch === 'arm64') {
+			run(process.execPath, [join(SCRIPT_DIR, 'verify-linux-arm64.mjs'), '--host', compiledOut]);
+		}
+		mkdirSync(configDir, { recursive: true, mode: 0o700 });
+		chmodSync(configDir, 0o700);
 
-		// 5. Stage into ${installRoot}/.stage.<pid> and swap atomically with rollback,
-		// preserving ${installRoot}/data 100%.
+		// 4. Finish staging before interrupting a working installation.
 		mkdirSync(installRoot, { recursive: true });
 		mkdirSync(binDir, { recursive: true });
 		mkdirSync(appsDir, { recursive: true });
 		mkdirSync(hicolorDir, { recursive: true });
 
-		const stageDir = join(installRoot, `.stage.${process.pid}`);
-		const prevDir = join(installRoot, `.prev.${process.pid}`);
-		rmSync(stageDir, { recursive: true, force: true });
-		rmSync(prevDir, { recursive: true, force: true });
-		mkdirSync(join(stageDir, 'bin'), { recursive: true });
-		mkdirSync(prevDir, { recursive: true });
-
-		let swapped = false;
+		const stageDir = mkdtempSync(join(installRoot, '.stage.'));
+		const prevDir = join(stageDir, 'previous');
+		const components = ['bin', 'StudioRuntime'];
+		const published = new Set();
+		const cleanStage = () => rmSync(stageDir, { recursive: true, force: true });
 		try {
+			mkdirSync(join(stageDir, 'bin'));
+			mkdirSync(prevDir);
 			if (statSync(compiledOut).isDirectory()) {
 				const bundleExec = join(compiledOut, 'Showrunner-MediaStudio');
 				if (!existsSync(bundleExec)) {
@@ -475,36 +478,40 @@ async function handleLinux(action) {
 
 			const stagedRuntime = join(stageDir, 'StudioRuntime');
 			run('cp', ['-a', runtimeSrc, stagedRuntime]);
-			run('node', [join(REPO_ROOT, 'scripts/stage-portable-node.mjs'), join(stagedRuntime, 'node')]);
+			run('node', [
+				join(REPO_ROOT, 'scripts/stage-portable-node.mjs'),
+				join(stagedRuntime, 'node')
+			]);
 
 			// Unified Wayland/Hyprland/Omarchy launcher inside installRoot/bin
+			copyFileSync(LINUX_GSTREAMER_CHECK, join(stageDir, 'bin/check-gstreamer.sh'));
 			const stagedLauncher = join(stageDir, 'bin/showrunner-studio');
 			writeFileSync(stagedLauncher, buildLinuxLauncherScript(), { mode: 0o755 });
 			chmodSync(stagedLauncher, 0o755);
 
-			const liveBin = join(installRoot, 'bin');
-			const liveRuntime = join(installRoot, 'StudioRuntime');
-			swapped = true;
-			if (existsSync(liveBin)) renameSync(liveBin, join(prevDir, 'bin'));
-			if (existsSync(liveRuntime)) renameSync(liveRuntime, join(prevDir, 'StudioRuntime'));
-			renameSync(join(stageDir, 'bin'), liveBin);
-			renameSync(stagedRuntime, liveRuntime);
-			swapped = false;
-		} catch (error) {
-			if (swapped) {
-				const liveBin = join(installRoot, 'bin');
-				const liveRuntime = join(installRoot, 'StudioRuntime');
-				rmSync(liveBin, { recursive: true, force: true });
-				rmSync(liveRuntime, { recursive: true, force: true });
-				if (existsSync(join(prevDir, 'bin'))) renameSync(join(prevDir, 'bin'), liveBin);
-				if (existsSync(join(prevDir, 'StudioRuntime')))
-					renameSync(join(prevDir, 'StudioRuntime'), liveRuntime);
+			// 5. Only remove components we actually published. A failed backup
+			// can leave the original runtime in its live location.
+			await stopOwnedLinuxProcesses(installRoot, { dataDir });
+			for (const name of components) {
+				const live = join(installRoot, name);
+				if (lstatSync(live, { throwIfNoEntry: false })) renameSync(live, join(prevDir, name));
 			}
+			for (const name of components) {
+				renameSync(join(stageDir, name), join(installRoot, name));
+				published.add(name);
+			}
+		} catch (error) {
+			for (const name of components) {
+				const live = join(installRoot, name);
+				const backup = join(prevDir, name);
+				if (published.has(name)) rmSync(live, { recursive: true, force: true });
+				if (lstatSync(backup, { throwIfNoEntry: false })) renameSync(backup, live);
+			}
+			// If restoration itself fails, leave the remaining originals intact.
+			cleanStage();
 			throw error;
-		} finally {
-			rmSync(stageDir, { recursive: true, force: true });
-			rmSync(prevDir, { recursive: true, force: true });
 		}
+		cleanStage();
 
 		// Symlink ~/.local/bin/showrunner-studio -> ${installRoot}/bin/showrunner-studio
 		const launcherTmp = `${launcherBin}.${process.pid}.tmp`;
@@ -548,12 +555,9 @@ MimeType=x-scheme-handler/showrunner;x-scheme-handler/aimvs;
 			'showrunner-mediastudio.desktop',
 			'x-scheme-handler/showrunner'
 		]);
-		spawnSync('xdg-mime', [
-			'default',
-			'showrunner-mediastudio.desktop',
-			'x-scheme-handler/aimvs'
-		]);
+		spawnSync('xdg-mime', ['default', 'showrunner-mediastudio.desktop', 'x-scheme-handler/aimvs']);
 
+		if (siteUrl) updateLinuxEnvSiteUrl(configDir, siteUrl);
 		console.log(`✓ Linux / Omarchy self-contained install complete: ${installRoot}`);
 		console.log(`✓ Launcher: ${launcherBin}`);
 		console.log(`✓ Desktop entry: ${desktopFile}`);

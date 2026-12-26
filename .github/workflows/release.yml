@@ -160,7 +160,7 @@ jobs:
           deno-version: v2.x
 
       - name: Install FFmpeg
-        run: sudo apt-get update && sudo apt-get install -y ffmpeg libwebkit2gtk-4.1-dev libgtk-3-dev
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg libwebkit2gtk-4.1-dev libgtk-3-dev gstreamer1.0-tools gstreamer1.0-plugins-good
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
@@ -194,6 +194,8 @@ jobs:
             exit 1
           fi
 
+          grep -Fq "'gst-plugins-good'" dist/linux/PKGBUILD
+          bash "${BUNDLE_DIR}/bin/check-gstreamer.sh" --status
           "${BUNDLE_DIR}/StudioRuntime/node" --version
           "${BUNDLE_DIR}/bin/showrunner-studio" --status
 
@@ -417,7 +419,7 @@ jobs:
           license=('MIT')
           provides=('showrunner-mediastudio')
           conflicts=('showrunner-mediastudio')
-          depends=('bash' 'ffmpeg' 'webkit2gtk-4.1' 'gtk3' 'hicolor-icon-theme')
+          depends=('bash' 'ffmpeg' 'webkit2gtk-4.1' 'gtk3' 'gst-plugins-good' 'hicolor-icon-theme')
           optdepends=('libva: VA-API hardware video encoding' 'nvidia-utils: NVIDIA NVENC hardware encoding')
           options=('!strip' '!debug')
           source_x86_64=("\${pkgname}-\${pkgver}-linux-x64.tar.gz::${REPO_URL}/releases/download/${RELEASE_TAG}/showrunner-media-studio-linux-x64.tar.gz")
