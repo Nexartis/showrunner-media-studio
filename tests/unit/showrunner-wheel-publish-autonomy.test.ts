@@ -668,4 +668,209 @@ describe('showrunner-wheel-publish autonomous 1-approval pipeline', () => {
 		).rejects.toThrow(/fetch_redirect_error/);
 		expect(attachCalls).toBe(1);
 	});
+
+	it('throws 409 showrunner_wheel_record_deleted and does NOT recreate record on mid-attach concurrent delete', async () => {
+		const { mkdirSync, readFileSync } = await import('node:fs');
+		const outDir = join(workDir, 'out-attach-concurrent-delete');
+		mkdirSync(outDir, { recursive: true });
+		const playlistDid = 'did:webvh:prod.ocmeregistry.com:playlist:del-race-pl';
+		const broadcastDid = 'did:webvh:prod.ocmeregistry.com:broadcast:del-race-bc';
+		const statePath = join(outDir, 'broadcast-publish-state.json');
+		writeFileSync(
+			statePath,
+			JSON.stringify({
+				schema: 'aimvs-broadcast-publish-state/v1',
+				updatedAt: new Date().toISOString(),
+				records: {
+					'comp-del-race': {
+						compId: 'comp-del-race',
+						title: 'Delete Race Wheel',
+						planDigest: 'a'.repeat(64),
+						masterSha256: 'b'.repeat(64),
+						masterPath: join(outDir, 'master.mp4'),
+						phase: 'ready_for_broadcast',
+						percent: 90,
+						hlsStatus: 'ready',
+						hlsPercent: 100,
+						playlistId: playlistDid,
+						playlistDid,
+						playlistCreateUnconfirmed: false,
+						showrunnerBaseUrl: 'https://musicvideoshow.ai',
+						startedAt: '2026-12-25T10:00:00.000Z',
+						updatedAt: '2026-12-25T10:00:00.000Z'
+					}
+				}
+			})
+		);
+
+		const fetchFn: typeof fetch = async (input) => {
+			const url = String(input);
+			if (url.endsWith('/api/showrunner/playlists/add-to-channel')) {
+				// Simulate concurrent record deletion while add-to-channel is in flight
+				writeFileSync(
+					statePath,
+					JSON.stringify({
+						schema: 'aimvs-broadcast-publish-state/v1',
+						updatedAt: new Date().toISOString(),
+						records: {}
+					})
+				);
+				return Response.json(
+					{
+						success: true,
+						deferred: false,
+						data: {
+							playlistId: playlistDid,
+							channelId: 'channel-prod-default',
+							broadcast: {
+								id: broadcastDid,
+								broadcastDid,
+								channelId: 'channel-prod-default'
+							}
+						}
+					},
+					{ status: 200 }
+				);
+			}
+			throw new Error(`Unexpected URL: ${url}`);
+		};
+
+		const mgr = getShowrunnerWheelPublishManager();
+		await expect(
+			mgr.attachChannel({
+				outDir,
+				compId: 'comp-del-race',
+				channelId: 'channel-prod-default',
+				channelName: 'The AI Music and Video Channel',
+				fetchFn
+			})
+		).rejects.toMatchObject({
+			status: 409,
+			code: 'showrunner_wheel_record_deleted',
+			broadcastDid
+		});
+
+		const persisted = JSON.parse(readFileSync(statePath, 'utf8')) as {
+			records: Record<string, unknown>;
+		};
+		expect(persisted.records['comp-del-race']).toBeUndefined();
+	});
+
+	it('merges attach fields onto latest disk record when hlsStatus/hlsPercent mutate mid-attach and skips HLS polling while attach lock is held', async () => {
+		const { mkdirSync, readFileSync } = await import('node:fs');
+		const outDir = join(workDir, 'out-attach-hls-merge');
+		mkdirSync(outDir, { recursive: true });
+		const playlistDid = 'did:webvh:prod.ocmeregistry.com:playlist:hls-merge-pl';
+		const broadcastDid = 'did:webvh:prod.ocmeregistry.com:broadcast:hls-merge-bc';
+		const statePath = join(outDir, 'broadcast-publish-state.json');
+		const initialRecord = {
+			compId: 'comp-hls-merge',
+			title: 'HLS Merge Wheel',
+			planDigest: 'c'.repeat(64),
+			masterSha256: 'd'.repeat(64),
+			masterPath: join(outDir, 'master.mp4'),
+			phase: 'encoding_hls',
+			percent: 85,
+			hlsStatus: 'encoding',
+			hlsPercent: 60,
+			playlistId: playlistDid,
+			playlistDid,
+			playlistCreateUnconfirmed: false,
+			showrunnerBaseUrl: 'https://musicvideoshow.ai',
+			startedAt: '2026-12-25T11:00:00.000Z',
+			updatedAt: '2026-12-25T11:00:00.000Z'
+		};
+		writeFileSync(
+			statePath,
+			JSON.stringify({
+				schema: 'aimvs-broadcast-publish-state/v1',
+				updatedAt: new Date().toISOString(),
+				records: { 'comp-hls-merge': initialRecord }
+			})
+		);
+
+		const mgr = getShowrunnerWheelPublishManager();
+		let transcodeStatusPolledDuringAttach = false;
+
+		const fetchFn: typeof fetch = async (input) => {
+			const url = String(input);
+			if (url.endsWith('/api/showrunner/playlists/add-to-channel')) {
+				// While attachChannel holds its lock, verify pollRemoteHls skips this compId
+				const prevDisable = process.env.MEDIA_STUDIO_DISABLE_AUTOPILOT;
+				delete process.env.MEDIA_STUDIO_DISABLE_AUTOPILOT;
+				try {
+					await mgr.getStatus(outDir, 'comp-hls-merge', {
+						pollRemoteHls: true,
+						fetchFn: async (pollInput) => {
+							if (String(pollInput).includes('/wheel/transcode-status')) {
+								transcodeStatusPolledDuringAttach = true;
+							}
+							return Response.json({ success: true, hlsStatus: 'ready' });
+						}
+					});
+				} finally {
+					if (prevDisable === undefined) delete process.env.MEDIA_STUDIO_DISABLE_AUTOPILOT;
+					else process.env.MEDIA_STUDIO_DISABLE_AUTOPILOT = prevDisable;
+				}
+
+				// Simulate concurrent HLS progress mutation persisted on disk mid-attach
+				writeFileSync(
+					statePath,
+					JSON.stringify({
+						schema: 'aimvs-broadcast-publish-state/v1',
+						updatedAt: new Date().toISOString(),
+						records: {
+							'comp-hls-merge': {
+								...initialRecord,
+								hlsStatus: 'ready',
+								hlsPercent: 100,
+								hlsStageLabel: 'Ready',
+								updatedAt: '2026-12-25T11:01:00.000Z'
+							}
+						}
+					})
+				);
+
+				return Response.json(
+					{
+						success: true,
+						deferred: false,
+						data: {
+							playlistId: playlistDid,
+							channelId: 'channel-prod-default',
+							broadcast: {
+								id: broadcastDid,
+								broadcastDid,
+								channelId: 'channel-prod-default'
+							}
+						}
+					},
+					{ status: 200 }
+				);
+			}
+			throw new Error(`Unexpected URL: ${url}`);
+		};
+
+		const result = await mgr.attachChannel({
+			outDir,
+			compId: 'comp-hls-merge',
+			channelId: 'channel-prod-default',
+			channelName: 'The AI Music and Video Channel',
+			fetchFn
+		});
+
+		expect(transcodeStatusPolledDuringAttach).toBe(false);
+		expect(result.phase).toBe('published_to_broadcaster');
+		expect(result.broadcastDid).toBe(broadcastDid);
+		expect(result.hlsStatus).toBe('ready');
+		expect(result.hlsPercent).toBe(100);
+
+		const persisted = JSON.parse(readFileSync(statePath, 'utf8')) as {
+			records: Record<string, CompilationBroadcastRecord>;
+		};
+		expect(persisted.records['comp-hls-merge']?.phase).toBe('published_to_broadcaster');
+		expect(persisted.records['comp-hls-merge']?.broadcastDid).toBe(broadcastDid);
+		expect(persisted.records['comp-hls-merge']?.hlsStatus).toBe('ready');
+		expect(persisted.records['comp-hls-merge']?.hlsPercent).toBe(100);
+	});
 });

@@ -10,7 +10,7 @@
 // All models are cached once in Application Support and loaded lazily per process.
 
 import { existsSync, mkdirSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { cpus, homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import type { DeepCatalogRecord } from './store';
 
@@ -46,17 +46,72 @@ export interface RerankResult {
 	neural: boolean;
 }
 
-export function resolveOnnxModelDir(override?: string): string {
-	const explicit = override?.trim() || process.env.MEDIA_STUDIO_ONNX_MODEL_DIR?.trim();
+export interface ResolveModelDirOptions {
+	override?: string;
+	platform?: NodeJS.Platform;
+	env?: Record<string, string | undefined>;
+	homeDir?: string;
+}
+
+export function resolveOnnxThreads(
+	env: Record<string, string | undefined> = process.env,
+	cpuCount: number = cpus().length
+): number {
+	const raw = env.MEDIA_STUDIO_ONNX_THREADS?.trim();
+	if (raw && /^\d+$/u.test(raw)) {
+		const parsed = Number.parseInt(raw, 10);
+		if (Number.isSafeInteger(parsed) && parsed >= 1) {
+			return Math.min(16, parsed);
+		}
+	}
+	const safeCpus = Number.isFinite(cpuCount) && cpuCount > 0 ? Math.floor(cpuCount) : 4;
+	return Math.max(2, Math.min(4, Math.floor(safeCpus / 2)));
+}
+
+export function resolveStudioModelDir(
+	subDir: string,
+	options: ResolveModelDirOptions & { envKey?: string } = {}
+): string {
+	const env = options.env ?? process.env;
+	const explicit =
+		options.override?.trim() || (options.envKey ? env[options.envKey]?.trim() : undefined);
 	if (explicit) return resolve(explicit);
-	return join(
-		homedir(),
-		'Library',
-		'Application Support',
-		'Showrunner Media Studio',
-		'models',
-		'onnx'
-	);
+	const platform = options.platform ?? process.platform;
+	const home = options.homeDir ?? homedir();
+	if (platform === 'darwin') {
+		return join(home, 'Library', 'Application Support', 'Showrunner Media Studio', 'models', subDir);
+	}
+	if (platform === 'win32') {
+		const base =
+			env.MEDIA_STUDIO_DATA_DIR?.trim() ||
+			join(
+				env.LOCALAPPDATA?.trim() || join(home, 'AppData', 'Local'),
+				'Showrunner Media Studio',
+				'data'
+			);
+		return join(base, 'models', subDir);
+	}
+	const base =
+		env.MEDIA_STUDIO_DATA_DIR?.trim() ||
+		join(
+			env.XDG_DATA_HOME?.trim() || join(home, '.local', 'share'),
+			'showrunner-mediastudio',
+			'data'
+		);
+	return join(base, 'models', subDir);
+}
+
+export function resolveOnnxModelDir(
+	overrideOrOptions?: string | ResolveModelDirOptions
+): string {
+	const opts: ResolveModelDirOptions =
+		typeof overrideOrOptions === 'string'
+			? { override: overrideOrOptions }
+			: (overrideOrOptions ?? {});
+	return resolveStudioModelDir('onnx', {
+		...opts,
+		envKey: 'MEDIA_STUDIO_ONNX_MODEL_DIR'
+	});
 }
 
 export function l2Normalize(vec: Float32Array): Float32Array {
@@ -252,7 +307,11 @@ async function getTextEmbedder(options?: LocalModelRuntimeOptions): Promise<Feat
 			const { tf } = await configureTransformersEnv(options);
 			const pipe = await tf.pipeline('feature-extraction', NEURAL_TEXT_MODEL_ID, {
 				dtype: 'q8',
-				local_files_only: options?.allowDownload === false
+				local_files_only: options?.allowDownload === false,
+				session_options: {
+					intraOpNumThreads: resolveOnnxThreads(),
+					interOpNumThreads: 1
+				}
 			});
 			return pipe as unknown as FeatureExtractor;
 		})().catch((err) => {
@@ -271,7 +330,14 @@ async function getClipBundle(options?: LocalModelRuntimeOptions) {
 			const [processor, tokenizer, model] = await Promise.all([
 				tf.AutoProcessor.from_pretrained(VISUAL_CLIP_MODEL_ID, { local_files_only: localOnly }),
 				tf.AutoTokenizer.from_pretrained(VISUAL_CLIP_MODEL_ID, { local_files_only: localOnly }),
-				tf.AutoModel.from_pretrained(VISUAL_CLIP_MODEL_ID, { dtype: 'q8', local_files_only: localOnly })
+				tf.AutoModel.from_pretrained(VISUAL_CLIP_MODEL_ID, {
+					dtype: 'q8',
+					local_files_only: localOnly,
+					session_options: {
+						intraOpNumThreads: resolveOnnxThreads(),
+						interOpNumThreads: 1
+					}
+				})
 			]);
 			const RawImgCtor = tf.RawImage as unknown as ClipRawImageCtor;
 			const procFn = processor as unknown as ClipBundle['processor'];
@@ -305,7 +371,11 @@ async function getRerankerBundle(options?: LocalModelRuntimeOptions) {
 				tf.AutoTokenizer.from_pretrained(RERANKER_MODEL_ID, { local_files_only: localOnly }),
 				tf.AutoModelForSequenceClassification.from_pretrained(RERANKER_MODEL_ID, {
 					dtype: 'q8',
-					local_files_only: localOnly
+					local_files_only: localOnly,
+					session_options: {
+						intraOpNumThreads: resolveOnnxThreads(),
+						interOpNumThreads: 1
+					}
 				})
 			]);
 			return {

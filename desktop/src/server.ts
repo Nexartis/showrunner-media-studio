@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+import { accessSync, constants as fsConstants } from "node:fs";
 import { dirname, join } from "node:path";
 import process from "node:process";
 import { isStreamingMediaUpload } from "../../src/lib/intake/media-upload.ts";
@@ -66,21 +67,32 @@ export async function probeHardwareAcceleration(
       if (/\bh264_videotoolbox\b/u.test(encoders)) return "videotoolbox";
       if (Deno.build.os === "linux") {
         const hasDevice = async (path: string): Promise<boolean> => {
-          try {
-            Deno.statSync(path);
-            return true;
-          } catch {
-            // QuickJS Deno runtime may throw on char devices for statSync; fall back to POSIX test -e.
+          if (typeof accessSync === "function") {
             try {
-              const res = await new Deno.Command("test", {
-                args: ["-e", path],
-                stdout: "null",
-                stderr: "null",
-              }).output();
-              return res.code === 0;
-            } catch {
-              return false;
+              accessSync(path, fsConstants.R_OK | fsConstants.W_OK);
+              return true;
+            } catch (error) {
+              const code = (error as { code?: string } | null)?.code;
+              if (
+                code === "EACCES" ||
+                code === "EPERM" ||
+                code === "ENOENT" ||
+                code === "ENOTDIR"
+              ) {
+                return false;
+              }
+              // QuickJS Deno runtime may throw non-standard errors on char devices; fall back to POSIX test -r/-w.
             }
+          }
+          try {
+            const res = await new Deno.Command("test", {
+              args: ["-r", path, "-a", "-w", path],
+              stdout: "null",
+              stderr: "null",
+            }).output();
+            return res.code === 0;
+          } catch {
+            return false;
           }
         };
         if (/\bh264_nvenc\b/u.test(encoders) && (await hasDevice("/dev/nvidiactl"))) {

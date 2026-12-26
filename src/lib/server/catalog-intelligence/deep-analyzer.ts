@@ -24,13 +24,17 @@ import {
 	rmSync,
 	statSync
 } from 'node:fs';
-import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { promisify } from 'node:util';
 import type { ContextualCatalogItem } from '../../show-compiler/concept-drafter';
 import type { VisualTransitionEffectId } from '../../show-compiler/transition-templates';
+import {
+	resolveOnnxThreads,
+	resolveStudioModelDir,
+	type ResolveModelDirOptions
+} from './neural-models';
 import {
 	analyzeMediaIntelligence,
 	readCachedMediaIntelligence,
@@ -88,16 +92,31 @@ function resolveFfprobeBin(): string {
 	return 'ffprobe';
 }
 
-export function resolveWhisperCapabilities(): {
+export function resolveWhisperModelDir(
+	overrideOrOptions?: string | ResolveModelDirOptions
+): string {
+	const opts: ResolveModelDirOptions =
+		typeof overrideOrOptions === 'string'
+			? { override: overrideOrOptions }
+			: (overrideOrOptions ?? {});
+	return resolveStudioModelDir('whisper', {
+		...opts,
+		envKey: 'MEDIA_STUDIO_WHISPER_MODEL_DIR'
+	});
+}
+
+export function resolveWhisperCapabilities(options?: ResolveModelDirOptions): {
 	whisperBin: string | null;
 	modelPath: string | null;
 	modelName: string | null;
 } {
+	const env = options?.env ?? process.env;
 	let whisperBin: string | null = null;
 	for (const candidate of [
-		process.env.MEDIA_STUDIO_WHISPER_PATH?.trim(),
+		env.MEDIA_STUDIO_WHISPER_PATH?.trim(),
 		'/opt/homebrew/bin/whisper-cli',
-		'/usr/local/bin/whisper-cli'
+		'/usr/local/bin/whisper-cli',
+		'/usr/bin/whisper-cli'
 	]) {
 		if (candidate && existsSync(candidate)) {
 			whisperBin = candidate;
@@ -105,20 +124,13 @@ export function resolveWhisperCapabilities(): {
 		}
 	}
 
-	const appSupportModels = join(
-		homedir(),
-		'Library',
-		'Application Support',
-		'Showrunner Media Studio',
-		'models',
-		'whisper'
-	);
+	const whisperModelsDir = resolveWhisperModelDir(options);
 	const modelCandidates: Array<{ path: string | undefined; name: string }> = [
-		{ path: process.env.MEDIA_STUDIO_WHISPER_MODEL?.trim(), name: 'custom' },
-		{ path: join(appSupportModels, 'ggml-large-v3-turbo.bin'), name: 'whisper-large-v3-turbo' },
-		{ path: join(appSupportModels, 'ggml-medium.bin'), name: 'whisper-medium' },
-		{ path: join(appSupportModels, 'ggml-small.bin'), name: 'whisper-small' },
-		{ path: join(appSupportModels, 'ggml-base.bin'), name: 'whisper-base' }
+		{ path: env.MEDIA_STUDIO_WHISPER_MODEL?.trim(), name: 'custom' },
+		{ path: join(whisperModelsDir, 'ggml-large-v3-turbo.bin'), name: 'whisper-large-v3-turbo' },
+		{ path: join(whisperModelsDir, 'ggml-medium.bin'), name: 'whisper-medium' },
+		{ path: join(whisperModelsDir, 'ggml-small.bin'), name: 'whisper-small' },
+		{ path: join(whisperModelsDir, 'ggml-base.bin'), name: 'whisper-base' }
 	];
 	let modelPath: string | null = null;
 	let modelName: string | null = null;
@@ -320,7 +332,7 @@ export async function transcribeWithLocalWhisper(input: {
 				'-of',
 				outPrefix,
 				'-t',
-				'4',
+				String(resolveOnnxThreads()),
 				'--no-prints'
 			],
 			{ timeout: 180_000, maxBuffer: 8 * 1024 * 1024 }

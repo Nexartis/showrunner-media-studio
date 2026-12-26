@@ -831,6 +831,14 @@ class ShowrunnerWheelPublishManager {
 		this.hlsWatchers.set(outDir, timer);
 	}
 
+	private hasActiveAttachLock(outDir: string, compId: string): boolean {
+		const attachPrefix = `${outDir}::${compId}::`;
+		for (const key of this.attachLocks.keys()) {
+			if (key.startsWith(attachPrefix)) return true;
+		}
+		return false;
+	}
+
 	private async persistRecord(outDir: string, record: CompilationBroadcastRecord): Promise<void> {
 		const op = this.writeLock
 			.catch(() => undefined)
@@ -839,7 +847,7 @@ class ShowrunnerWheelPublishManager {
 				all[record.compId] = structuredClone(record);
 				await writeBroadcastStateFile(outDir, all);
 			});
-		this.writeLock = op;
+		this.writeLock = op.catch(() => undefined);
 		await op;
 	}
 
@@ -874,7 +882,64 @@ class ShowrunnerWheelPublishManager {
 				}
 				outcome = { persisted: true, latest: structuredClone(cloned) };
 			});
-		this.writeLock = op;
+		this.writeLock = op.catch(() => undefined);
+		await op;
+		return outcome;
+	}
+
+	private async persistAttachUpdate(
+		outDir: string,
+		identity: {
+			compId: string;
+			playlistId: string | null;
+			startedAt: string;
+			showrunnerBaseUrl: string | null;
+		},
+		applyFn: (latest: CompilationBroadcastRecord) => void
+	): Promise<
+		| { status: 'persisted'; record: CompilationBroadcastRecord }
+		| { status: 'deleted' }
+		| { status: 'replaced'; latest: CompilationBroadcastRecord }
+	> {
+		let outcome:
+			| { status: 'persisted'; record: CompilationBroadcastRecord }
+			| { status: 'deleted' }
+			| { status: 'replaced'; latest: CompilationBroadcastRecord } = { status: 'deleted' };
+		const op = this.writeLock
+			.catch(() => undefined)
+			.then(async () => {
+				invalidateBroadcastStateCache(outDir);
+				const all = readBroadcastStateFile(outDir, true);
+				const jobKey = this.jobKey(outDir, identity.compId);
+				const activeJob = this.activeJobs.get(jobKey);
+				const onDisk = all[identity.compId];
+				if (!onDisk) {
+					outcome = { status: 'deleted' };
+					return;
+				}
+				const sameIdentity =
+					onDisk.playlistId === identity.playlistId &&
+					onDisk.startedAt === identity.startedAt &&
+					normalizeShowrunnerBaseUrl(onDisk.showrunnerBaseUrl) ===
+						normalizeShowrunnerBaseUrl(identity.showrunnerBaseUrl);
+				if (!sameIdentity) {
+					outcome = { status: 'replaced', latest: structuredClone(onDisk) };
+					return;
+				}
+				const next = structuredClone(onDisk);
+				applyFn(next);
+				all[identity.compId] = structuredClone(next);
+				await writeBroadcastStateFile(outDir, all);
+				if (
+					activeJob &&
+					activeJob.playlistId === identity.playlistId &&
+					activeJob.startedAt === identity.startedAt
+				) {
+					this.activeJobs.set(jobKey, structuredClone(next));
+				}
+				outcome = { status: 'persisted', record: structuredClone(next) };
+			});
+		this.writeLock = op.catch(() => undefined);
 		await op;
 		return outcome;
 	}
@@ -894,6 +959,7 @@ class ShowrunnerWheelPublishManager {
 		const targetIds = compId ? (stored[compId] ? [compId] : []) : Object.keys(stored);
 		const pollCandidateIds = options.pollRemoteHls && process.env.MEDIA_STUDIO_DISABLE_AUTOPILOT !== '1'
 			? targetIds.filter((id) => {
+					if (this.hasActiveAttachLock(outDir, id)) return false;
 					const rec = stored[id];
 					if (!rec?.playlistId) return false;
 					// Never clobber an active pre-HLS upload/publish pipeline with remote HLS polling
@@ -941,6 +1007,7 @@ class ShowrunnerWheelPublishManager {
 				const normalizedActiveBaseUrl = normalizeShowrunnerBaseUrl(baseUrl);
 				let currentSession = session;
 				for (const id of pollCandidateIds) {
+					if (this.hasActiveAttachLock(outDir, id)) continue;
 					const rec = stored[id];
 					if (!rec?.playlistId) continue;
 					const normalizedRecBaseUrl = normalizeShowrunnerBaseUrl(rec.showrunnerBaseUrl);
@@ -1378,8 +1445,33 @@ class ShowrunnerWheelPublishManager {
 		if (!rawRec?.playlistId || needsCreateReconciliation(rawRec)) {
 			throw new Error('Register and upload this compilation wheel before attaching a channel.');
 		}
-		const expectedJson = JSON.stringify(rawRec);
+		const attachIdentity = {
+			compId: params.compId,
+			playlistId: rawRec.playlistId,
+			startedAt: rawRec.startedAt,
+			showrunnerBaseUrl: rawRec.showrunnerBaseUrl
+		};
 		const rec = structuredClone(rawRec);
+		function throwDeletedRecordError(broadcastDid?: string): never {
+			logger.warn('showrunner_wheel_record_deleted', {
+				compId: params.compId,
+				playlistId: rec.playlistId,
+				channelId: params.channelId,
+				...(broadcastDid ? { broadcastDid } : {})
+			});
+			throw Object.assign(
+				new Error(
+					broadcastDid
+						? `Compilation broadcast record was deleted during channel attach (remote broadcast ${broadcastDid} may still exist).`
+						: 'Compilation broadcast record was deleted during channel attach.'
+				),
+				{
+					status: 409,
+					code: 'showrunner_wheel_record_deleted',
+					...(broadcastDid ? { broadcastDid } : {})
+				}
+			);
+		}
 		const { session: initialSession, baseUrl } = await resolveSession(fetchFn);
 		const normalizedRecBaseUrl = normalizeShowrunnerBaseUrl(rec.showrunnerBaseUrl);
 		const normalizedActiveBaseUrl = normalizeShowrunnerBaseUrl(baseUrl);
@@ -1581,21 +1673,25 @@ class ShowrunnerWheelPublishManager {
 					typeof rec.hlsStatus === 'string' &&
 					pendingHlsStates.has(rec.hlsStatus.toLowerCase())));
 		if (waitingForHls) {
-			rec.channelId = params.channelId;
-			rec.channelName = params.channelName ?? rec.channelName ?? params.channelId;
-			rec.channelAttachStatus = 'deferred_pending_hls';
-			delete rec.broadcastDid;
-			clearAttachRecoveryFields(rec);
-			rec.phase = 'encoding_hls';
-			rec.error = null;
-			rec.message = `Queued for ${rec.channelName} — auto-publishes when HLS encoding finishes.`;
-			rec.updatedAt = new Date().toISOString();
-			const saved = await this.persistRecordIfUnchanged(params.outDir, expectedJson, rec);
-			if (!saved.persisted) {
-				return structuredClone(saved.latest ?? rec);
+			const saved = await this.persistAttachUpdate(params.outDir, attachIdentity, (latest) => {
+				latest.channelId = params.channelId;
+				latest.channelName = params.channelName ?? latest.channelName ?? params.channelId;
+				latest.channelAttachStatus = 'deferred_pending_hls';
+				delete latest.broadcastDid;
+				clearAttachRecoveryFields(latest);
+				latest.phase = 'encoding_hls';
+				latest.error = null;
+				latest.message = `Queued for ${latest.channelName} — auto-publishes when HLS encoding finishes.`;
+				latest.updatedAt = new Date().toISOString();
+			});
+			if (saved.status === 'deleted') {
+				throwDeletedRecordError();
+			}
+			if (saved.status === 'replaced') {
+				return saved.latest;
 			}
 			this.ensureHlsWatcher(params.outDir, fetchFn);
-			return structuredClone(rec);
+			return saved.record;
 		}
 
 		// Both Showrunner endpoints echo the saved playlist and channel. Accept either
@@ -1656,13 +1752,6 @@ class ShowrunnerWheelPublishManager {
 				: body.code ||
 					(res?.status === 401 ? 'showrunner_auth_required' : 'attach_channel_failed');
 			const status = res ? (res.ok ? 502 : res.status) : (lastAttempt.status ?? 502);
-			const sameChannel = rec.channelId === params.channelId;
-			rec.channelId = params.channelId;
-			rec.channelName = params.channelName ?? (sameChannel ? rec.channelName : undefined) ?? params.channelId;
-			rec.channelAttachStatus = 'failed';
-			delete rec.broadcastDid;
-			rec.channelAttachLastErrorCode = errorCode;
-			rec.channelAttachRemoteState = observedRemoteState;
 
 			const effectiveStatus = res?.status ?? lastAttempt.status;
 			const isPreDispatchRetryable =
@@ -1675,65 +1764,89 @@ class ShowrunnerWheelPublishManager {
 				(ambiguousAttach ||
 					(res?.status === 409 &&
 						(body.code === 'CHANNEL_ATTACHED' || body.code === 'broadcast_receipt_unconfirmed')));
-			const nextAttempts = (rec.channelAttachAttempts ?? 0) + 1;
-			if (
-				(isPreDispatchRetryable || isReconcileOnlyRetryable) &&
-				nextAttempts < MAX_ATTACH_RECOVERY_ATTEMPTS
-			) {
-				rec.channelAttachRetryable = true;
-				rec.channelAttachRetryMode = isPreDispatchRetryable ? 'post' : 'reconcile_only';
-				rec.channelAttachAttempts = nextAttempts;
-				rec.channelAttachNextRetryAt = nextAttachRetryIso(nextAttempts);
-			} else {
-				rec.channelAttachRetryable = false;
-				rec.channelAttachRetryMode = null;
-				rec.channelAttachNextRetryAt = null;
-			}
-
-			rec.error = unconfirmed
+			const errorMessage = unconfirmed
 				? 'Showrunner did not return a confirmed broadcast DID. Verify the channel attachment before retrying.'
 				: body.error ||
 					body.message ||
 					(addToChannelThrown instanceof Error
 						? addToChannelThrown.message
 						: `add-to-channel HTTP ${res?.status ?? 'network_error'}`);
-			if (rec.hlsStatus === 'ready') {
-				rec.phase = 'ready_for_broadcast';
-				rec.message = `HLS ready, but channel attach failed: ${rec.error}`;
-			} else if (rec.phase === 'attaching_channel') {
-				rec.phase = 'encoding_hls';
-				rec.message = `Channel attach failed: ${rec.error}`;
+
+			const saved = await this.persistAttachUpdate(params.outDir, attachIdentity, (latest) => {
+				const sameChannel = latest.channelId === params.channelId;
+				latest.channelId = params.channelId;
+				latest.channelName =
+					params.channelName ?? (sameChannel ? latest.channelName : undefined) ?? params.channelId;
+				latest.channelAttachStatus = 'failed';
+				delete latest.broadcastDid;
+				latest.channelAttachLastErrorCode = errorCode;
+				latest.channelAttachRemoteState = observedRemoteState;
+				const nextAttempts = (latest.channelAttachAttempts ?? 0) + 1;
+				if (
+					(isPreDispatchRetryable || isReconcileOnlyRetryable) &&
+					nextAttempts < MAX_ATTACH_RECOVERY_ATTEMPTS
+				) {
+					latest.channelAttachRetryable = true;
+					latest.channelAttachRetryMode = isPreDispatchRetryable ? 'post' : 'reconcile_only';
+					latest.channelAttachAttempts = nextAttempts;
+					latest.channelAttachNextRetryAt = nextAttachRetryIso(nextAttempts);
+				} else {
+					latest.channelAttachRetryable = false;
+					latest.channelAttachRetryMode = null;
+					latest.channelAttachNextRetryAt = null;
+				}
+				latest.error = errorMessage;
+				if (latest.hlsStatus === 'ready') {
+					latest.phase = 'ready_for_broadcast';
+					latest.message = `HLS ready, but channel attach failed: ${errorMessage}`;
+				} else if (latest.phase === 'attaching_channel') {
+					latest.phase = 'encoding_hls';
+					latest.message = `Channel attach failed: ${errorMessage}`;
+				}
+				latest.updatedAt = new Date().toISOString();
+			});
+			if (saved.status === 'deleted') {
+				throwDeletedRecordError();
 			}
-			rec.updatedAt = new Date().toISOString();
-			const saved = await this.persistRecordIfUnchanged(params.outDir, expectedJson, rec);
-			if (saved.persisted && rec.channelAttachRetryable) {
+			if (
+				saved.status === 'replaced' &&
+				saved.latest.phase === 'published_to_broadcaster' &&
+				samePlaylistRef(saved.latest.playlistId, rec.playlistId)
+			) {
+				return saved.latest;
+			}
+			if (saved.status === 'persisted' && saved.record.channelAttachRetryable) {
 				this.ensureHlsWatcher(params.outDir, fetchFn);
 			}
-			throw Object.assign(new Error(rec.error), {
+			throw Object.assign(new Error(errorMessage), {
 				status,
 				code: errorCode,
 				...(res?.status === 401 ? { needsReconnect: true } : {})
 			});
 		}
-		rec.channelId = params.channelId;
-		rec.channelName = params.channelName ?? rec.channelName ?? params.channelId;
-		rec.error = null;
-		delete rec.attachmentScope;
-		clearAttachRecoveryFields(rec);
-		rec.broadcastDid = confirmedBroadcastDid;
-		rec.channelAttachStatus = 'published';
-		rec.phase = 'published_to_broadcaster';
-		rec.percent = 100;
-		rec.completedAt = rec.completedAt ?? new Date().toISOString();
-		rec.message = `Live on ${rec.channelName} (${confirmedBroadcastDid}) and ready to schedule.`;
-		rec.updatedAt = new Date().toISOString();
-		const saved = await this.persistRecordIfUnchanged(params.outDir, expectedJson, rec);
-		if (!saved.persisted) {
-			return structuredClone(saved.latest ?? rec);
+		const saved = await this.persistAttachUpdate(params.outDir, attachIdentity, (latest) => {
+			latest.channelId = params.channelId;
+			latest.channelName = params.channelName ?? latest.channelName ?? params.channelId;
+			latest.error = null;
+			delete latest.attachmentScope;
+			clearAttachRecoveryFields(latest);
+			latest.broadcastDid = confirmedBroadcastDid;
+			latest.channelAttachStatus = 'published';
+			latest.phase = 'published_to_broadcaster';
+			latest.percent = 100;
+			latest.completedAt = latest.completedAt ?? new Date().toISOString();
+			latest.message = `Live on ${latest.channelName} (${confirmedBroadcastDid}) and ready to schedule.`;
+			latest.updatedAt = new Date().toISOString();
+		});
+		if (saved.status === 'deleted') {
+			throwDeletedRecordError(confirmedBroadcastDid);
+		}
+		if (saved.status === 'replaced') {
+			return saved.latest;
 		}
 		// Attachment alone cannot prove that a reused compilation slot still
 		// contains the published master. Defer cleanup to the verified sweep.
-		return structuredClone(rec);
+		return saved.record;
 	}
 
 	async startPublish(params: StartWheelPublishParams): Promise<CompilationBroadcastRecord> {

@@ -170,8 +170,13 @@ async function sourceDataSha256() {
 			`.media-studio-db-fingerprint-${process.pid}.db`
 		);
 		await rm(stage, { force: true });
-		const database = new Database(sourceDatabase, { readonly: true, fileMustExist: true });
+		const database = new Database(sourceDatabase, {
+			readonly: true,
+			fileMustExist: true,
+			timeout: 8_000
+		});
 		try {
+			database.pragma('busy_timeout = 8000');
 			await database.backup(stage);
 			const bytes = await readFile(stage);
 			evidence.push({
@@ -238,8 +243,13 @@ async function applicationEvidence() {
 
 function databaseEvidence(databasePath, snapshotDataPath, sourceDataPath) {
 	if (!databasePath) return null;
-	const database = new Database(databasePath, { readonly: true, fileMustExist: true });
+	const database = new Database(databasePath, {
+		readonly: true,
+		fileMustExist: true,
+		timeout: 8_000
+	});
 	try {
+		database.pragma('busy_timeout = 8000');
 		const integrity = database.pragma('integrity_check').map((row) => Object.values(row)[0]);
 		if (integrity.length !== 1 || integrity[0] !== 'ok')
 			throw new Error('snapshot_database_invalid');
@@ -519,8 +529,13 @@ async function snapshot(label, requestedOperationId) {
 		const sourceDatabase = path.join(dataDir, 'control-plane.db');
 		if (await pathExists(sourceDatabase)) {
 			await rm(path.join(stage, 'control-plane.db'), { force: true });
-			const database = new Database(sourceDatabase, { readonly: true, fileMustExist: true });
+			const database = new Database(sourceDatabase, {
+				readonly: true,
+				fileMustExist: true,
+				timeout: 8_000
+			});
 			try {
+				database.pragma('busy_timeout = 8000');
 				await database.backup(path.join(stage, 'control-plane.db'));
 			} finally {
 				database.close();

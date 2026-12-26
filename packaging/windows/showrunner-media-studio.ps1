@@ -1,9 +1,11 @@
 # SPDX-License-Identifier: MIT
 # Windows 11 Self-Contained Launcher for AIMVS Showrunner Media Studio
+[CmdletBinding(PositionalBinding=$false)]
 param(
   [ValidateRange(1,65535)][int]$Port = 5180,
   [switch]$NoBrowser,
-  [string]$SiteUrl = ""
+  [string]$SiteUrl = "",
+  [Parameter(ValueFromRemainingArguments=$true)][string[]]$ForwardArgs
 )
 
 $ErrorActionPreference = "Stop"
@@ -27,15 +29,52 @@ $AppDataDir = if ($env:LOCALAPPDATA) { $env:LOCALAPPDATA } else { Join-Path $env
 $DataDir = Join-Path $AppDataDir "Showrunner Media Studio\data"
 $EnvFile = Join-Path $AppDataDir "Showrunner Media Studio\env"
 
-New-Item -ItemType Directory -Force -Path $DataDir | Out-Null
-
 if (Test-Path $EnvFile) {
+  $AllowedEnvKeys = @(
+    "SHOWRUNNER_BASE_URL",
+    "SHOWRUNNER_ALLOWED_ORIGINS",
+    "MEDIA_STUDIO_DISABLE_AUTOPILOT",
+    "MEDIA_STUDIO_DATA_DIR",
+    "MEDIA_STUDIO_INTAKE_ROOT",
+    "MEDIA_STUDIO_ARTIFACT_ROOT",
+    "DJ_SETS_VIDEO_ENCODER",
+    "MEDIA_STUDIO_FFMPEG_THREADS",
+    "MEDIA_STUDIO_ONNX_THREADS",
+    "MEDIA_STUDIO_SHARP_CONCURRENCY",
+    "NODE_COMPILE_CACHE"
+  )
   Get-Content $EnvFile | ForEach-Object {
-    if ($_ -match '^(SHOWRUNNER_BASE_URL|SHOWRUNNER_ALLOWED_ORIGINS)="?([^"]*)"?$') {
-      [Environment]::SetEnvironmentVariable($Matches[1], $Matches[2], "Process")
+    $line = $_.Trim()
+    if (-not $line -or $line.StartsWith("#")) { return }
+    if ($line -match '^export\s+(.+)$') {
+      $line = $Matches[1].Trim()
+    }
+    $eqIdx = $line.IndexOf('=')
+    if ($eqIdx -le 0) { return }
+    $key = $line.Substring(0, $eqIdx).Trim()
+    $val = $line.Substring($eqIdx + 1).Trim()
+    if ($val.Length -ge 2 -and (($val.StartsWith('"') -and $val.EndsWith('"')) -or ($val.StartsWith("'") -and $val.EndsWith("'")))) {
+      $val = $val.Substring(1, $val.Length - 2)
+    }
+    if (-not $val) { return }
+    if ($AllowedEnvKeys -contains $key) {
+      if ($key -eq "NODE_COMPILE_CACHE") {
+        $normVal = ($val -replace '\\', '/') -replace '/+', '/'
+        if ($normVal -eq "/tmp" -or $normVal.StartsWith("/tmp/")) {
+          return
+        }
+      }
+      if (-not [Environment]::GetEnvironmentVariable($key, "Process")) {
+        [Environment]::SetEnvironmentVariable($key, $val, "Process")
+      }
     }
   }
 }
+
+if ($env:MEDIA_STUDIO_DATA_DIR) {
+  $DataDir = $env:MEDIA_STUDIO_DATA_DIR
+}
+New-Item -ItemType Directory -Force -Path $DataDir | Out-Null
 
 if ($SiteUrl -ne "") {
   $validSite = ($SiteUrl -match '^https://[^\s"`$;''\\]+$') -or ($SiteUrl -match '^http://(127\.0\.0\.1|localhost|\[::1\])(:[0-9]{1,5})?(/[^\s"`$;''\\]*)?$')
@@ -53,6 +92,13 @@ $env:MEDIA_STUDIO_RUNTIME_ROOT = $RuntimeDir
 $env:MEDIA_STUDIO_DATA_DIR = $DataDir
 $env:MEDIA_STUDIO_DESKTOP_RUNTIME = "1"
 $env:NODE_ENV = "production"
+
+$ExistingCompileCache = if ($env:NODE_COMPILE_CACHE) { $env:NODE_COMPILE_CACHE.Trim() } else { "" }
+$NormalizedCompileCache = ($ExistingCompileCache -replace '\\', '/') -replace '/+', '/'
+if (-not $ExistingCompileCache -or $NormalizedCompileCache -eq "/tmp" -or $NormalizedCompileCache.StartsWith("/tmp/")) {
+  $env:NODE_COMPILE_CACHE = Join-Path $DataDir "cache\node-compile-cache"
+}
+New-Item -ItemType Directory -Force -Path $env:NODE_COMPILE_CACHE | Out-Null
 
 Write-Host "Starting AIMVS Showrunner Media Studio on http://127.0.0.1:$Port ..." -ForegroundColor Cyan
 
@@ -73,5 +119,9 @@ if (-not $NoBrowser) {
   } -ArgumentList $Port | Out-Null
 }
 
-& $NodeExe $ServerEntry
+if ($ForwardArgs -and $ForwardArgs.Count -gt 0) {
+  & $NodeExe $ServerEntry @ForwardArgs
+} else {
+  & $NodeExe $ServerEntry
+}
 exit $LASTEXITCODE

@@ -424,6 +424,9 @@ export function buildCollectionStandardArgs(options) {
 	if (isVaapi) {
 		args.push('-vaapi_device', process.env.MEDIA_STUDIO_VAAPI_DEVICE?.trim() || '/dev/dri/renderD128');
 	}
+	if (ffmpegThreads !== null) {
+		args.push('-filter_complex_threads', String(ffmpegThreads));
+	}
 	args.push('-i', source);
 	if (hasLogo && logoPath) args.push('-i', logoPath);
 	args.push('-filter_complex', filterStages.join(';'), '-map', '[vout]', '-map', '0:a?');
@@ -435,7 +438,7 @@ export function buildCollectionStandardArgs(options) {
 	} else if (isNvenc) {
 		args.push('-c:v', 'h264_nvenc', '-preset', 'p4', '-b:v', '12M', '-maxrate', '16M', '-bufsize', '24M');
 	} else if (isVaapi) {
-		args.push('-c:v', 'h264_vaapi', '-b:v', '12M', '-maxrate', '16M', '-bufsize', '24M');
+		args.push('-c:v', 'h264_vaapi', '-bf', '0', '-b:v', '12M', '-maxrate', '16M', '-bufsize', '24M');
 	} else {
 		args.push('-c:v', 'libx264', '-preset', 'medium', '-crf', '18');
 	}
@@ -619,6 +622,9 @@ export function buildShortEpisodicArgs(options) {
 	if (isVaapi) {
 		args.push('-vaapi_device', process.env.MEDIA_STUDIO_VAAPI_DEVICE?.trim() || '/dev/dri/renderD128');
 	}
+	if (ffmpegThreads !== null) {
+		args.push('-filter_complex_threads', String(ffmpegThreads));
+	}
 	args.push('-i', source);
 	if (hasLogo && logoPath) args.push('-i', logoPath);
 	args.push('-filter_complex', filterStages.join(';'), '-map', '[vout]', '-map', '0:a?');
@@ -630,7 +636,7 @@ export function buildShortEpisodicArgs(options) {
 	} else if (isNvenc) {
 		args.push('-c:v', 'h264_nvenc', '-preset', 'p4', '-b:v', '12M', '-maxrate', '16M', '-bufsize', '24M');
 	} else if (isVaapi) {
-		args.push('-c:v', 'h264_vaapi', '-b:v', '12M', '-maxrate', '16M', '-bufsize', '24M');
+		args.push('-c:v', 'h264_vaapi', '-bf', '0', '-b:v', '12M', '-maxrate', '16M', '-bufsize', '24M');
 	} else {
 		args.push('-c:v', 'libx264', '-preset', 'medium', '-crf', '18');
 	}

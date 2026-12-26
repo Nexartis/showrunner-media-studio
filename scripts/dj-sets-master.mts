@@ -64,7 +64,7 @@ function isHardwareEncoderFailure(error: unknown): boolean {
 	return HARDWARE_ENCODER_FALLBACK_RE.test(`${err?.stderr ?? ''} ${err?.message ?? ''}`);
 }
 
-function buildMasterVideoArgs(videoMode: 'copy' | 'reencode', encoder: string): {
+export function buildMasterVideoArgs(videoMode: 'copy' | 'reencode', encoder: string): {
 	preInputArgs: string[];
 	videoArgs: string[];
 } {
@@ -83,6 +83,8 @@ function buildMasterVideoArgs(videoMode: 'copy' | 'reencode', encoder: string): 
 				'format=nv12,hwupload',
 				'-c:v',
 				'h264_vaapi',
+				'-bf',
+				'0',
 				'-b:v',
 				'18M'
 			]
@@ -491,7 +493,9 @@ async function main() {
 	console.log(`report written: ${reportName}`);
 }
 
-main().catch((error) => {
-	console.error(error);
-	process.exit(1);
-});
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+	main().catch((error) => {
+		console.error(error);
+		process.exit(1);
+	});
+}

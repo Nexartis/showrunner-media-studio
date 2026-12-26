@@ -1,6 +1,8 @@
 {
 	"extends": "./tsconfig.json",
 	"compilerOptions": {
+		"incremental": true,
+		"tsBuildInfoFile": ".svelte-kit/tsconfig.worker.tsbuildinfo",
 		"types": ["$app/types", "./workers/generation/worker-configuration.d.ts", "node"]
 	},
 	"include": [
