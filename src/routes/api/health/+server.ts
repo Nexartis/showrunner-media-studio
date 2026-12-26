@@ -74,8 +74,9 @@ function startFfmpegCapabilitiesProbe(
 				})
 			]);
 			const encodersOk = encodersRes.status === 'fulfilled';
+			const filtersOk = filtersRes.status === 'fulfilled';
 			const encoders = encodersOk ? (encodersRes.value.stdout ?? '') : '';
-			const filters = filtersRes.status === 'fulfilled' ? (filtersRes.value.stdout ?? '') : '';
+			const filters = filtersOk ? (filtersRes.value.stdout ?? '') : '';
 			const drawtext = /\bdrawtext\b/u.test(filters);
 
 			let hardwareAcceleration: HealthHardwareAcceleration = 'unknown';
@@ -97,7 +98,7 @@ function startFfmpegCapabilitiesProbe(
 			const result: FfmpegCapabilityProbe = { hardwareAcceleration, drawtext, ffmpegPath };
 			ffmpegProbeCache.set(cacheKey, {
 				probe: result,
-				expiresAt: encodersOk ? null : Date.now() + NEGATIVE_PROBE_TTL_MS
+				expiresAt: encodersOk && filtersOk ? null : Date.now() + NEGATIVE_PROBE_TTL_MS
 			});
 			return result;
 		} catch {

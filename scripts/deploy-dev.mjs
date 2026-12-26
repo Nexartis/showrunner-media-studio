@@ -15,8 +15,19 @@ const config = configs[target];
 if (!config) {
 	throw new Error(`unknown_dev_deploy_target:${target ?? 'missing'}`);
 }
-if (process.argv.length > 3) {
-	throw new Error('unexpected_dev_deploy_argument');
+const extraArgs = process.argv.slice(3);
+const wranglerExtraArgs = [];
+if (extraArgs.length > 0) {
+	const isQualityNoRollout =
+		target === 'quality' &&
+		((extraArgs.length === 1 && extraArgs[0] === '--containers-rollout=none') ||
+			(extraArgs.length === 2 &&
+				extraArgs[0] === '--containers-rollout' &&
+				extraArgs[1] === 'none'));
+	if (!isQualityNoRollout) {
+		throw new Error('unexpected_dev_deploy_argument');
+	}
+	wranglerExtraArgs.push('--containers-rollout', 'none');
 }
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -67,7 +78,8 @@ execFileSync(
 		'--message',
 		`dev ${target} from ${sourceSha}`,
 		'--strict',
-		'--keep-vars'
+		'--keep-vars',
+		...wranglerExtraArgs
 	],
 	{ cwd: root, stdio: 'inherit' }
 );

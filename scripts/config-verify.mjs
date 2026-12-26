@@ -467,11 +467,15 @@ export function verify({ root = REPO_ROOT, mode = 'static', env = null } = {}) {
 	if (manifest) {
 		const pkgPath = join(root, 'package.json');
 		let pkgName = null;
+		let pkgVersion = null;
 		if (existsSync(pkgPath)) {
 			try {
-				pkgName = JSON.parse(readFileSync(pkgPath, 'utf8')).name ?? null;
+				const pkg = JSON.parse(readFileSync(pkgPath, 'utf8'));
+				pkgName = pkg.name ?? null;
+				pkgVersion = typeof pkg.version === 'string' ? pkg.version.trim() : null;
 			} catch {
 				pkgName = null;
+				pkgVersion = null;
 			}
 		}
 		const service = typeof manifest.service === 'string' ? manifest.service : null;
@@ -483,6 +487,15 @@ export function verify({ root = REPO_ROOT, mode = 'static', env = null } = {}) {
 					message: `service "${service}" differs from package.json name "${pkgName}"; record package_name: "${pkgName}"`
 				});
 			}
+		}
+		const manifestVersion =
+			typeof manifest.version === 'string' ? manifest.version.trim() : null;
+		if (manifestVersion && pkgVersion && manifestVersion !== pkgVersion) {
+			findings.push({
+				class: CLASS_RELEASE_MANIFEST_DRIFT,
+				file: 'release-manifest.json',
+				message: `release-manifest.json version "${manifestVersion}" differs from package.json version "${pkgVersion}"`
+			});
 		}
 	}
 
