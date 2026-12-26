@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 import { spawnSync } from 'node:child_process';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -73,6 +73,9 @@ describe('desktop-installer Linux env & launcher hardening', () => {
 			mkdirSync(join(configHome, 'showrunner-media-studio'), { recursive: true });
 			mkdirSync(dataHome, { recursive: true });
 
+			copyFileSync('desktop/package/check-gstreamer.sh', join(binDir, 'check-gstreamer.sh'));
+			const inspector = join(fakeBin, 'gst-inspect-1.0');
+			writeFileSync(inspector, '#!/bin/bash\nexit 0\n', { mode: 0o755 });
 			const launcherPath = join(binDir, 'showrunner-studio');
 			writeFileSync(launcherPath, script, { mode: 0o755 });
 			chmodSync(launcherPath, 0o755);
@@ -155,6 +158,19 @@ fi
 			});
 			expect(statusOk.status, statusOk.stderr).toBe(0);
 			expect(statusOk.stdout).toContain(`vaapi OK (${fakeDevice})`);
+			expect(statusOk.stdout).toContain('autoaudiosink and scaletempo OK');
+
+			writeFileSync(inspector, '#!/bin/bash\n[[ "$1" != autoaudiosink ]]\n');
+			const missing = spawnSync('bash', [launcherPath], { env: runEnv, encoding: 'utf8' });
+			expect(missing.status).toBe(1);
+			expect(missing.stderr).toContain('autoaudiosink unavailable');
+			expect(missing.stdout).not.toContain('CACHE=');
+			const diagnostic = spawnSync('bash', [launcherPath, '--status'], {
+				env: runEnv,
+				encoding: 'utf8'
+			});
+			expect(diagnostic.status).toBe(0);
+			expect(diagnostic.stderr).toContain('gst-plugins-good');
 		} finally {
 			try {
 				chmodSync(join(root, 'renderD128'), 0o600);
@@ -172,7 +188,10 @@ fi
 		);
 		expect(buildLinux).toContain('SingleMainWindow=true');
 		expect(buildLinux).toContain('StartupNotify=true');
-		expect(buildLinux).toContain("depends=('bash' 'ffmpeg' 'webkit2gtk-4.1' 'gtk3' 'hicolor-icon-theme')");
+		const dependencies =
+			"depends=('bash' 'ffmpeg' 'webkit2gtk-4.1' 'gtk3' 'gst-plugins-good' 'hicolor-icon-theme')";
+		expect(buildLinux).toContain(dependencies);
+		expect(readFileSync('.github/workflows/release.yml', 'utf8')).toContain(dependencies);
 		expect(buildLinux).toContain('/usr/share/doc/\\${pkgname}/README.md');
 		expect(buildLinux).toContain('lacks R/W permission');
 	});

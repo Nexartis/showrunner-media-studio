@@ -4,6 +4,7 @@
 import { spawnSync } from 'node:child_process';
 import {
 	chmodSync,
+	copyFileSync,
 	existsSync,
 	lstatSync,
 	mkdirSync,
@@ -31,6 +32,7 @@ export { distributionClaim };
 
 const SCRIPT_DIR = fileURLToPath(new URL('.', import.meta.url));
 const REPO_ROOT = resolve(SCRIPT_DIR, '..');
+const LINUX_GSTREAMER_CHECK = join(REPO_ROOT, 'desktop/package/check-gstreamer.sh');
 const LINUX_ICON_SIZES = ['48x48', '128x128', '256x256', '512x512', '1024x1024'];
 
 const action = process.argv[2]?.toLowerCase() || 'install';
@@ -254,12 +256,14 @@ if [ "\${1:-}" = "--status" ]; then
 	else
 		echo "FFmpeg:       NOT FOUND (install ffmpeg)"
 	fi
+	bash "\${BIN_DIR}/check-gstreamer.sh" --status || true
 	exit 0
 elif [ "\${1:-}" = "--stop" ]; then
 	stop_owned_processes
 	exit 0
 fi
 
+bash "\${BIN_DIR}/check-gstreamer.sh"
 SOFTWARE_GL=0
 FORWARD_ARGS=()
 for arg in "$@"; do
@@ -384,6 +388,7 @@ async function handleLinux(action) {
 		console.log(
 			'[desktop-installer] Installing self-contained Showrunner Media Studio for Linux / Omarchy...'
 		);
+		run('bash', [LINUX_GSTREAMER_CHECK]);
 		const siteUrl = parseSiteUrlFlag(process.argv.slice(3));
 		if (siteUrl) {
 			updateLinuxEnvSiteUrl(configDir, siteUrl);
@@ -478,6 +483,7 @@ async function handleLinux(action) {
 			run('node', [join(REPO_ROOT, 'scripts/stage-portable-node.mjs'), join(stagedRuntime, 'node')]);
 
 			// Unified Wayland/Hyprland/Omarchy launcher inside installRoot/bin
+			copyFileSync(LINUX_GSTREAMER_CHECK, join(stageDir, 'bin/check-gstreamer.sh'));
 			const stagedLauncher = join(stageDir, 'bin/showrunner-studio');
 			writeFileSync(stagedLauncher, buildLinuxLauncherScript(), { mode: 0o755 });
 			chmodSync(stagedLauncher, 0o755);

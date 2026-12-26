@@ -168,6 +168,8 @@ node "${REPO_DIR}/scripts/build-icons.mjs" \
 	--linux-hicolor "${STAGE}/share/icons/hicolor" \
 	--slug "${SLUG}"
 
+cp "${SCRIPT_DIR}/check-gstreamer.sh" "${STAGE}/bin/check-gstreamer.sh"
+
 # Launcher wrapper supporting Wayland / Hyprland / Omarchy and protocol URLs
 cat <<'LAUNCHER' > "${STAGE}/bin/showrunner-studio"
 #!/usr/bin/env bash
@@ -370,12 +372,14 @@ if [ "${1:-}" = "--status" ]; then
 	else
 		echo "FFmpeg:       NOT FOUND (install ffmpeg)"
 	fi
+	bash "${BIN_DIR}/check-gstreamer.sh" --status || true
 	exit 0
 elif [ "${1:-}" = "--stop" ]; then
 	stop_owned_processes
 	exit 0
 fi
 
+bash "${BIN_DIR}/check-gstreamer.sh"
 SOFTWARE_GL=0
 FORWARD_ARGS=()
 for arg in "$@"; do
@@ -446,6 +450,7 @@ while [ "$#" -gt 0 ]; do
 done
 
 BUNDLE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+bash "${BUNDLE_DIR}/bin/check-gstreamer.sh"
 XDG_DATA="${XDG_DATA_HOME:-${HOME}/.local/share}"
 INSTALL_ROOT="${XDG_DATA}/showrunner-mediastudio"
 BIN_DIR="${HOME}/.local/bin"
@@ -713,7 +718,7 @@ url="https://github.com/Nexartis/showrunner-media-studio"
 license=('MIT')
 provides=('showrunner-mediastudio')
 conflicts=('showrunner-mediastudio')
-depends=('bash' 'ffmpeg' 'webkit2gtk-4.1' 'gtk3' 'hicolor-icon-theme')
+depends=('bash' 'ffmpeg' 'webkit2gtk-4.1' 'gtk3' 'gst-plugins-good' 'hicolor-icon-theme')
 optdepends=('libva: VA-API hardware video encoding' 'nvidia-utils: NVIDIA NVENC hardware encoding')
 options=('!strip' '!debug')
 source=("${BUNDLE_BASE}.tar.gz")

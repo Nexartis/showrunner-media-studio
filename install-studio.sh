@@ -66,6 +66,10 @@ done
 
 echo "=== AIMVS Showrunner Media Studio — Turnkey Setup (${OS} / $(uname -m)) ==="
 
+if [[ "${OS}" == "Linux" ]]; then
+  bash "${REPO_ROOT}/desktop/package/check-gstreamer.sh"
+fi
+
 if [[ -n "$SITE_URL" ]]; then
   validate_site_url "$SITE_URL"
   SITE_URL="${SITE_URL%/}"
