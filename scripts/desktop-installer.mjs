@@ -8,6 +8,7 @@ import {
 	existsSync,
 	lstatSync,
 	mkdirSync,
+	mkdtempSync,
 	readdirSync,
 	readFileSync,
 	renameSync,
@@ -440,32 +441,23 @@ async function handleLinux(action) {
 		if (process.arch === 'arm64') {
 			run(process.execPath, [join(SCRIPT_DIR, 'verify-linux-arm64.mjs'), '--host', compiledOut]);
 		}
-		if (siteUrl) {
-			updateLinuxEnvSiteUrl(configDir, siteUrl);
-		} else {
-			mkdirSync(configDir, { recursive: true, mode: 0o700 });
-			chmodSync(configDir, 0o700);
-		}
+		mkdirSync(configDir, { recursive: true, mode: 0o700 });
+		chmodSync(configDir, 0o700);
 
-		// 4. Stop owned running instances cleanly before atomic swap (no pkill -f)
-		await stopOwnedLinuxProcesses(installRoot, { dataDir });
-
-		// 5. Stage into ${installRoot}/.stage.<pid> and swap atomically with rollback,
-		// preserving ${installRoot}/data 100%.
+		// 4. Finish staging before interrupting a working installation.
 		mkdirSync(installRoot, { recursive: true });
 		mkdirSync(binDir, { recursive: true });
 		mkdirSync(appsDir, { recursive: true });
 		mkdirSync(hicolorDir, { recursive: true });
 
-		const stageDir = join(installRoot, `.stage.${process.pid}`);
-		const prevDir = join(installRoot, `.prev.${process.pid}`);
-		rmSync(stageDir, { recursive: true, force: true });
-		rmSync(prevDir, { recursive: true, force: true });
-		mkdirSync(join(stageDir, 'bin'), { recursive: true });
-		mkdirSync(prevDir, { recursive: true });
-
-		let swapped = false;
+		const stageDir = mkdtempSync(join(installRoot, '.stage.'));
+		const prevDir = join(stageDir, 'previous');
+		const components = ['bin', 'StudioRuntime'];
+		const published = new Set();
+		const cleanStage = () => rmSync(stageDir, { recursive: true, force: true });
 		try {
+			mkdirSync(join(stageDir, 'bin'));
+			mkdirSync(prevDir);
 			if (statSync(compiledOut).isDirectory()) {
 				const bundleExec = join(compiledOut, 'Showrunner-MediaStudio');
 				if (!existsSync(bundleExec)) {
@@ -497,29 +489,29 @@ async function handleLinux(action) {
 			writeFileSync(stagedLauncher, buildLinuxLauncherScript(), { mode: 0o755 });
 			chmodSync(stagedLauncher, 0o755);
 
-			const liveBin = join(installRoot, 'bin');
-			const liveRuntime = join(installRoot, 'StudioRuntime');
-			swapped = true;
-			if (existsSync(liveBin)) renameSync(liveBin, join(prevDir, 'bin'));
-			if (existsSync(liveRuntime)) renameSync(liveRuntime, join(prevDir, 'StudioRuntime'));
-			renameSync(join(stageDir, 'bin'), liveBin);
-			renameSync(stagedRuntime, liveRuntime);
-			swapped = false;
-		} catch (error) {
-			if (swapped) {
-				const liveBin = join(installRoot, 'bin');
-				const liveRuntime = join(installRoot, 'StudioRuntime');
-				rmSync(liveBin, { recursive: true, force: true });
-				rmSync(liveRuntime, { recursive: true, force: true });
-				if (existsSync(join(prevDir, 'bin'))) renameSync(join(prevDir, 'bin'), liveBin);
-				if (existsSync(join(prevDir, 'StudioRuntime')))
-					renameSync(join(prevDir, 'StudioRuntime'), liveRuntime);
+			// 5. Only remove components we actually published. A failed backup
+			// can leave the original runtime in its live location.
+			await stopOwnedLinuxProcesses(installRoot, { dataDir });
+			for (const name of components) {
+				const live = join(installRoot, name);
+				if (lstatSync(live, { throwIfNoEntry: false })) renameSync(live, join(prevDir, name));
 			}
+			for (const name of components) {
+				renameSync(join(stageDir, name), join(installRoot, name));
+				published.add(name);
+			}
+		} catch (error) {
+			for (const name of components) {
+				const live = join(installRoot, name);
+				const backup = join(prevDir, name);
+				if (published.has(name)) rmSync(live, { recursive: true, force: true });
+				if (lstatSync(backup, { throwIfNoEntry: false })) renameSync(backup, live);
+			}
+			// If restoration itself fails, leave the remaining originals intact.
+			cleanStage();
 			throw error;
-		} finally {
-			rmSync(stageDir, { recursive: true, force: true });
-			rmSync(prevDir, { recursive: true, force: true });
 		}
+		cleanStage();
 
 		// Symlink ~/.local/bin/showrunner-studio -> ${installRoot}/bin/showrunner-studio
 		const launcherTmp = `${launcherBin}.${process.pid}.tmp`;
@@ -565,6 +557,7 @@ MimeType=x-scheme-handler/showrunner;x-scheme-handler/aimvs;
 		]);
 		spawnSync('xdg-mime', ['default', 'showrunner-mediastudio.desktop', 'x-scheme-handler/aimvs']);
 
+		if (siteUrl) updateLinuxEnvSiteUrl(configDir, siteUrl);
 		console.log(`✓ Linux / Omarchy self-contained install complete: ${installRoot}`);
 		console.log(`✓ Launcher: ${launcherBin}`);
 		console.log(`✓ Desktop entry: ${desktopFile}`);
