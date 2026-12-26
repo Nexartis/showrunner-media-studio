@@ -327,7 +327,7 @@ showrunner-studio --status
 - **Node.js 22+** and **pnpm 10+**
 - **Deno 2.9+** (for building the native desktop shell)
 - **FFmpeg with \`drawtext\`**
-  - Omarchy / Arch Linux: \`sudo pacman -S ffmpeg webkit2gtk-4.1 gtk3 deno\`
+  - Omarchy / Arch Linux: \`sudo pacman -S ffmpeg webkit2gtk-4.1 gtk3 gst-plugins-good deno\`
   - macOS: \`brew install ffmpeg-full deno\`
 
 ## Working with Co-Drive Self-Evolution
@@ -445,7 +445,7 @@ in a headless shell.)*
 What \`./install-studio.sh\` does automatically:
 1. Detects **macOS** or **Omarchy / Arch / Ubuntu Linux** and installs any missing tools:
    - **macOS:** Homebrew (if absent), \`node@22\`, \`pnpm\`, \`deno\`, and \`ffmpeg-full\` (for \`drawtext\`).
-   - **Omarchy / Arch Linux:** \`nodejs\`, \`pnpm\`, \`deno\`, \`ffmpeg\`, \`webkit2gtk-4.1\`, \`gtk3\` (respecting existing \`mise\` shims).
+   - **Omarchy / Arch Linux:** \`nodejs\`, \`pnpm\`, \`deno\`, \`ffmpeg\`, \`webkit2gtk-4.1\`, \`gtk3\`, \`gst-plugins-good\` (respecting existing \`mise\` shims).
 2. Initializes a clean local git baseline on branch \`prod\` so \`git diff\`, \`git format-patch\`,
    and Co-Drive Self-Evolution (\`studio_dev_*\`) work immediately.
 3. Runs \`pnpm install --frozen-lockfile\` using the offline-vendored \`vendor/nexartis/*.tgz\` SDKs.
@@ -484,7 +484,7 @@ pnpm run test:desktop
 ## Troubleshooting
 - **macOS Xcode CLI tools missing:** Run \`xcode-select --install\`, wait for completion, then re-run \`./install-studio.sh --yes\`.
 - **macOS \`drawtext\` missing:** Ensure \`$(brew --prefix ffmpeg-full)/bin\` is ahead of \`/opt/homebrew/bin\` on \`PATH\` (already handled automatically by \`install-studio.sh\`).
-- **Omarchy blank grey window on Wayland:** The launcher sets \`WEBKIT_DISABLE_DMABUF_RENDERER=1\` by default and provides \`--software-gl\` opt-in for \`WEBKIT_DISABLE_COMPOSITING_MODE=1\`.
+- **Omarchy blank grey window on Wayland:** Check \`showrunner-studio --status\` for missing GStreamer elements. The launcher sets \`WEBKIT_DISABLE_DMABUF_RENDERER=1\` by default and provides \`--software-gl\` opt-in for \`WEBKIT_DISABLE_COMPOSITING_MODE=1\`.
 - **Want to customize or contribute upstream?** Create a branch (\`git checkout -b my-feature\`), run \`pnpm run dev\` or \`pnpm run check\`, test locally, and guide the user to request onboarding into Nexartis's private GitHub partner team at \`<SHOWRUNNER_URL>/showrunner/studio\`.
 `,
 		'utf8'
@@ -580,6 +580,10 @@ confirm_step() {
 	esac
 }
 
+has_gstreamer_elements() {
+	gst-inspect-1.0 autoaudiosink >/dev/null 2>&1 && gst-inspect-1.0 scaletempo >/dev/null 2>&1
+}
+
 has_ffmpeg_drawtext() {
 	if ! command -v ffmpeg >/dev/null 2>&1; then return 1; fi
 	local filters
@@ -628,6 +632,9 @@ elif [ "\${OS}" = "Linux" ]; then
 		has_ffmpeg_drawtext || MISSING_PACMAN+=(ffmpeg)
 		pkg-config --exists webkit2gtk-4.1 2>/dev/null || MISSING_PACMAN+=(webkit2gtk-4.1)
 		pkg-config --exists gtk+-3.0 2>/dev/null || MISSING_PACMAN+=(gtk3)
+		if [ "\${DEV_ONLY}" != "1" ]; then
+			has_gstreamer_elements || MISSING_PACMAN+=(gst-plugins-good)
+		fi
 		if [ "\${#MISSING_PACMAN[@]}" -gt 0 ]; then
 			echo "Installing missing Omarchy / Arch Linux packages: \${MISSING_PACMAN[*]}"
 			if confirm_step "Run 'sudo pacman -S --needed --noconfirm \${MISSING_PACMAN[*]}'?"; then
@@ -644,9 +651,14 @@ elif [ "\${OS}" = "Linux" ]; then
 		has_ffmpeg_drawtext || MISSING_APT+=(ffmpeg)
 		dpkg -s libwebkit2gtk-4.1-0 >/dev/null 2>&1 || MISSING_APT+=(libwebkit2gtk-4.1-0)
 		dpkg -s libgtk-3-0 >/dev/null 2>&1 || MISSING_APT+=(libgtk-3-0)
+		if [ "\${DEV_ONLY}" != "1" ]; then
+			command -v gst-inspect-1.0 >/dev/null 2>&1 || MISSING_APT+=(gstreamer1.0-tools)
+			has_gstreamer_elements || MISSING_APT+=(gstreamer1.0-plugins-good)
+		fi
 		if [ "\${#MISSING_APT[@]}" -gt 0 ]; then
 			echo "Installing missing Debian / Ubuntu packages: \${MISSING_APT[*]}"
-			sudo apt-get update && sudo apt-get install -y --no-install-recommends "\${MISSING_APT[@]}"
+			sudo apt-get update
+			sudo apt-get install -y --no-install-recommends "\${MISSING_APT[@]}"
 		fi
 		if ! command -v deno >/dev/null 2>&1; then
 			curl -fsSL https://deno.land/install.sh | sh -s -- -y
