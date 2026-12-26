@@ -70,9 +70,7 @@ if [[ "${OS}" == "Linux" ]]; then
   bash "${REPO_ROOT}/desktop/package/check-gstreamer.sh"
 fi
 
-if [[ -n "$SITE_URL" ]]; then
-  validate_site_url "$SITE_URL"
-  SITE_URL="${SITE_URL%/}"
+save_site_url() {
   CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}"
   CONFIG_DIR="${CONFIG_HOME}/showrunner-media-studio"
   ENV_FILE="${CONFIG_DIR}/env"
@@ -80,15 +78,23 @@ if [[ -n "$SITE_URL" ]]; then
   chmod 700 "${CONFIG_DIR}"
   tmp_env="${ENV_FILE}.$$.tmp"
   if [[ -f "${ENV_FILE}" && ! -L "${ENV_FILE}" && -O "${ENV_FILE}" ]]; then
-    grep -v '^SHOWRUNNER_BASE_URL=' "${ENV_FILE}" > "${tmp_env}" || true
+    grep -vE '^[[:space:]]*(export[[:space:]]+)?SHOWRUNNER_BASE_URL[[:space:]]*=' "${ENV_FILE}" > "${tmp_env}" || true
   else
     : > "${tmp_env}"
   fi
   printf "SHOWRUNNER_BASE_URL='%s'\n" "${SITE_URL}" >> "${tmp_env}"
   chmod 600 "${tmp_env}"
   mv "${tmp_env}" "${ENV_FILE}"
-  export SHOWRUNNER_BASE_URL="${SITE_URL}"
   echo "✓ Saved Showrunner Cubi v2 URL to ${ENV_FILE} (chmod 600)"
+}
+
+if [[ -n "$SITE_URL" ]]; then
+  validate_site_url "$SITE_URL"
+  SITE_URL="${SITE_URL%/}"
+  export SHOWRUNNER_BASE_URL="${SITE_URL}"
+  if [[ "${OS}" != "Linux" ]]; then
+    save_site_url
+  fi
 fi
 
 command -v node >/dev/null 2>&1 || { echo "Error: Node.js >= 22.19.0 is required (https://nodejs.org)." >&2; exit 1; }
@@ -127,6 +133,10 @@ elif [[ "${OS}" == "Linux" ]]; then
     pnpm run desktop:install
   else
     pnpm run package:linux
+  fi
+  # Leave the existing launcher configuration intact when the build or layout check fails.
+  if [[ -n "$SITE_URL" ]]; then
+    save_site_url
   fi
 else
   echo "3/3 Build complete! Run 'pnpm run dev' (or '.\scripts\install-desktop.ps1' on Windows) to launch."

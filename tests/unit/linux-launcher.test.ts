@@ -57,6 +57,40 @@ describe.skipIf(process.platform !== 'linux')('WebKitGTK prerequisites', () => {
 		expect(optional.stdout).toBe('');
 	});
 
+	it('saves a new site only after Linux installation succeeds', () => {
+		const { home, bin, inspect, env } = fixture();
+		const config = join(home, '.config', 'showrunner-media-studio');
+		const path = join(config, 'env');
+		mkdirSync(config, { recursive: true });
+		const original = [
+			'EXTRA=kept',
+			"SHOWRUNNER_BASE_URL='https://prior.example'",
+			" export SHOWRUNNER_BASE_URL='https://exported.example'",
+			"   SHOWRUNNER_BASE_URL = 'https://indented.example'",
+			''
+		].join('\n');
+		writeFileSync(path, original);
+		for (const tool of [inspect, join(bin, 'node'), join(bin, 'deno'), join(bin, 'ffmpeg')]) {
+			writeFileSync(tool, '#!/bin/bash\nexit 0\n', { mode: 0o755 });
+		}
+		writeFileSync(
+			join(bin, 'pnpm'),
+			'#!/bin/bash\nif [[ "$1 $2" == "run desktop:install" ]]; then exit "$INSTALL_STATUS"; fi\n',
+			{ mode: 0o755 }
+		);
+		const install = (status: number) =>
+			spawnSync('bash', ['install-studio.sh', '--site', 'https://fresh.example/'], {
+				env: { ...env, INSTALL_STATUS: String(status) },
+				timeout: 5000
+			});
+		expect(install(3).status).toBe(3);
+		expect(readFileSync(path, 'utf8')).toBe(original);
+		expect(install(0).status).toBe(0);
+		expect(readFileSync(path, 'utf8')).toBe(
+			"EXTRA=kept\nSHOWRUNNER_BASE_URL='https://fresh.example'\n"
+		);
+	});
+
 	it('refuses the actual standalone installer and launcher before writes or execution', () => {
 		const { home, bin, inspect, env } = fixture();
 		writeFileSync(inspect, '#!/bin/bash\nexit 1\n', { mode: 0o755 });
