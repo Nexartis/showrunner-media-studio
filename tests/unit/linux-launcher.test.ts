@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 import { spawnSync } from 'node:child_process';
 import {
+	chmodSync,
 	copyFileSync,
 	existsSync,
 	lstatSync,
@@ -253,7 +254,15 @@ syncBuiltinESMExports();`
 			}
 			function run(fail: string, failAt = '', withSite = true) {
 				return spawnSync(command, withSite ? args : args.slice(0, -2), {
-					env: { ...env, FAIL: fail, FAIL_AT: failAt, LIVE: root },
+					env: {
+						...env,
+						// Emulate inherited options on both clean and interrupted archive installs.
+						...(kind === 'archive' && { BASHOPTS: 'failglob' }),
+						...(kind === 'archive' && fail === 'late' && { SHELLOPTS: 'noglob' }),
+						FAIL: fail,
+						FAIL_AT: failAt,
+						LIVE: root
+					},
 					encoding: 'utf8',
 					timeout: 5000
 				});
@@ -266,8 +275,25 @@ syncBuiltinESMExports();`
 				if (step === 'restore') {
 					// Both originals must survive a failed automatic recovery.
 					expect(stages()).toHaveLength(1);
-					const saved = join(root, stages()[0], 'previous');
+					const [stage] = stages();
+					const saved = join(root, stage, 'previous');
+					if (process.getuid?.() !== 0) {
+						chmodSync(saved, 0o600);
+						const denied = run('', '', false);
+						chmodSync(saved, 0o700);
+						expect(denied.status).toBe(1);
+						expect(denied.stderr).toContain('Cannot inspect Studio upgrade backups');
+						expect(denied.stderr).not.toContain(home);
+					}
 					for (const name of ['bin', 'StudioRuntime']) {
+						// Stop even with only one component still awaiting manual recovery.
+						const retry = run('late', config);
+						expect(retry.status).toBe(1);
+						expect(retry.stderr).toContain('interrupted Studio upgrade');
+						expect(retry.stderr).toContain('.stage.*/previous');
+						expect(retry.stderr).not.toContain('fresh.example');
+						expect(stages()).toEqual([stage]);
+						expect(existsSync(join(root, name))).toBe(false);
 						renameSync(join(saved, name), join(root, name));
 					}
 				} else {
@@ -288,6 +314,11 @@ syncBuiltinESMExports();`
 			put(notice, 'old');
 			const unrelated = launcher + '.123.tmp';
 			put(unrelated, 'unrelated');
+			// Neither unrelated directories nor links to apparent backups are recovery stages.
+			put(join(root, '.stage.unrelated/previous/bin/keep'), 'untouched');
+			symlinkSync('.stage.unrelated', join(root, '.stage.abc123'));
+			mkdirSync(join(root, '.stage.abc12345'));
+			symlinkSync('../.stage.unrelated/previous', join(root, '.stage.abc12345/previous'));
 			const temporaries = () =>
 				readdirSync(home, { recursive: true, encoding: 'utf8' })
 					.filter((path) => path.includes('.stage.') || path.endsWith('.tmp'))

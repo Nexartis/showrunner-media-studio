@@ -430,6 +430,10 @@ cat <<'INSTALLER' > "${STAGE}/install.sh"
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
 set -euo pipefail
+# Use predictable globs for backup checks, running processes and optional desktop files.
+set +f
+unset GLOBIGNORE
+shopt -u failglob
 
 SITE_URL=""
 while [ "$#" -gt 0 ]; do
@@ -453,9 +457,35 @@ while [ "$#" -gt 0 ]; do
 done
 
 BUNDLE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-bash "${BUNDLE_DIR}/bin/check-gstreamer.sh"
 XDG_DATA="${XDG_DATA_HOME:-${HOME}/.local/share}"
 INSTALL_ROOT="${XDG_DATA}/showrunner-mediastudio"
+
+# Bash globs and file tests can silently miss inaccessible backups.
+cannot_check_upgrade() {
+	echo 'Cannot inspect Studio upgrade backups. Check permissions on the install directory and .stage.*/previous before retrying.' >&2
+	exit 1
+}
+if [[ -d "$INSTALL_ROOT" && ( ! -r "$INSTALL_ROOT" || ! -x "$INSTALL_ROOT" ) ]]; then
+	cannot_check_upgrade
+fi
+
+# Source and archive upgrades use six and eight random characters respectively.
+# Ignore empty stages after manual recovery and never follow links into a stage.
+for stage in "${INSTALL_ROOT}"/.stage.*; do
+	[[ ${stage##*/} =~ ^\.stage\.([A-Za-z0-9]{6}|[A-Za-z0-9]{8})$ ]] || continue
+	[[ ! -L "$stage" && -d "$stage" ]] || continue
+	[[ -x "$stage" ]] || cannot_check_upgrade
+	saved="$stage/previous"
+	[[ ! -L "$saved" && -d "$saved" ]] || continue
+	[[ -x "$saved" ]] || cannot_check_upgrade
+	for name in bin StudioRuntime; do
+		if [[ -L "$saved/$name" || -e "$saved/$name" ]]; then
+			echo 'Possible interrupted Studio upgrade. Keep all staged files. Verify bin, StudioRuntime, desktop entries and site settings. Restore or archive the backups in .stage.*/previous before retrying.' >&2
+			exit 1
+		fi
+	done
+done
+bash "${BUNDLE_DIR}/bin/check-gstreamer.sh"
 BIN_DIR="${HOME}/.local/bin"
 APPS_DIR="${XDG_DATA}/applications"
 HICOLOR_DIR="${XDG_DATA}/icons/hicolor"

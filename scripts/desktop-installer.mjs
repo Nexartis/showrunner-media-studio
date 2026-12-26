@@ -350,6 +350,30 @@ export function updateLinuxEnvSiteUrl(configDir, siteUrl) {
 	}
 }
 
+/** @param {string} installRoot */
+function hasLinuxUpgradeBackups(installRoot) {
+	// Both installers save originals before publishing. An empty previous/
+	// after manual recovery is harmless. Never follow links into a stage.
+	const stage = /^\.stage\.(?:[A-Za-z0-9]{6}|[A-Za-z0-9]{8})$/u;
+	try {
+		if (!lstatSync(installRoot, { throwIfNoEntry: false })) return false;
+		for (const entry of readdirSync(installRoot, { withFileTypes: true })) {
+			if (!entry.isDirectory() || !stage.test(entry.name)) continue;
+			const saved = join(installRoot, entry.name, 'previous');
+			if (!lstatSync(saved, { throwIfNoEntry: false })?.isDirectory()) continue;
+			for (const name of ['bin', 'StudioRuntime']) {
+				if (lstatSync(join(saved, name), { throwIfNoEntry: false })) return true;
+			}
+		}
+		return false;
+	} catch (cause) {
+		throw new Error(
+			'Cannot inspect Studio upgrade backups. Check permissions on the install directory and .stage.*/previous before retrying.',
+			{ cause }
+		);
+	}
+}
+
 /** Cleanup after commit must never initiate rollback. @param {string} dir */
 function removeInstallStage(dir) {
 	try {
@@ -452,6 +476,11 @@ async function handleLinux(action) {
 	const launcherBin = join(binDir, 'showrunner-studio');
 
 	if (action === 'install') {
+		if (hasLinuxUpgradeBackups(installRoot)) {
+			throw new Error(
+				'Possible interrupted Studio upgrade. Keep all staged files. Verify bin, StudioRuntime, desktop entries and site settings. Restore or archive the backups in .stage.*/previous before retrying.'
+			);
+		}
 		console.log(
 			'[desktop-installer] Installing self-contained Showrunner Media Studio for Linux / Omarchy...'
 		);
