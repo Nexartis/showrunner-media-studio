@@ -124,10 +124,8 @@ RUNTIME_SRC="${SCRIPT_DIR}/runtime"
 printf '\n== Step 3/5: Compiling native Deno Desktop Linux binary ==\n'
 rm -rf "${DESKTOP_DIR}/${APP_NAME}"
 if [ "${ARCH}" = "aarch64" ]; then
-	# Always compile ARM64 Linux binaries with --engine quickjs regardless of
-	# builder page size (4 KB CI runners vs 16 KB Apple Silicon Omarchy/Asahi
-	# hosts) so V8 4 KB allocator assumptions never segfault at launch.
-	echo "[build-linux] Compiling ARM64 Linux Deno Desktop with --engine quickjs (16 KB-page safe)"
+	# QuickJS avoids V8 page assumptions. Check the generated ELF layout separately.
+	echo "[build-linux] Compiling ARM64 Linux Deno Desktop with --engine quickjs"
 	(cd "${DESKTOP_DIR}" && deno task build:linux:arm64)
 else
 	(cd "${DESKTOP_DIR}" && deno task build:linux)
@@ -149,6 +147,11 @@ if [ -d "${DESKTOP_DIR}/${APP_NAME}" ]; then
 	cp -a "${DESKTOP_DIR}/${APP_NAME}/." "${STAGE}/bin/"
 else
 	cp "${DESKTOP_DIR}/${APP_NAME}" "${STAGE}/bin/${APP_NAME}"
+fi
+if [ "${ARCH}" = "aarch64" ]; then
+	node "${REPO_DIR}/scripts/verify-linux-arm64.mjs" --portable "${STAGE}/bin" || \
+		refuse "ms_linux_arm64_layout" "ARM64 bundle failed load layout verification" \
+			"rebuild with a compatible Deno toolchain and test native launch on 4 and 16 KiB systems"
 fi
 # Remove any stray Deno-generated desktop entry from bin/ so only our canonical
 # XDG entry is shipped.

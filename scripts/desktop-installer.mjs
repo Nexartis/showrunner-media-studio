@@ -298,17 +298,22 @@ function parseSiteUrlFlag(argv) {
 	return '';
 }
 
+/** @param {string} siteUrl */
+function validateSiteUrl(siteUrl) {
+	const httpsRe = /^https:\/\/[^\s'"$\\`]+$/u;
+	const loopbackRe = /^http:\/\/(127\.0\.0\.1|localhost|\[::1\])(:[0-9]{1,5})?(\/[^\s'"$\\`]*)?$/u;
+	if (!httpsRe.test(siteUrl) && !loopbackRe.test(siteUrl)) {
+		throw new Error('--site-url must be an https:// origin or loopback http:// origin.');
+	}
+}
+
 /**
  * @param {string} configDir
  * @param {string} siteUrl
  */
 export function updateLinuxEnvSiteUrl(configDir, siteUrl) {
 	if (!siteUrl) return;
-	const httpsRe = /^https:\/\/[^\s'"$\\`]+$/u;
-	const loopbackRe = /^http:\/\/(127\.0\.0\.1|localhost|\[::1\])(:[0-9]{1,5})?(\/[^\s'"$\\`]*)?$/u;
-	if (!httpsRe.test(siteUrl) && !loopbackRe.test(siteUrl)) {
-		throw new Error('--site-url must be an https:// origin or loopback http:// origin.');
-	}
+	validateSiteUrl(siteUrl);
 	const cleanUrl = siteUrl.replace(/\/+$/u, '');
 	mkdirSync(configDir, { recursive: true, mode: 0o700 });
 	chmodSync(configDir, 0o700);
@@ -390,12 +395,7 @@ async function handleLinux(action) {
 		);
 		run('bash', [LINUX_GSTREAMER_CHECK]);
 		const siteUrl = parseSiteUrlFlag(process.argv.slice(3));
-		if (siteUrl) {
-			updateLinuxEnvSiteUrl(configDir, siteUrl);
-		} else {
-			mkdirSync(configDir, { recursive: true, mode: 0o700 });
-			chmodSync(configDir, 0o700);
-		}
+		if (siteUrl) validateSiteUrl(siteUrl);
 
 		// 1. Build icons
 		run('node', [join(REPO_ROOT, 'scripts/build-icons.mjs')]);
@@ -404,13 +404,9 @@ async function handleLinux(action) {
 		run('node', [join(REPO_ROOT, 'scripts/desktop-runtime.mjs'), '--verify']);
 
 		// 3. Compile Deno Desktop Linux binary
-		// Always compile ARM64 Linux with `--engine quickjs` regardless of builder
-		// page size so 16 KB-page Apple Silicon Omarchy/Asahi hosts never crash in V8.
 		const linuxEngineArgs = process.arch === 'arm64' ? ['--engine', 'quickjs'] : [];
 		if (linuxEngineArgs.length > 0) {
-			console.log(
-				'[desktop-installer] Compiling ARM64 Linux Deno Desktop with --engine quickjs (16 KB-page safe)'
-			);
+			console.log('[desktop-installer] Compiling ARM64 Linux Deno Desktop with --engine quickjs');
 		}
 		run(
 			'deno',
@@ -439,6 +435,16 @@ async function handleLinux(action) {
 		const runtimeSrc = join(REPO_ROOT, 'desktop/package/runtime');
 		if (!existsSync(join(runtimeSrc, 'build', 'index.js'))) {
 			throw new Error(`StudioRuntime build/index.js not found at ${runtimeSrc}`);
+		}
+
+		if (process.arch === 'arm64') {
+			run(process.execPath, [join(SCRIPT_DIR, 'verify-linux-arm64.mjs'), '--host', compiledOut]);
+		}
+		if (siteUrl) {
+			updateLinuxEnvSiteUrl(configDir, siteUrl);
+		} else {
+			mkdirSync(configDir, { recursive: true, mode: 0o700 });
+			chmodSync(configDir, 0o700);
 		}
 
 		// 4. Stop owned running instances cleanly before atomic swap (no pkill -f)
@@ -480,7 +486,10 @@ async function handleLinux(action) {
 
 			const stagedRuntime = join(stageDir, 'StudioRuntime');
 			run('cp', ['-a', runtimeSrc, stagedRuntime]);
-			run('node', [join(REPO_ROOT, 'scripts/stage-portable-node.mjs'), join(stagedRuntime, 'node')]);
+			run('node', [
+				join(REPO_ROOT, 'scripts/stage-portable-node.mjs'),
+				join(stagedRuntime, 'node')
+			]);
 
 			// Unified Wayland/Hyprland/Omarchy launcher inside installRoot/bin
 			copyFileSync(LINUX_GSTREAMER_CHECK, join(stageDir, 'bin/check-gstreamer.sh'));
@@ -554,11 +563,7 @@ MimeType=x-scheme-handler/showrunner;x-scheme-handler/aimvs;
 			'showrunner-mediastudio.desktop',
 			'x-scheme-handler/showrunner'
 		]);
-		spawnSync('xdg-mime', [
-			'default',
-			'showrunner-mediastudio.desktop',
-			'x-scheme-handler/aimvs'
-		]);
+		spawnSync('xdg-mime', ['default', 'showrunner-mediastudio.desktop', 'x-scheme-handler/aimvs']);
 
 		console.log(`✓ Linux / Omarchy self-contained install complete: ${installRoot}`);
 		console.log(`✓ Launcher: ${launcherBin}`);

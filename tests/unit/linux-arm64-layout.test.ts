@@ -1,0 +1,125 @@
+// SPDX-License-Identifier: MIT
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+
+const guard = 'scripts/verify-linux-arm64.mjs';
+const launcher = 'Showrunner-MediaStudio';
+let bundle: string;
+
+// The writable segment has a small file image and an additional zero-filled
+// page in memory. A final read-only mapping must leave the entire page intact.
+function image(lastOffset = 0x8000) {
+	const data = Buffer.alloc(lastOffset + 4096);
+	data.set([0x7f, 69, 76, 70, 2, 1, 1]);
+	data.writeUInt16LE(3, 16);
+	data.writeUInt16LE(183, 18);
+	data.writeUInt32LE(1, 20);
+	data.writeBigUInt64LE(64n, 32);
+	data.writeUInt16LE(64, 52);
+	data.writeUInt16LE(56, 54);
+	data.writeUInt16LE(3, 56);
+	for (const [index, offset, memory, flags] of [
+		[0, 0, 4096, 5],
+		[1, 0x4000, 0x2000, 6],
+		[2, lastOffset, 4096, 4]
+	]) {
+		const pos = 64 + index * 56;
+		data.writeUInt32LE(1, pos);
+		data.writeUInt32LE(flags, pos + 4);
+		data.writeBigUInt64LE(BigInt(offset), pos + 8);
+		data.writeBigUInt64LE(BigInt(offset + 0x10000), pos + 16);
+		data.writeBigUInt64LE(4096n, pos + 32);
+		data.writeBigUInt64LE(BigInt(memory), pos + 40);
+		data.writeBigUInt64LE(4096n, pos + 48);
+	}
+	return data;
+}
+
+function check(mode = '--portable') {
+	return spawnSync(process.execPath, [guard, mode, bundle], {
+		encoding: 'utf8',
+		env: { ...process.env, PATH: bundle }
+	});
+}
+
+beforeEach(() => {
+	bundle = mkdtempSync(join(tmpdir(), 'arm64 layout '));
+	writeFileSync(join(bundle, launcher), image());
+});
+
+afterEach(() => rmSync(bundle, { recursive: true, force: true }));
+
+describe('Linux ARM64 desktop load layout', () => {
+	it('checks both files at both supported package page sizes', () => {
+		writeFileSync(join(bundle, launcher + '.so'), image());
+		const result = check();
+		expect(result.status).toBe(0);
+		expect(result.stdout.match(/4096, 16384/g)).toHaveLength(2);
+	});
+
+	it.each([launcher, launcher + '.so'])('rejects shared pages in %s before staging', (file) => {
+		writeFileSync(join(bundle, launcher + '.so'), image());
+		writeFileSync(join(bundle, file), image(0x6000));
+		const result = check();
+		expect(result.status).toBe(3);
+		expect(result.stderr).toContain('conflicting load segments on 16384-byte pages');
+	});
+
+	it('includes zero-filled memory when the on-disk ranges occupy separate pages', () => {
+		const file = image(0xa000);
+		// The file-backed page ends at 0x15000. Only zero-filled storage
+		// extends onto the 16 KiB page shared with the final load at 0x1a000.
+		file.writeBigUInt64LE(0x6000n, 64 + 56 + 40);
+		writeFileSync(join(bundle, launcher + '.so'), file);
+		expect(check().stderr).toContain('conflicting load segments on 16384-byte pages');
+	});
+
+	it('checks virtual addresses against file offsets even without overlap', () => {
+		const file = image();
+		file.writeBigUInt64LE(0x19000n, 64 + 2 * 56 + 16);
+		writeFileSync(join(bundle, launcher + '.so'), file);
+		expect(check().stderr).toContain('offset disagree on 16384-byte pages');
+	});
+
+	it('rejects missing, truncated and wrong-architecture binaries', () => {
+		expect(check().status).toBe(3);
+		const file = image();
+		writeFileSync(join(bundle, launcher + '.so'), file.subarray(0, 128));
+		expect(check().stderr).toContain('program header table');
+		file.writeUInt16LE(62, 18);
+		writeFileSync(join(bundle, launcher + '.so'), file);
+		expect(check().stderr).toContain('AArch64');
+	});
+
+	it.skipIf(process.platform !== 'linux')(
+		'uses the actual host page size only for a local source install',
+		() => {
+			writeFileSync(join(bundle, launcher + '.so'), image(0x6000));
+			const getconf = join(bundle, 'getconf');
+			for (const [size, expected] of [
+				[4096, 0],
+				[16384, 3],
+				[0, 3]
+			]) {
+				writeFileSync(getconf, '#!/bin/sh\necho ' + size + '\n', { mode: 0o755 });
+				expect(check('--host').status).toBe(expected);
+				expect(check().status).toBe(3);
+			}
+		}
+	);
+
+	it('checks the bundle before creating an archive or disturbing the active installation', () => {
+		const build = readFileSync('desktop/package/build-linux.sh', 'utf8');
+		const installer = readFileSync('scripts/desktop-installer.mjs', 'utf8');
+		const portable = build.indexOf('verify-linux-arm64.mjs" --portable');
+		const host = installer.indexOf("verify-linux-arm64.mjs'), '--host'");
+		expect(portable).toBeGreaterThan(build.indexOf('deno task build:linux:arm64'));
+		expect(portable).toBeLessThan(build.indexOf('DIGEST="$(sha256sum'));
+		expect(host).toBeGreaterThan(installer.indexOf('const compiledOut ='));
+		expect(host).toBeLessThan(installer.lastIndexOf('updateLinuxEnvSiteUrl(configDir, siteUrl)'));
+		expect(host).toBeLessThan(installer.indexOf('await stopOwnedLinuxProcesses('));
+	});
+});
