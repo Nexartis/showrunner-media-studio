@@ -76,28 +76,28 @@ export function resolveStudioModelDir(
 	const explicit =
 		options.override?.trim() || (options.envKey ? env[options.envKey]?.trim() : undefined);
 	if (explicit) return resolve(explicit);
+	const dataDir = env.MEDIA_STUDIO_DATA_DIR?.trim();
+	if (dataDir) {
+		return join(resolve(dataDir), 'models', subDir);
+	}
 	const platform = options.platform ?? process.platform;
 	const home = options.homeDir ?? homedir();
 	if (platform === 'darwin') {
 		return join(home, 'Library', 'Application Support', 'Showrunner Media Studio', 'models', subDir);
 	}
 	if (platform === 'win32') {
-		const base =
-			env.MEDIA_STUDIO_DATA_DIR?.trim() ||
-			join(
-				env.LOCALAPPDATA?.trim() || join(home, 'AppData', 'Local'),
-				'Showrunner Media Studio',
-				'data'
-			);
-		return join(base, 'models', subDir);
-	}
-	const base =
-		env.MEDIA_STUDIO_DATA_DIR?.trim() ||
-		join(
-			env.XDG_DATA_HOME?.trim() || join(home, '.local', 'share'),
-			'showrunner-mediastudio',
+		const base = join(
+			env.LOCALAPPDATA?.trim() || join(home, 'AppData', 'Local'),
+			'Showrunner Media Studio',
 			'data'
 		);
+		return join(base, 'models', subDir);
+	}
+	const base = join(
+		env.XDG_DATA_HOME?.trim() || join(home, '.local', 'share'),
+		'showrunner-mediastudio',
+		'data'
+	);
 	return join(base, 'models', subDir);
 }
 

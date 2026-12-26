@@ -3,7 +3,12 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { CLASS_D1_SHARED, parseJsonc, verify } from './config-verify.mjs';
+import {
+	CLASS_D1_SHARED,
+	CLASS_RELEASE_MANIFEST_DRIFT,
+	parseJsonc,
+	verify
+} from './config-verify.mjs';
 
 const roles = ['web', 'generation', 'assets', 'quality'];
 const config = (role) => (role === 'web' ? 'wrangler.jsonc' : 'wrangler.' + role + '.jsonc');
@@ -93,6 +98,11 @@ try {
 		assert.equal(result.ok, false, mutate.toString());
 		assert.equal(result.class, CLASS_D1_SHARED);
 	}
+	const versionDrift = check((_, c) => {
+		c['release-manifest.json'].version = '0.0.0';
+	});
+	assert.equal(versionDrift.ok, false);
+	assert.equal(versionDrift.class, CLASS_RELEASE_MANIFEST_DRIFT);
 } finally {
 	rmSync(root, { recursive: true, force: true });
 }
