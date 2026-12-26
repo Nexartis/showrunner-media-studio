@@ -226,6 +226,22 @@ describe('3. ARM64 ONNX thread cap & OS-aware model directories', () => {
 
 		expect(
 			resolveOnnxModelDir({
+				platform: 'darwin',
+				homeDir: '/Users/operator',
+				env: { MEDIA_STUDIO_DATA_DIR: '/Volumes/Studio/data' }
+			})
+		).toBe(join(resolve('/Volumes/Studio/data'), 'models', 'onnx'));
+
+		expect(
+			resolveWhisperModelDir({
+				platform: 'darwin',
+				homeDir: '/Users/operator',
+				env: { MEDIA_STUDIO_DATA_DIR: '/Volumes/Studio/data' }
+			})
+		).toBe(join(resolve('/Volumes/Studio/data'), 'models', 'whisper'));
+
+		expect(
+			resolveOnnxModelDir({
 				platform: 'linux',
 				homeDir: '/home/operator',
 				env: {}
@@ -490,6 +506,76 @@ exit 0
 
 		await warmPromise;
 	});
+
+	it('expires /api/health probe cache after NEGATIVE_PROBE_TTL_MS when -filters fails transiently while -encoders succeeds', async () => {
+		const dir = makeTempDir('v131-health-filters-ttl-');
+		const dev = join(dir, 'renderD128');
+		const marker = join(dir, 'filters-failed-once');
+		const flakyFfmpeg = join(dir, 'ffmpeg-flaky-filters.sh');
+		writeFileSync(dev, '', { mode: 0o600 });
+		writeFileSync(
+			flakyFfmpeg,
+			`#!/bin/sh
+if [ "$2" = "-encoders" ]; then
+  printf ' V..... libx264\\n V..... h264_videotoolbox\\n'
+  exit 0
+fi
+if [ "$2" = "-filters" ]; then
+  if [ ! -f "${marker}" ]; then
+    : > "${marker}"
+    exit 1
+  fi
+  echo " T.. drawtext"
+  exit 0
+fi
+exit 0
+`,
+			{ mode: 0o755 }
+		);
+
+		process.env.MEDIA_STUDIO_FFMPEG_PATH = flakyFfmpeg;
+		process.env.MEDIA_STUDIO_VAAPI_DEVICE = dev;
+		clearLinuxHwProbeCache();
+
+		const waitForSettledHealth = async (reqId: string) => {
+			for (let attempt = 0; attempt < 40; attempt += 1) {
+				const res = await healthGet({
+					locals: { requestId: `${reqId}-${attempt}` },
+					request: new Request('http://127.0.0.1:5191/api/health'),
+					platform: { env: { MEDIA_STUDIO_RUNTIME: 'local' } }
+				} as never);
+				expect(res.status).toBe(200);
+				const body = (await res.json()) as {
+					data: { capabilities: { hardwareAcceleration: string; ffmpegDrawtext?: boolean } };
+				};
+				if (body.data.capabilities.hardwareAcceleration !== 'unknown') {
+					return body.data.capabilities;
+				}
+				await new Promise((r) => setTimeout(r, 25));
+			}
+			throw new Error(`health probe did not settle for ${reqId}`);
+		};
+
+		const realNow = Date.now;
+		let fakeNow = realNow();
+		Date.now = () => fakeNow;
+		try {
+			const caps1 = await waitForSettledHealth('req-flaky-1');
+			expect(caps1.ffmpegDrawtext).toBe(false);
+
+			// Still within 30s negative TTL -> stays cached at false
+			fakeNow += 5_000;
+			const capsCached = await waitForSettledHealth('req-flaky-cached');
+			expect(capsCached.ffmpegDrawtext).toBe(false);
+
+			// Advance past 30s negative probe TTL and verify re-probe recovers drawtext=true
+			fakeNow += 31_000;
+			const caps2 = await waitForSettledHealth('req-flaky-2');
+			expect(caps2.ffmpegDrawtext).toBe(true);
+		} finally {
+			Date.now = realNow;
+		}
+	});
 });
 
 describe('5. FFmpeg -bf 0, -filter_complex_threads placement & VA-API lockfile PID liveness', () => {
@@ -716,5 +802,34 @@ describe('7. Show Compiler /sync-local mutateCatalog stale-cache preservation', 
 			items: Array<{ id: string }>;
 		};
 		expect(after.items.map((i) => i.id).sort()).toEqual(['cloud-item-a', 'cloud-item-b']);
+	});
+});
+
+describe('8. deploy-dev.mjs fail-closed extra argument validation', () => {
+	it('rejects --containers-rollout=none on non-quality targets and unknown flags on quality', async () => {
+		const runDeployDev = (args: string[]) =>
+			new Promise<{ status: number | null; stderr: string }>((resolveResult, rejectResult) => {
+				const child = spawn(process.execPath, [resolve(process.cwd(), 'scripts/deploy-dev.mjs'), ...args], {
+					cwd: process.cwd(),
+					stdio: ['ignore', 'ignore', 'pipe']
+				});
+				let stderr = '';
+				child.stderr.on('data', (chunk) => {
+					stderr += String(chunk);
+				});
+				child.once('error', rejectResult);
+				child.once('close', (status) => resolveResult({ status, stderr }));
+			});
+
+		for (const badArgs of [
+			['web', '--containers-rollout=none'],
+			['quality', '--containers-rollout=immediate'],
+			['quality', '--containers-rollout', 'immediate'],
+			['quality', '--containers-rollout=none', '--extra']
+		]) {
+			const res = await runDeployDev(badArgs);
+			expect(res.status, badArgs.join(' ')).not.toBe(0);
+			expect(res.stderr, badArgs.join(' ')).toContain('unexpected_dev_deploy_argument');
+		}
 	});
 });

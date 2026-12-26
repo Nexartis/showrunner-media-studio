@@ -139,6 +139,10 @@ it('keeps Windows launcher and package-windows.mjs installer parity aligned', ()
 	expect(psLauncher).toContain('[CmdletBinding(PositionalBinding=$false)]');
 	expect(psLauncher).toContain('[Parameter(ValueFromRemainingArguments=$true)][string[]]$ForwardArgs');
 	expect(psLauncher).toContain("'^export\\s+(.+)$'");
+	expect(psLauncher).toContain('function Test-IsTmpCompileCachePath');
+	expect(psLauncher).toContain("if ($part -eq '..')");
+	expect(psLauncher).toContain('Test-IsTmpCompileCachePath $val');
+	expect(psLauncher).toContain('Test-IsTmpCompileCachePath $ExistingCompileCache');
 	expect(psLauncher).toContain('Join-Path $DataDir "cache\\node-compile-cache"');
 	expect(psLauncher.indexOf('$env:NODE_COMPILE_CACHE = Join-Path $DataDir')).toBeLessThan(
 		psLauncher.indexOf('& $NodeExe $ServerEntry')

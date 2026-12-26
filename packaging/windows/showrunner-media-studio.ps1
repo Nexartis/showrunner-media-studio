@@ -29,6 +29,30 @@ $AppDataDir = if ($env:LOCALAPPDATA) { $env:LOCALAPPDATA } else { Join-Path $env
 $DataDir = Join-Path $AppDataDir "Showrunner Media Studio\data"
 $EnvFile = Join-Path $AppDataDir "Showrunner Media Studio\env"
 
+function Test-IsTmpCompileCachePath {
+  param([string]$RawPath)
+  if (-not $RawPath) { return $false }
+  $trimmed = $RawPath.Trim()
+  if (-not $trimmed) { return $false }
+  $norm = ($trimmed -replace '\\', '/') -replace '/+', '/'
+  $isRooted = $norm.StartsWith('/')
+  $segments = [System.Collections.Generic.List[string]]::new()
+  foreach ($part in $norm.Split('/')) {
+    if (-not $part -or $part -eq '.') { continue }
+    if ($part -eq '..') {
+      if ($segments.Count -gt 0 -and $segments[$segments.Count - 1] -ne '..') {
+        $segments.RemoveAt($segments.Count - 1)
+      } elseif (-not $isRooted) {
+        $segments.Add('..')
+      }
+      continue
+    }
+    $segments.Add($part)
+  }
+  $resolved = if ($isRooted) { '/' + ($segments -join '/') } else { $segments -join '/' }
+  return ($resolved -ieq '/tmp' -or $resolved -ilike '/tmp/*')
+}
+
 if (Test-Path $EnvFile) {
   $AllowedEnvKeys = @(
     "SHOWRUNNER_BASE_URL",
@@ -59,8 +83,7 @@ if (Test-Path $EnvFile) {
     if (-not $val) { return }
     if ($AllowedEnvKeys -contains $key) {
       if ($key -eq "NODE_COMPILE_CACHE") {
-        $normVal = ($val -replace '\\', '/') -replace '/+', '/'
-        if ($normVal -eq "/tmp" -or $normVal.StartsWith("/tmp/")) {
+        if (Test-IsTmpCompileCachePath $val) {
           return
         }
       }
@@ -94,8 +117,7 @@ $env:MEDIA_STUDIO_DESKTOP_RUNTIME = "1"
 $env:NODE_ENV = "production"
 
 $ExistingCompileCache = if ($env:NODE_COMPILE_CACHE) { $env:NODE_COMPILE_CACHE.Trim() } else { "" }
-$NormalizedCompileCache = ($ExistingCompileCache -replace '\\', '/') -replace '/+', '/'
-if (-not $ExistingCompileCache -or $NormalizedCompileCache -eq "/tmp" -or $NormalizedCompileCache.StartsWith("/tmp/")) {
+if (-not $ExistingCompileCache -or (Test-IsTmpCompileCachePath $ExistingCompileCache)) {
   $env:NODE_COMPILE_CACHE = Join-Path $DataDir "cache\node-compile-cache"
 }
 New-Item -ItemType Directory -Force -Path $env:NODE_COMPILE_CACHE | Out-Null
