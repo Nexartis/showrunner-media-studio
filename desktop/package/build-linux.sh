@@ -559,14 +559,67 @@ if [ -n "${SITE_URL}" ]; then
 	fi
 fi
 
+check_settings() {
+	[ -n "${SITE_URL}" ] || return 0
+	if [ -L "${ENV_FILE}" ] || { [ -e "${ENV_FILE}" ] && { [ ! -f "${ENV_FILE}" ] || [ ! -O "${ENV_FILE}" ]; }; }; then
+		echo "Refusing to replace settings without an owned regular file at ${ENV_FILE}" >&2
+		exit 1
+	fi
+}
+check_settings
+
 STAGE_DIR="$(mktemp -d "${INSTALL_ROOT}/.stage.XXXXXXXX")"
 PREV_DIR="${STAGE_DIR}/previous"
 PUBLISHED=()
 
+ENTRY_DIRS=()
+TARGETS=()
+INSTALLED=0
+TMP_ENV=""
+
+# Private sibling stages keep replacement atomic on each filesystem. Link
+# existing entries without following symlinks or moving live files.
+prepare_entry() {
+	local target="$1"
+	if [ -e "${target}" ] && [ ! -f "${target}" ] && [ ! -L "${target}" ]; then
+		echo "Cannot replace ${target}" >&2
+		exit 1
+	fi
+	ENTRY_DIR="$(mktemp -d "${target}.stage.XXXXXXXX")"
+	ENTRY_DIRS+=("${ENTRY_DIR}")
+	TARGETS+=("${target}")
+	if [ -L "${target}" ] || [ -e "${target}" ]; then
+		ln -PT "${target}" "${ENTRY_DIR}/previous"
+	fi
+}
+
+finish_entries() {
+	local i dir target
+	for (( i=${#TARGETS[@]}-1; i>=0; i-- )); do
+		dir="${ENTRY_DIRS[i]}"
+		target="${TARGETS[i]}"
+		if [ "$1" = rollback ] && (( i < INSTALLED )); then
+			if [ -e "${dir}/previous" ] || [ -L "${dir}/previous" ]; then
+				if ! mv -T "${dir}/previous" "${target}"; then
+					echo "Cannot restore ${target}. Keeping ${dir}" >&2
+					continue
+				fi
+			else
+				rm -f "${target}" || continue
+			fi
+		fi
+		rm -rf "${dir}" || echo "Cannot clean ${dir}" >&2
+	done
+}
+
 rollback_install() {
 	local component saved
+	if [ -n "${TMP_ENV}" ]; then
+		rm -f "${TMP_ENV}" || echo "Cannot clean ${TMP_ENV}" >&2
+	fi
+	finish_entries rollback
 	for component in "${PUBLISHED[@]}"; do
-		rm -rf "${INSTALL_ROOT}/${component}" || return 1
+		rm -rf "${INSTALL_ROOT:?}/${component:?}" || return 1
 	done
 	for component in bin StudioRuntime; do
 		saved="${PREV_DIR}/${component}"
@@ -584,6 +637,30 @@ cp -a "${BUNDLE_DIR}/bin" "${STAGE_DIR}/bin"
 rm -f "${STAGE_DIR}/bin"/com.deno.desktop.*.desktop
 cp -a "${BUNDLE_DIR}/StudioRuntime" "${STAGE_DIR}/StudioRuntime"
 
+for doc in LICENSE NOTICE README.md; do
+	if [ -f "${BUNDLE_DIR}/${doc}" ]; then
+		prepare_entry "${INSTALL_ROOT}/${doc}"
+		cp "${BUNDLE_DIR}/${doc}" "${ENTRY_DIR}/new"
+	fi
+done
+
+prepare_entry "${BIN_DIR}/showrunner-studio"
+ln -sT "${INSTALL_ROOT}/bin/showrunner-studio" "${ENTRY_DIR}/new"
+for size in 48x48 128x128 256x256 512x512 1024x1024; do
+	src_icon="${BUNDLE_DIR}/share/icons/hicolor/${size}/apps/showrunner-mediastudio.png"
+	if [ -f "${src_icon}" ]; then
+		mkdir -p "${HICOLOR_DIR}/${size}/apps"
+		prepare_entry "${HICOLOR_DIR}/${size}/apps/showrunner-mediastudio.png"
+		cp "${src_icon}" "${ENTRY_DIR}/new"
+	fi
+done
+
+prepare_entry "${APPS_DIR}/showrunner-mediastudio.desktop"
+EXEC_LINE="Exec=\"${BIN_DIR}/showrunner-studio\" %u" \
+	awk 'BEGIN { e = ENVIRON["EXEC_LINE"] } /^Exec=/ { print e; next } { print }' \
+	"${BUNDLE_DIR}/share/applications/showrunner-mediastudio.desktop" \
+	> "${ENTRY_DIR}/new"
+
 stop_existing_install
 
 # Back up both components before replacing either. Never touch data/.
@@ -597,28 +674,29 @@ for component in bin StudioRuntime; do
 	mv -T "${STAGE_DIR}/${component}" "${INSTALL_ROOT}/${component}"
 	PUBLISHED+=("${component}")
 done
-trap - EXIT
-rm -rf "${STAGE_DIR}"
-
-for doc in LICENSE NOTICE README.md; do
-	[ -f "${BUNDLE_DIR}/${doc}" ] && cp "${BUNDLE_DIR}/${doc}" "${INSTALL_ROOT}/${doc}"
+for i in "${!TARGETS[@]}"; do
+	mv -T "${ENTRY_DIRS[i]}/new" "${TARGETS[i]}"
+	INSTALLED=$((i + 1))
 done
 
-ln -sfT "${INSTALL_ROOT}/bin/showrunner-studio" "${BIN_DIR}/showrunner-studio"
-for size in 48x48 128x128 256x256 512x512 1024x1024; do
-	src_icon="${BUNDLE_DIR}/share/icons/hicolor/${size}/apps/showrunner-mediastudio.png"
-	if [ -f "${src_icon}" ]; then
-		mkdir -p "${HICOLOR_DIR}/${size}/apps"
-		cp "${src_icon}" "${HICOLOR_DIR}/${size}/apps/showrunner-mediastudio.png"
+if [ -n "${SITE_URL}" ]; then
+	check_settings
+	TMP_ENV="$(mktemp "${ENV_FILE}.XXXXXXXX")"
+	if [ -f "${ENV_FILE}" ] && [ ! -L "${ENV_FILE}" ] && [ -O "${ENV_FILE}" ]; then
+		# grep returns 1 when the old site was the only setting.
+		grep -vE '^[[:space:]]*(export[[:space:]]+)?SHOWRUNNER_BASE_URL[[:space:]]*=' "${ENV_FILE}" > "${TMP_ENV}" || [ "$?" -eq 1 ]
 	fi
-done
-
-TMP_DESKTOP="${APPS_DIR}/showrunner-mediastudio.desktop.$$.tmp"
-EXEC_LINE="Exec=\"${BIN_DIR}/showrunner-studio\" %u" \
-	awk 'BEGIN { e = ENVIRON["EXEC_LINE"] } /^Exec=/ { print e; next } { print }' \
-	"${BUNDLE_DIR}/share/applications/showrunner-mediastudio.desktop" \
-	> "${TMP_DESKTOP}"
-mv -T "${TMP_DESKTOP}" "${APPS_DIR}/showrunner-mediastudio.desktop"
+	printf "SHOWRUNNER_BASE_URL='%s'\n" "${SITE_URL}" >> "${TMP_ENV}"
+	chmod 600 "${TMP_ENV}"
+	check_settings
+	mv -T "${TMP_ENV}" "${ENV_FILE}"
+fi
+trap - EXIT
+finish_entries commit
+rm -rf "${STAGE_DIR}" || echo "Cannot clean ${STAGE_DIR}" >&2
+if [ -n "${SITE_URL}" ]; then
+	echo "Saved default Showrunner Cubi URL"
+fi
 
 command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "${APPS_DIR}" 2>/dev/null || true
 command -v gtk-update-icon-cache >/dev/null 2>&1 && gtk-update-icon-cache -f -t "${HICOLOR_DIR}" 2>/dev/null || true
@@ -638,20 +716,6 @@ if command -v ffmpeg >/dev/null 2>&1; then
 	fi
 else
 	echo "  ! ffmpeg not found. On Arch / Omarchy run: sudo pacman -S ffmpeg webkit2gtk-4.1"
-fi
-
-if [ -n "${SITE_URL}" ]; then
-	TMP_ENV="$(mktemp "${ENV_FILE}.XXXXXXXX")"
-	trap 'rm -f "${TMP_ENV}"' EXIT
-	if [ -f "${ENV_FILE}" ] && [ ! -L "${ENV_FILE}" ] && [ -O "${ENV_FILE}" ]; then
-		# grep returns 1 when the old site was the only setting.
-		grep -vE '^[[:space:]]*(export[[:space:]]+)?SHOWRUNNER_BASE_URL[[:space:]]*=' "${ENV_FILE}" > "${TMP_ENV}" || [ "$?" -eq 1 ]
-	fi
-	printf "SHOWRUNNER_BASE_URL='%s'\n" "${SITE_URL}" >> "${TMP_ENV}"
-	chmod 600 "${TMP_ENV}"
-	mv -T "${TMP_ENV}" "${ENV_FILE}"
-	trap - EXIT
-	echo "Saved default Showrunner Cubi URL"
 fi
 
 echo ""

@@ -3,12 +3,15 @@ import { spawnSync } from 'node:child_process';
 import {
 	copyFileSync,
 	existsSync,
+	lstatSync,
 	mkdirSync,
 	mkdtempSync,
 	readdirSync,
 	readFileSync,
+	readlinkSync,
 	renameSync,
 	rmSync,
+	symlinkSync,
 	writeFileSync
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -60,7 +63,7 @@ describe.skipIf(process.platform !== 'linux')('WebKitGTK prerequisites', () => {
 		expect(optional.stdout).toBe('');
 	});
 
-	it('saves a new site only after Linux installation succeeds', () => {
+	it('forwards the site once and leaves Linux settings to the desktop installer', () => {
 		const { home, bin, inspect, env } = fixture();
 		const config = join(home, '.config', 'showrunner-media-studio');
 		const path = join(config, 'env');
@@ -78,20 +81,27 @@ describe.skipIf(process.platform !== 'linux')('WebKitGTK prerequisites', () => {
 		}
 		writeFileSync(
 			join(bin, 'pnpm'),
-			'#!/bin/bash\nif [[ "$1 $2" == "run desktop:install" ]]; then exit "$INSTALL_STATUS"; fi\n',
+			`#!/bin/bash
+if [[ "$1 $2" == "run desktop:install" ]]; then
+	printf '%s\n' "$@" >> "$HOME/forwarded"
+	exit "$INSTALL_STATUS"
+fi
+`,
 			{ mode: 0o755 }
 		);
-		const install = (status: number) =>
-			spawnSync('bash', ['install-studio.sh', '--site', 'https://fresh.example/'], {
+		const install = (status: number, ...args: string[]) =>
+			spawnSync('bash', ['install-studio.sh', ...args], {
 				env: { ...env, INSTALL_STATUS: String(status) },
 				timeout: 5000
 			});
-		expect(install(3).status).toBe(3);
+		expect(install(3, '--site', 'https://fresh.example/').status).toBe(3);
+		expect(readFileSync(path, 'utf8')).toBe(original);
+		expect(install(0, '--site-url=https://fresh.example/').status).toBe(0);
 		expect(readFileSync(path, 'utf8')).toBe(original);
 		expect(install(0).status).toBe(0);
-		expect(readFileSync(path, 'utf8')).toBe(
-			"EXTRA=kept\nSHOWRUNNER_BASE_URL='https://fresh.example'\n"
-		);
+		const call = 'run\ndesktop:install\n';
+		const withSite = call + '--site-url\nhttps://fresh.example\n';
+		expect(readFileSync(join(home, 'forwarded'), 'utf8')).toBe(withSite + withSite + call);
 	});
 
 	it('refuses the actual standalone installer and launcher before writes or execution', () => {
@@ -160,6 +170,16 @@ describe.skipIf(process.platform !== 'linux')('Linux installer recovery', () => 
 			]) {
 				put(tool, '#!/bin/bash\nexit 0\n');
 			}
+			const iconPath = 'icons/hicolor/48x48/apps/showrunner-mediastudio.png';
+			put(
+				join(bin, 'node'),
+				`#!/bin/bash
+if [[ "$2" == --linux-hicolor ]]; then
+	mkdir -p "$3/48x48/apps"
+	printf new > "$3/48x48/apps/showrunner-mediastudio.png"
+fi
+`
+			);
 			// Use only disposable build outputs. Never stop processes on the test host.
 			const args = ['--site', 'https://fresh.example/'];
 			let command: string;
@@ -174,6 +194,8 @@ describe.skipIf(process.platform !== 'linux')('Linux installer recovery', () => 
 				put(join(home, 'install.sh'), script.replace('\nstop_existing_install\n', '\n:\n'));
 				put(join(bin, 'showrunner-studio'), '#!/bin/bash\nexit 0\n');
 				put(join(home, 'StudioRuntime/new'), 'runtime');
+				put(join(home, 'share', iconPath), 'new');
+				put(join(home, 'NOTICE'), 'new');
 				put(join(home, 'share/applications/showrunner-mediastudio.desktop'), 'Exec=studio\n');
 				put(
 					join(bin, 'mv'),
@@ -181,7 +203,8 @@ describe.skipIf(process.platform !== 'linux')('Linux installer recovery', () => 
 from="\${@: -2:1}"
 to="\${@: -1}"
 if [[ $FAIL == backup && "$from" == "$LIVE/StudioRuntime" ]] ||
-	[[ $FAIL != "" && $FAIL != backup && "$to" == "$LIVE/StudioRuntime" && "$from" != */previous/* ]] ||
+	[[ -n $FAIL_AT && "$to" == "$FAIL_AT" ]] ||
+	[[ ( $FAIL == publish || $FAIL == restore ) && "$to" == "$LIVE/StudioRuntime" && "$from" != */previous/* ]] ||
 	[[ $FAIL == restore && "$from" == */previous/bin ]]; then
 	echo "fixture: $FAIL" >&2
 	exit 71
@@ -212,7 +235,8 @@ const rename = fs.renameSync;
 fs.renameSync = (from, to) => {
 	const { FAIL, LIVE } = process.env;
 	if ((FAIL === 'backup' && from === LIVE + '/StudioRuntime') ||
-		(FAIL && FAIL !== 'backup' && to === LIVE + '/StudioRuntime' && !from.includes('/previous/')) ||
+		(process.env.FAIL_AT && to === process.env.FAIL_AT) ||
+		((FAIL === 'publish' || FAIL === 'restore') && to === LIVE + '/StudioRuntime' && !from.includes('/previous/')) ||
 		(FAIL === 'restore' && from.endsWith('/previous/bin'))) throw new Error('fixture: ' + FAIL);
 	rename(from, to);
 };
@@ -227,9 +251,9 @@ syncBuiltinESMExports();`
 					'install'
 				);
 			}
-			function run(fail: string) {
-				return spawnSync(command, args, {
-					env: { ...env, FAIL: fail, LIVE: root },
+			function run(fail: string, failAt = '', withSite = true) {
+				return spawnSync(command, withSite ? args : args.slice(0, -2), {
+					env: { ...env, FAIL: fail, FAIL_AT: failAt, LIVE: root },
 					encoding: 'utf8',
 					timeout: 5000
 				});
@@ -258,22 +282,92 @@ syncBuiltinESMExports();`
 			// A directory collision must fail, not silently nest the new entry inside it.
 			const launcher = join(home, '.local/bin/showrunner-studio');
 			const desktop = join(home, '.local/share/applications/showrunner-mediastudio.desktop');
-			for (const destination of [launcher, desktop]) {
-				mkdirSync(destination, { recursive: true });
-				const late = run('');
-				expect(late.status, late.stderr).toBeGreaterThan(0);
-				expect(late.stderr).toContain(destination);
+			const icon = join(home, '.local/share', iconPath);
+			const notice = join(root, 'NOTICE');
+			put(icon, 'old');
+			put(notice, 'old');
+			const unrelated = launcher + '.123.tmp';
+			put(unrelated, 'unrelated');
+			const temporaries = () =>
+				readdirSync(home, { recursive: true, encoding: 'utf8' })
+					.filter((path) => path.includes('.stage.') || path.endsWith('.tmp'))
+					.sort();
+			// Preserve the earlier failed restore's stage and any unrelated temporary file.
+			const retained = temporaries();
+			const original = () => {
+				expect(readFileSync(join(root, 'bin/old'), 'utf8')).toBe('launcher');
+				expect(readFileSync(join(root, 'StudioRuntime/old'), 'utf8')).toBe('runtime');
 				expect(readFileSync(config, 'utf8')).toBe(previous);
-				expect(readdirSync(destination)).toEqual([]);
+				expect(readFileSync(join(root, 'data/keep'), 'utf8')).toBe('user data');
+				expect(readFileSync(icon, 'utf8')).toBe('old');
+				expect(readFileSync(notice, 'utf8')).toBe('old');
+				expect(readFileSync(unrelated, 'utf8')).toBe('unrelated');
+				expect(readdirSync(dirname(config))).toEqual(['env']);
+				expect(temporaries()).toEqual(retained);
+			};
+			for (const destination of [launcher, desktop]) {
+				put(join(destination, 'sentinel'), 'user obstruction');
+				const blocked = run('');
+				expect(blocked.status, blocked.stderr).toBeGreaterThan(0);
+				expect(blocked.stderr).toContain(destination);
+				original();
+				expect(readdirSync(destination)).toEqual(['sentinel']);
+				expect(readFileSync(join(destination, 'sentinel'), 'utf8')).toBe('user obstruction');
 				rmSync(destination, { recursive: true });
+			}
+			// Fail the final settings rename after publishing previously absent entries.
+			const absent = run('late', config);
+			expect(absent.status, absent.stderr).toBeGreaterThan(0);
+			expect(absent.stderr).toContain('fixture: late');
+			original();
+			expect(readdirSync(dirname(launcher))).toEqual(['showrunner-studio.123.tmp']);
+			expect(readdirSync(dirname(desktop))).toEqual([]);
+
+			// Existing dangling links and desktop metadata must survive partial publication.
+			symlinkSync('prior-link', launcher);
+			put(desktop, 'prior entry');
+			for (const destination of [launcher, icon, desktop, config]) {
+				const late = run('late', destination);
+				expect(late.status, late.stderr).toBeGreaterThan(0);
+				expect(late.stderr).toContain('fixture: late');
+				original();
+				expect(readlinkSync(launcher)).toBe('prior-link');
+				expect(readFileSync(desktop, 'utf8')).toBe('prior entry');
+			}
+			const savedConfig = join(home, 'prior-env');
+			for (const kind of ['link', 'dangling', 'fifo']) {
+				renameSync(config, savedConfig);
+				if (kind === 'fifo') {
+					expect(spawnSync('mkfifo', [config]).status).toBe(0);
+				} else {
+					symlinkSync(kind === 'link' ? savedConfig : 'missing', config);
+				}
+				const inode = lstatSync(config).ino;
+				const refused = run('');
+				expect(refused.status, refused.stderr).toBe(1);
+				expect(refused.stderr).toContain('owned regular file');
+				expect(lstatSync(config).ino).toBe(inode);
+				rmSync(config);
+				renameSync(savedConfig, config);
+				original();
 			}
 			const installed = run('');
 			expect(installed.status, installed.stderr).toBe(0);
 			expect(existsSync(launcher)).toBe(true);
+			expect(temporaries()).toEqual(retained);
+			expect(readFileSync(icon, 'utf8')).toBe('new');
+			expect(readFileSync(notice, 'utf8')).toBe(kind === 'archive' ? 'new' : 'old');
+			expect(readFileSync(unrelated, 'utf8')).toBe('unrelated');
 			expect(readFileSync(config, 'utf8')).toBe(
 				"OTHER=keep\nSHOWRUNNER_BASE_URL='https://fresh.example'\n"
 			);
 			expect(readFileSync(join(root, 'data/keep'), 'utf8')).toBe('user data');
+			renameSync(config, savedConfig);
+			symlinkSync(savedConfig, config);
+			const noSite = run('', '', false);
+			expect(noSite.status, noSite.stderr).toBe(0);
+			expect(readlinkSync(config)).toBe(savedConfig);
+			expect(temporaries()).toEqual(retained);
 		}
 	);
 });

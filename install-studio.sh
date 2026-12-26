@@ -130,13 +130,17 @@ if [[ "${OS}" == "Darwin" ]]; then
 elif [[ "${OS}" == "Linux" ]]; then
   echo "3/3 Building & installing Linux / Omarchy desktop launcher..."
   if [[ -x "${REPO_ROOT}/scripts/desktop-installer.mjs" ]] || [[ -f "${REPO_ROOT}/scripts/desktop-installer.mjs" ]]; then
-    pnpm run desktop:install
+    # The installer owns the final settings write while rollback is still possible.
+    install_args=()
+    if [[ -n "$SITE_URL" ]]; then
+      install_args+=(--site-url "${SITE_URL}")
+    fi
+    pnpm run desktop:install "${install_args[@]}"
+  elif [[ -n "$SITE_URL" ]]; then
+    echo "Error: Linux desktop installer required to save --site-url." >&2
+    exit 1
   else
     pnpm run package:linux
-  fi
-  # Leave the existing launcher configuration intact when the build or layout check fails.
-  if [[ -n "$SITE_URL" ]]; then
-    save_site_url
   fi
 else
   echo "3/3 Build complete! Run 'pnpm run dev' (or '.\scripts\install-desktop.ps1' on Windows) to launch."
