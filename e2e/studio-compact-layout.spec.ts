@@ -81,6 +81,7 @@ test('compact Studio keeps running order, library, display and Co-Drive controls
 	await page.setViewportSize({ width: 320, height: 568 });
 	await page.goto('/?station=compiler');
 	await expect(page.locator('#studio-boot')).toHaveCount(0);
+	await page.getByTestId('compiler-layout-list').tap();
 	const order = page.locator('[data-oaei-target="compiler-running-order"] > li');
 	const catalog = page.locator('[data-oaei-target="compiler-catalog-rail"] .catalog-list > li');
 	for (const [width, height] of [
@@ -181,7 +182,9 @@ test('compact Studio keeps running order, library, display and Co-Drive controls
 	expect(railBox!.y).toBeGreaterThanOrEqual(0);
 	expect(railBox!.x + railBox!.width).toBeLessThanOrEqual(460);
 	expect(railBox!.y + railBox!.height).toBeLessThanOrEqual(380);
-	await reachable(quarterRail.getByRole('textbox', { name: 'Send Co-Drive signal or instruction' }));
+	await reachable(
+		quarterRail.getByRole('textbox', { name: 'Send Co-Drive signal or instruction' })
+	);
 	expect(
 		await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)
 	).toBeLessThanOrEqual(1);

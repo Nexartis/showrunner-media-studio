@@ -3902,79 +3902,76 @@
 								onclick={(event) => event.stopPropagation()}
 								onchange={() => toggleSelected(item.sourceSha256)}
 							/>
-							<button
-								type="button"
-								class="row-thumb-btn"
-								aria-label={`Preview ${item.label.title}`}
-								onclick={() => selectItem(item, 'queue')}
-							>
-								{#if item.filePath && !failedQueueThumbs[item.filePath]}
-									<img
-										src={`/api/local/intake/thumbnail?path=${encodeURIComponent(item.filePath)}&v=2`}
-										alt={item.label.title}
-										class="row-thumb"
-										loading="lazy"
-										decoding="async"
-										onerror={() => {
-											if (item.filePath) {
-												failedQueueThumbs = { ...failedQueueThumbs, [item.filePath]: true };
-											}
-										}}
-									/>
-								{:else}
-									<span class="row-thumb-fallback" aria-hidden="true">
-										<StudioIcon name="play" size={12} />
-									</span>
-								{/if}
-							</button>
 							<button type="button" class="row-main" onclick={() => selectItem(item, 'queue')}>
-								<div class="row-top">
-									<strong class="row-title" title={item.label.title}>{item.label.title}</strong>
-									<span class="row-dur">{formatDuration(item.durationSeconds)}</span>
-								</div>
-								<div
-									class="row-sub"
-									title={item.label.handle
-										? `${item.label.artist} · ${item.label.handle}`
-										: item.label.artist}
-								>
-									<span>
-										{item.label.artist}{#if item.label.handle}
-											· {item.label.handle}{/if}
-									</span>
-								</div>
-								<div class="row-pills">
-									{#if item.brandedPath}
-										<span class="mini-pill ok">Branded</span>
+								<span class="row-thumb-wrap" aria-hidden="true">
+									{#if item.filePath && !failedQueueThumbs[item.filePath]}
+										<img
+											src={`/api/local/intake/thumbnail?path=${encodeURIComponent(item.filePath)}&v=2`}
+											alt=""
+											class="row-thumb"
+											loading="lazy"
+											decoding="async"
+											onerror={() => {
+												if (item.filePath) {
+													failedQueueThumbs = { ...failedQueueThumbs, [item.filePath]: true };
+												}
+											}}
+										/>
 									{:else}
-										<span class="mini-pill neutral">Raw</span>
-									{/if}
-									{#if item.isPremiere}
-										<span class="mini-pill accent">★ Premiere</span>
-									{/if}
-									{#each item.contentTags ?? [] as tag (tag)}
-										<span class="mini-pill accent">{CONTENT_TAG_LABEL[tag] ?? tag}</span>
-									{/each}
-									{#if !item.label.handle.trim()}
-										<span class="mini-pill warn">No handle</span>
-									{/if}
-									{#if item.analysis && item.analysis.safetyStatus !== 'clear'}
-										<span class="mini-pill {safetyBadgeClass(item.analysis.safetyStatus)}">
-											{SAFETY_LABEL[item.analysis.safetyStatus] ?? item.analysis.safetyStatus}
+										<span class="row-thumb-fallback">
+											<StudioIcon name="play" size={12} />
 										</span>
 									{/if}
-									{#if flagged}
-										{#each item.contextFlags ?? [] as flag (flag)}
-											<span class="mini-pill warn">{CONTEXT_FLAG_LABEL[flag] ?? flag}</span>
+								</span>
+								<div class="row-main-copy">
+									<div class="row-top">
+										<strong class="row-title" title={item.label.title}>{item.label.title}</strong>
+										<span class="row-dur">{formatDuration(item.durationSeconds)}</span>
+									</div>
+									<div
+										class="row-sub"
+										title={item.label.handle
+											? `${item.label.artist} · ${item.label.handle}`
+											: item.label.artist}
+									>
+										<span>
+											{item.label.artist}{#if item.label.handle}
+												· {item.label.handle}{/if}
+										</span>
+									</div>
+									<div class="row-pills">
+										{#if item.brandedPath}
+											<span class="mini-pill ok">Branded</span>
+										{:else}
+											<span class="mini-pill neutral">Raw</span>
+										{/if}
+										{#if item.isPremiere}
+											<span class="mini-pill accent">★ Premiere</span>
+										{/if}
+										{#each item.contentTags ?? [] as tag (tag)}
+											<span class="mini-pill accent">{CONTENT_TAG_LABEL[tag] ?? tag}</span>
 										{/each}
-									{/if}
-									{#if item.decision === 'approved'}
-										<span class="mini-pill accent">Approved</span>
-									{:else if item.decision === 'held'}
-										<span class="mini-pill warn">Held</span>
-									{:else if item.decision === 'needs_correction'}
-										<span class="mini-pill warn">Fix</span>
-									{/if}
+										{#if !item.label.handle.trim()}
+											<span class="mini-pill warn">No handle</span>
+										{/if}
+										{#if item.analysis && item.analysis.safetyStatus !== 'clear'}
+											<span class="mini-pill {safetyBadgeClass(item.analysis.safetyStatus)}">
+												{SAFETY_LABEL[item.analysis.safetyStatus] ?? item.analysis.safetyStatus}
+											</span>
+										{/if}
+										{#if flagged}
+											{#each item.contextFlags ?? [] as flag (flag)}
+												<span class="mini-pill warn">{CONTEXT_FLAG_LABEL[flag] ?? flag}</span>
+											{/each}
+										{/if}
+										{#if item.decision === 'approved'}
+											<span class="mini-pill accent">Approved</span>
+										{:else if item.decision === 'held'}
+											<span class="mini-pill warn">Held</span>
+										{:else if item.decision === 'needs_correction'}
+											<span class="mini-pill warn">Fix</span>
+										{/if}
+									</div>
 								</div>
 							</button>
 							<span class="row-play" aria-hidden="true">
@@ -4810,7 +4807,7 @@
 	}
 	.queue-row {
 		display: grid;
-		grid-template-columns: auto 64px minmax(0, 1fr) auto;
+		grid-template-columns: auto minmax(0, 1fr) auto;
 		align-items: center;
 		gap: 0.5rem;
 		padding: 0.45rem 0.5rem;
@@ -4821,18 +4818,21 @@
 			border-color 120ms ease,
 			background 120ms ease;
 	}
-	.row-thumb-btn {
+	.row-thumb-wrap {
 		width: 64px;
 		height: 44px;
 		border-radius: var(--radius-md);
 		overflow: hidden;
-		border: none;
-		padding: 0;
 		background: var(--color-surface-sunken);
-		cursor: pointer;
 		display: grid;
 		place-items: center;
 		flex-shrink: 0;
+	}
+	.row-main-copy {
+		display: grid;
+		gap: 0.2rem;
+		min-width: 0;
+		flex: 1;
 	}
 	.row-thumb {
 		width: 100%;
@@ -4865,8 +4865,9 @@
 		text-align: left;
 		padding: 0;
 		cursor: pointer;
-		display: grid;
-		gap: 0.2rem;
+		display: flex;
+		align-items: center;
+		gap: 0.55rem;
 		min-width: 0;
 	}
 	.row-top {
