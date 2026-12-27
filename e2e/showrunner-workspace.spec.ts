@@ -28,7 +28,7 @@ test.describe('Showrunner Workspace & Workflow Automation E2E', () => {
 		const searchInput = page.locator('input[placeholder*="Search by title"]');
 		if (await searchInput.isVisible()) {
 			await searchInput.fill('Zarthion');
-			await expect(page.locator('.data-table')).not.toContainText('Zarthion');
+			await expect(page.locator('.panel-section').first()).not.toContainText('Zarthion');
 			await searchInput.fill('');
 		}
 

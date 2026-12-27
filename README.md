@@ -44,6 +44,17 @@ Prebuilt, checksum-verified downloads are published on [**GitHub Releases**](htt
 | **Complete Source Code**     | `showrunner-media-studio-source.zip`         | Reproducible MIT-audited source snapshot                                                |
 | **Checksums**                | `SHA256SUMS.txt`                             | Verify downloads with `sha256sum --ignore-missing -c SHA256SUMS.txt`                                     |
 
+### Linux / Omarchy desktop requirements
+
+WebKitGTK needs GStreamer’s `autoaudiosink` to display Studio reliably and
+`scaletempo` for playback speed changes. On Arch or Omarchy, install
+`gst-plugins-good` alongside `webkit2gtk-4.1`, `gtk3` and `ffmpeg`. On Debian
+or Ubuntu use `gstreamer1.0-plugins-good` and `gstreamer1.0-tools`.
+
+For a blank window, run `showrunner-studio --status` from the same session.
+Verify both elements with `gst-inspect-1.0 autoaudiosink` and
+`gst-inspect-1.0 scaletempo`, then relaunch Studio.
+
 ### 1-Command Binary Install on Linux / Omarchy
 
 ```bash

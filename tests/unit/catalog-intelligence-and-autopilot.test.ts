@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
 import { createHash } from 'node:crypto';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
 	downloadToTempScratch,
 	sanitizeWhisperSegments
@@ -289,7 +289,17 @@ describe('downloadToTempScratch (HTTP Range resume for multi-GB cloud streams)',
 							controller.enqueue(fullPayload.subarray(0, 4096));
 							return;
 						}
-						await new Promise((r) => setTimeout(r, 15));
+						// Inject the disconnect only after the first chunk reaches the scratch file.
+						await vi.waitFor(
+							() => {
+								const files = readdirSync(dir);
+								expect(files).toHaveLength(1);
+								expect(
+									readFileSync(join(dir, files[0])).equals(fullPayload.subarray(0, 4096))
+								).toBe(true);
+							},
+							{ interval: 10, timeout: 3000 }
+						);
 						controller.error(
 							new Error('terminated | Response body length does not match content-length header')
 						);

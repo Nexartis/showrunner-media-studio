@@ -324,6 +324,11 @@ test.describe('AIMVS Media Studio — End-to-End 5-Station & OAEI Workflow', () 
 			'aria-current',
 			'page'
 		);
+		// Show Compiler loads in Strip view by default; switch to List view for cue-row inspection
+		await expect(page.locator('.strip-card', { hasText: 'Neon Signal' })).toBeVisible({
+			timeout: 15_000
+		});
+		await page.getByTestId('compiler-layout-list').click();
 		await expect(page.locator('.cue-row', { hasText: 'Neon Signal' })).toBeVisible({
 			timeout: 15_000
 		});

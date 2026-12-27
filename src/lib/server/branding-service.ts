@@ -2,6 +2,14 @@
 import { directorManaged } from './director-guard';
 import { workstationStateDir } from './working-storage-plan.ts';
 import {
+	DEFAULT_BRANDING_FONT_ID,
+	listBrandingFonts,
+	readVideoBrandingFonts,
+	resolveActiveBrandingFont,
+	setVideoBrandingFonts,
+	type BrandingFontEntry
+} from './branding-fonts';
+import {
 	closeSync,
 	existsSync,
 	lstatSync,
@@ -151,10 +159,12 @@ function isPidConfirmedDead(pid: number): boolean {
  * `branding_job_interrupted` so disk-hygiene protection remains intact while
  * unblocking Auto-Pilot and new rebrand launches.
  */
-export function reapStalledRebrandJobs(options: {
-	minIdleMs?: number;
-	nowMs?: number;
-} = {}): string[] {
+export function reapStalledRebrandJobs(
+	options: {
+		minIdleMs?: number;
+		nowMs?: number;
+	} = {}
+): string[] {
 	const minIdleMs = options.minIdleMs ?? DEFAULT_STALLED_REBRAND_IDLE_MS;
 	const nowMs = options.nowMs ?? Date.now();
 	const root = jobsRoot();
@@ -355,26 +365,49 @@ function assertCasInput(input: {
 		}
 		const valid = new Set<string>(BRANDING_CONTENT_TAGS);
 		for (const tag of input.contentTags) {
-			if (!valid.has(String(tag ?? '').trim().toLowerCase())) {
-				throw new BrandingReviewError('branding_content_tag_invalid', `Unknown content tag: ${String(tag)}`);
+			if (
+				!valid.has(
+					String(tag ?? '')
+						.trim()
+						.toLowerCase()
+				)
+			) {
+				throw new BrandingReviewError(
+					'branding_content_tag_invalid',
+					`Unknown content tag: ${String(tag)}`
+				);
 			}
 		}
 	}
 	if (input.dismissedFlags !== undefined) {
 		if (!Array.isArray(input.dismissedFlags)) {
-			throw new BrandingReviewError('branding_dismissed_flag_invalid', 'dismissedFlags must be an array');
+			throw new BrandingReviewError(
+				'branding_dismissed_flag_invalid',
+				'dismissedFlags must be an array'
+			);
 		}
 		const validFlags = new Set<string>(BRANDING_CONTEXT_FLAGS);
 		for (const flag of input.dismissedFlags) {
-			if (!validFlags.has(String(flag ?? '').trim().toLowerCase())) {
-				throw new BrandingReviewError('branding_dismissed_flag_invalid', `Unknown context flag: ${String(flag)}`);
+			if (
+				!validFlags.has(
+					String(flag ?? '')
+						.trim()
+						.toLowerCase()
+				)
+			) {
+				throw new BrandingReviewError(
+					'branding_dismissed_flag_invalid',
+					`Unknown context flag: ${String(flag)}`
+				);
 			}
 		}
 	}
 }
 
 function reviewPlatform(input: { handle?: string; platform?: string }) {
-	const prefix = input.handle?.trim().match(/^(X|IG|YT|Suno|Udio|TikTok|Instagram|YouTube|Spotify|FB):/u);
+	const prefix = input.handle
+		?.trim()
+		.match(/^(X|IG|YT|Suno|Udio|TikTok|Instagram|YouTube|Spotify|FB):/u);
 	return prefix?.[1] ?? (input.platform?.trim() || 'X');
 }
 
@@ -385,22 +418,25 @@ function reviewPlatform(input: { handle?: string; platform?: string }) {
  * on the same database file (WAL), so the `updated_at = expected` guard is the
  * write's own WHERE clause. The store remains the reader/projection owner.
  */
-function compareAndSetBrandingReview(input: {
-	sourceSha256: string;
-	sourcePath: string;
-	title: string;
-	artist: string;
-	handle?: string;
-	platform?: string;
-	template?: string;
-	decision?: BrandingDecision;
-	note?: string;
-	reviewerName?: string;
-	isPremiere?: boolean;
-	contentTags?: readonly string[];
-	dismissedFlags?: readonly string[];
-	expectedUpdatedAt?: string | null;
-}, approvedRender: string | null): BrandingReviewRecord {
+function compareAndSetBrandingReview(
+	input: {
+		sourceSha256: string;
+		sourcePath: string;
+		title: string;
+		artist: string;
+		handle?: string;
+		platform?: string;
+		template?: string;
+		decision?: BrandingDecision;
+		note?: string;
+		reviewerName?: string;
+		isPremiere?: boolean;
+		contentTags?: readonly string[];
+		dismissedFlags?: readonly string[];
+		expectedUpdatedAt?: string | null;
+	},
+	approvedRender: string | null
+): BrandingReviewRecord {
 	assertCasInput(input);
 	// Ensure schema migrations (including content_tags_json and dismissed_flags_json) have run before raw CAS SQL.
 	brandingStore();
@@ -565,7 +601,9 @@ function itemFrom(
 	// A legacy approval without a render pin still needs an explicit review.
 	const decision =
 		saved?.decision === 'approved' &&
-		(!currentRender || saved.approvedRender !== currentRender || !APPROVAL_RESEARCH_STATUSES.has(saved.researchStatus))
+		(!currentRender ||
+			saved.approvedRender !== currentRender ||
+			!APPROVAL_RESEARCH_STATUSES.has(saved.researchStatus))
 			? 'pending'
 			: (saved?.decision ?? 'pending');
 	const dismissedFlags = saved?.dismissedFlags ?? [];
@@ -600,9 +638,7 @@ function itemFrom(
 	};
 }
 
-export function listBrandingReviews(
-	runtime: Record<string, unknown> = {}
-): BrandingReviewList {
+export function listBrandingReviews(runtime: Record<string, unknown> = {}): BrandingReviewList {
 	const mediaRoots = resolveMediaRoots(runtime);
 	const root = incomingRoot(mediaRoots);
 	const inventory = scanIncomingVideos(root, {
@@ -613,7 +649,7 @@ export function listBrandingReviews(
 	const store = brandingStore();
 	const rowBySha = new Map(store.list().map((row) => [row.sourceSha256, row]));
 	const rows = inventory.items.map((item) => rowBySha.get(item.sourceSha256) ?? null);
-	const keys = renderKeys(rows.filter((row): row is BrandingReviewRecord => row !== null));
+	const keys = renderKeyCandidates(rows.filter((row): row is BrandingReviewRecord => row !== null));
 	const outputs = reviewedOutputs(root, keys);
 	const items = inventory.items.map((item, index) =>
 		itemFrom(item, rows[index], outputs.get(item.sourceSha256))
@@ -764,13 +800,16 @@ export function saveBrandingReview(
 				? normalizeBrandingContentTags(normalizedInput.contentTags)
 				: (current?.contentTags ?? [])
 		};
-		const keys = renderKeys([candidate]);
+		const keys = renderKeyCandidates([candidate]);
 		const output = reviewedOutputs(incomingRoot(mediaRoots), keys, { forceLiveHash: true }).get(
 			normalizedInput.sourceSha256
 		);
 		if (!output || renderId(output) !== normalizedInput.reviewedRender) {
-			throw new BrandingReviewError('branding_preview_changed',
-				'The branded preview changed. Reload the label and review the current render before approving.', 409);
+			throw new BrandingReviewError(
+				'branding_preview_changed',
+				'The branded preview changed. Reload the label and review the current render before approving.',
+				409
+			);
 		}
 		approvedRender = normalizedInput.reviewedRender;
 	}
@@ -778,9 +817,9 @@ export function saveBrandingReview(
 	if (saved.handle.trim() && saved.reviewerName !== 'Auto-Pilot') {
 		// Sync single-handle curator edits to the per-creator registry; leave multi-handle
 		// collaboration attributions scoped to this video without polluting solo defaults.
-		const singleHandle = saved.handle.trim().match(
-			/^(X|IG|YT|TikTok|Suno|Udio):\s*@[A-Za-z0-9_.-]{1,40}$/u
-		);
+		const singleHandle = saved.handle
+			.trim()
+			.match(/^(X|IG|YT|TikTok|Suno|Udio):\s*@[A-Za-z0-9_.-]{1,40}$/u);
 		if (singleHandle) {
 			try {
 				upsertCreatorAttribution({
@@ -999,9 +1038,7 @@ export async function validateBrandingReviews(
 				item.label.title &&
 				label.title.trim().toLowerCase() !== item.label.title.trim().toLowerCase()
 			) {
-				conflictNotes.push(
-					`Title updated from intake "${item.label.title}" to "${label.title}".`
-				);
+				conflictNotes.push(`Title updated from intake "${item.label.title}" to "${label.title}".`);
 			}
 			if (
 				item.label.artist &&
@@ -1101,9 +1138,7 @@ export async function validateBrandingReviews(
 		// Research evidence belongs to the triple it was researched for. Never
 		// attach it to a row whose label differs from the validated one.
 		const sameTriple =
-			label.title === saved.title &&
-			label.artist === saved.artist &&
-			label.handle === saved.handle;
+			label.title === saved.title && label.artist === saved.artist && label.handle === saved.handle;
 		if (!sameTriple) return;
 		// Research-only CAS: a concurrent save between the read above and this
 		// write wins, and the advisory validation skips the row.
@@ -1231,12 +1266,23 @@ export function resolveWordmarkLogoPath(
 	const local = join(workstationStateDir(resolveDesktopIntakeRoot()), 'brand-watermark.png');
 	let path = explicit && existsSync(explicit) ? explicit : local;
 	// Only the paired production desk gets the packaged CH04 artwork.
-	if (!existsSync(path) && session?.plane === 'prod' && session.siteDid?.trim() &&
+	if (
+		!existsSync(path) &&
+		session?.plane === 'prod' &&
+		session.siteDid?.trim() &&
 		session.showrunnerDid?.trim() &&
-		session.showrunnerBaseUrl?.trim().replace(/\/$/u, '') === 'https://' + SOUNDROOM_SHOWRUNNER_HOST) {
+		session.showrunnerBaseUrl?.trim().replace(/\/$/u, '') === 'https://' + SOUNDROOM_SHOWRUNNER_HOST
+	) {
 		const runtimeRoot = runtimeEnv.MEDIA_STUDIO_RUNTIME_ROOT?.trim() || process.cwd();
 		const staticWordmark = join(runtimeRoot, 'static', 'assets', 'soundroom', 'wordmark.png');
-		const builtWordmark = join(runtimeRoot, 'build', 'client', 'assets', 'soundroom', 'wordmark.png');
+		const builtWordmark = join(
+			runtimeRoot,
+			'build',
+			'client',
+			'assets',
+			'soundroom',
+			'wordmark.png'
+		);
 		path = existsSync(staticWordmark) ? staticWordmark : builtWordmark;
 	}
 	return path;
@@ -1245,39 +1291,108 @@ export function resolveWordmarkLogoPath(
 function brandingContext() {
 	const session = readStoredDesktopSession();
 	const path = resolveWordmarkLogoPath(process.env, session);
-	return { session, watermark: existsSync(path) ? readFileSync(path) : null };
+	const font = resolveActiveBrandingFont();
+	const fontsById = new Map<string, BrandingFontEntry>(
+		listBrandingFonts().map((entry) => [entry.id, entry])
+	);
+	const videoFonts = readVideoBrandingFonts();
+	return {
+		session,
+		watermark: existsSync(path) ? readFileSync(path) : null,
+		font,
+		fontsById,
+		videoFonts
+	};
 }
 
-type RenderInput = Pick<BrandingReviewRecord,
-	'sourceSha256' | 'title' | 'artist' | 'handle' | 'platform' | 'template' | 'contentTags'>;
+type RenderInput = Pick<
+	BrandingReviewRecord,
+	'sourceSha256' | 'title' | 'artist' | 'handle' | 'platform' | 'template' | 'contentTags'
+>;
+
+function computeRowRenderKey(
+	row: RenderInput,
+	baseScope: {
+		plane: string | null;
+		showrunnerDid: string | null;
+		siteDid: string | null;
+		baseUrl: string | null;
+		watermarkSha256: string | null;
+	},
+	rowFont: BrandingFontEntry | null
+): string {
+	const scope = {
+		...baseScope,
+		...(rowFont && rowFont.id !== DEFAULT_BRANDING_FONT_ID ? { fontSha256: rowFont.sha256 } : {})
+	};
+	const preset = resolveEffectiveBrandingPreset(row);
+	const identity = {
+		sourceSha256: row.sourceSha256,
+		title: row.title,
+		artist: row.artist,
+		handle: row.handle,
+		platform: row.platform,
+		template: row.template,
+		contentTags: [...(row.contentTags ?? [])].sort(),
+		renderSpec:
+			preset === 'short-episodic' ? 'aimvs-short-episodic-v1' : 'aimvs-collection-standard-v3'
+	};
+	return createHash('sha256').update(JSON.stringify({ scope, identity })).digest('hex');
+}
 
 // A review decision changes authorization, never the pixels of an existing preview.
-function renderKeys(rows: RenderInput[], { session, watermark } = brandingContext()) {
-	const scope = {
+// Each video keeps the renderKey of the font it was rendered with (so switching the
+// global font picker for your next video never wipes out previously branded clips).
+function renderKeys(
+	rows: RenderInput[],
+	context = brandingContext(),
+	options: { forceActiveFont?: boolean } = {}
+) {
+	const { session, watermark, font, fontsById, videoFonts } = context;
+	const baseScope = {
 		plane: session?.plane ?? null,
 		showrunnerDid: session?.showrunnerDid ?? null,
 		siteDid: session?.siteDid ?? null,
 		baseUrl: session?.showrunnerBaseUrl?.trim() || process.env.SHOWRUNNER_BASE_URL?.trim() || null,
 		watermarkSha256: watermark ? createHash('sha256').update(watermark).digest('hex') : null
 	};
-	return new Map(rows.map((row) => {
-		const preset = resolveEffectiveBrandingPreset(row);
-		const identity = {
-			sourceSha256: row.sourceSha256,
-			title: row.title,
-			artist: row.artist,
-			handle: row.handle,
-			platform: row.platform,
-			template: row.template,
-			contentTags: [...(row.contentTags ?? [])].sort(),
-			renderSpec:
-				preset === 'short-episodic'
-					? 'aimvs-short-episodic-v1'
-					: 'aimvs-collection-standard-v3'
-		};
-		const key = createHash('sha256').update(JSON.stringify({ scope, identity })).digest('hex');
-		return [row.sourceSha256, key] as const;
-	}));
+	return new Map(
+		rows.map((row) => {
+			const pinnedId = options.forceActiveFont ? font?.id : videoFonts[row.sourceSha256];
+			const rowFont = pinnedId ? (fontsById.get(pinnedId) ?? null) : null;
+			return [row.sourceSha256, computeRowRenderKey(row, baseScope, rowFont)] as const;
+		})
+	);
+}
+
+function renderKeyCandidates(
+	rows: RenderInput[],
+	context = brandingContext()
+): Map<string, Set<string>> {
+	const { session, watermark, font, fontsById, videoFonts } = context;
+	const baseScope = {
+		plane: session?.plane ?? null,
+		showrunnerDid: session?.showrunnerDid ?? null,
+		siteDid: session?.siteDid ?? null,
+		baseUrl: session?.showrunnerBaseUrl?.trim() || process.env.SHOWRUNNER_BASE_URL?.trim() || null,
+		watermarkSha256: watermark ? createHash('sha256').update(watermark).digest('hex') : null
+	};
+	const out = new Map<string, Set<string>>();
+	for (const row of rows) {
+		const set = new Set<string>();
+		const pinnedId = videoFonts[row.sourceSha256];
+		if (pinnedId) {
+			const pinnedFont = fontsById.get(pinnedId) ?? null;
+			set.add(computeRowRenderKey(row, baseScope, pinnedFont));
+		} else {
+			// Backward compatibility for clips rendered before per-video font pinning:
+			// accept either the current active font or the default font render.
+			if (font) set.add(computeRowRenderKey(row, baseScope, font));
+			set.add(computeRowRenderKey(row, baseScope, null));
+		}
+		out.set(row.sourceSha256, set);
+	}
+	return out;
 }
 
 interface RenderOutput {
@@ -1360,7 +1475,9 @@ function matchesMaster(
 	const stat = lstatSync(file);
 	if (!stat.isFile() || stat.size === 0) return false;
 	ensureVerifiedMastersLoaded();
-	const stamp = [stat.dev, stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs, output.sha256].join(':');
+	const stamp = [stat.dev, stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs, output.sha256].join(
+		':'
+	);
 	if (!options.forceLiveHash && verifiedMasters.get(file) === stamp) return true;
 	if (sha256FileSync(file) !== output.sha256) return false;
 	if (verifiedMasters.size >= 4096) {
@@ -1375,10 +1492,13 @@ function matchesMaster(
 function completedOutputs(job: RebrandJob, dir: string, root: string) {
 	const outputs: RenderOutput[] = [];
 	if (job.status !== 'completed' && job.status !== 'running') return [];
-	if (job.outDir !== join(root, `_branded_curated_${job.id.slice(6)}`) ||
-		!lstatSync(job.outDir).isDirectory()) return [];
+	if (
+		job.outDir !== join(root, `_branded_curated_${job.id.slice(6)}`) ||
+		!lstatSync(job.outDir).isDirectory()
+	)
+		return [];
 	if (workerOutcome(job, dir, outputs)?.status !== 'completed') return [];
-	return outputs.filter(o => o.status === 'branded' || o.status === 'already_branded');
+	return outputs.filter((o) => o.status === 'branded' || o.status === 'already_branded');
 }
 
 function localStatSig(filePath: string): string {
@@ -1421,7 +1541,7 @@ function cachedCompletedJobOutputs(
 
 function reviewedOutputs(
 	root: string,
-	keys: Map<string, string>,
+	keys: Map<string, string | Set<string>>,
 	options: { forceLiveHash?: boolean } = {}
 ) {
 	const matches = new Map<string, RenderOutput>();
@@ -1436,8 +1556,15 @@ function reviewedOutputs(
 				const resolved = cachedCompletedJobOutputs(dir, root);
 				if (!resolved || resolved.outputs.length === 0) continue;
 				for (const output of resolved.outputs) {
-					if (!output.renderKey || keys.get(output.sourceSha256) !== output.renderKey ||
-						matches.has(output.sourceSha256)) continue;
+					if (!output.renderKey || matches.has(output.sourceSha256)) continue;
+					const expected = keys.get(output.sourceSha256);
+					const keyMatches =
+						typeof expected === 'string'
+							? expected === output.renderKey
+							: expected instanceof Set
+								? expected.has(output.renderKey)
+								: false;
+					if (!keyMatches) continue;
 					if (matchesMaster(output, resolved.outDir, options)) {
 						matches.set(output.sourceSha256, output);
 					}
@@ -1472,7 +1599,8 @@ function findReplayableRebrandJob(requestKey: string, intakeRoot: string): Rebra
 			if (live.status === 'failed' || live.status === 'completed_with_errors') continue;
 			if (live.status === 'completed') {
 				const outputs = completedOutputs(job, join(root, name), intakeRoot);
-				if (outputs.length !== job.itemCount || !outputs.every(o => matchesMaster(o, job.outDir))) continue;
+				if (outputs.length !== job.itemCount || !outputs.every((o) => matchesMaster(o, job.outDir)))
+					continue;
 			}
 			candidates.push(live);
 		} catch {
@@ -1514,7 +1642,11 @@ function workerRun(job: RebrandJob): string {
 
 // Inspect only local, regular files. Keep the parent's receipt intact and
 // never use elapsed time, counters alone or a persisted PID to infer exit.
-function workerOutcome(job: RebrandJob, dir: string, outputs?: RenderOutput[]): Partial<RebrandJob> | null {
+function workerOutcome(
+	job: RebrandJob,
+	dir: string,
+	outputs?: RenderOutput[]
+): Partial<RebrandJob> | null {
 	if ((!outputs && job.status !== 'running') || !job.manifestSha256) return null;
 	try {
 		const receipt = join(dir, 'worker-exit.json');
@@ -1850,9 +1982,17 @@ export function startRebrandJob(
 	// Snapshot once so a logo edit between replay lookup and worker startup
 	// cannot change the artwork rendered under this key.
 	const context = brandingContext();
-	const { watermark } = context;
-	const keys = renderKeys(validApproved, context);
-	const requestKey = createHash('sha256').update(JSON.stringify([...keys.values()].sort())).digest('hex');
+	const { watermark, font } = context;
+	if (font) {
+		setVideoBrandingFonts(
+			validApproved.map((row) => row.sourceSha256),
+			font.id
+		);
+	}
+	const keys = renderKeys(validApproved, context, { forceActiveFont: true });
+	const requestKey = createHash('sha256')
+		.update(JSON.stringify([...keys.values()].sort()))
+		.digest('hex');
 	const replay = findReplayableRebrandJob(requestKey, root);
 	if (replay) return replay;
 
@@ -1942,15 +2082,7 @@ export function startRebrandJob(
 	const useBundledWorker = Boolean(bundledWorker && existsSync(bundledWorker));
 	const childCommand = useBundledWorker ? process.execPath : 'pnpm';
 	const childArgs = useBundledWorker
-		? [
-				bundledWorker!,
-				'--manifest',
-				manifestPath,
-				'--out',
-				outDir,
-				'--results',
-				resultsPath
-			]
+		? [bundledWorker!, '--manifest', manifestPath, '--out', outDir, '--results', resultsPath]
 		: [
 				'exec',
 				'tsx',
@@ -1970,7 +2102,8 @@ export function startRebrandJob(
 		stdio: ['ignore', logFd, logFd],
 		env: {
 			...process.env,
-			SHOWRUNNER_WATERMARK_LOGO_PATH: watermarkPath
+			SHOWRUNNER_WATERMARK_LOGO_PATH: watermarkPath,
+			SHOWRUNNER_BRANDING_FONT_PATH: font?.filePath ?? ''
 		}
 	});
 	if (typeof child.pid === 'number') {

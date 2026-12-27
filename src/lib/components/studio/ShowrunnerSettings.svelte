@@ -6,6 +6,7 @@
 	import { WorkspaceHeader } from '$lib/components/shared';
 	import ProviderSettingsPanel from './ProviderSettingsPanel.svelte';
 	import StorageLocationsPanel from './StorageLocationsPanel.svelte';
+	import BrandingFontLibrary from './BrandingFontLibrary.svelte';
 	import type { DesktopShowrunnerConnection } from './auth/DesktopShowrunnerConnectModal.svelte';
 	import type {
 		AgentBackendPatch,
@@ -761,6 +762,22 @@
 							</button>
 						{/if}
 					</div>
+				</section>
+
+				<!-- Broadcast Typography / Custom Font Library -->
+				<section class="settings-card" data-oaei-target="settings-branding-fonts">
+					<div class="card-header">
+						<div>
+							<h2 class="card-title">Broadcast fonts library</h2>
+							<p class="card-desc">
+								Drag and drop custom <code>.ttf</code>, <code>.otf</code>, or <code>.zip</code> font
+								packs to use on Brand &amp; Label broadcast overlays. Also accessible directly from
+								the
+								<strong>Fonts</strong> button on Brand &amp; Label.
+							</p>
+						</div>
+					</div>
+					<BrandingFontLibrary />
 				</section>
 
 				<!-- OCME Registry & W3C Split Sheets -->

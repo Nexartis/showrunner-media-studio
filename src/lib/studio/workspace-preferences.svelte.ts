@@ -107,7 +107,7 @@ export function presetCompilerDefaults(preset: UiDensityPreset): CompilerLayoutP
 			return {
 				monitorMode: 'standard',
 				monitorHeight: DEFAULT_COMPACT_MONITOR_HEIGHT,
-				orderView: 'list',
+				orderView: 'strip',
 				timelineZoom: DEFAULT_TIMELINE_ZOOM,
 				scrubberOpen: false,
 				nightOpen: false,
@@ -138,7 +138,7 @@ export function presetCompilerDefaults(preset: UiDensityPreset): CompilerLayoutP
 			return {
 				monitorMode: 'standard',
 				monitorHeight: DEFAULT_STUDIO_MONITOR_HEIGHT,
-				orderView: 'list',
+				orderView: 'strip',
 				timelineZoom: DEFAULT_TIMELINE_ZOOM,
 				scrubberOpen: false,
 				nightOpen: false,
