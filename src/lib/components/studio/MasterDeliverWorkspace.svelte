@@ -560,6 +560,39 @@
 		}
 	});
 
+	async function publishWheelToShowrunnerOnly(comp: CompPlanSummary) {
+		if (!plan || !comp.plan || loading || publishingCompId) return;
+		const record = currentBroadcastRecord(comp);
+		if (isPublishActive(record)) return;
+		publishingCompId = comp.compId;
+		statusMessage = `Uploading ${comp.title || comp.name} to your Showrunner playlists…`;
+		try {
+			const res = await showCompilerApi.publishToBroadcast({
+				compId: comp.compId,
+				revision: plan.revision,
+				expectedDigest: comp.plan?.digest,
+				channelId: null,
+				channelName: null,
+				publishToBroadcaster: false,
+				syncBrandedLibrary: false
+			});
+			if (!res.ok) {
+				statusMessage = res.data.message ?? res.data.error ?? 'Showrunner upload could not start.';
+				return;
+			}
+			if (res.data.package) {
+				deliveries = { ...deliveries, [comp.compId]: res.data.package };
+			}
+			if (res.data.record) {
+				broadcastRecords = { ...broadcastRecords, [comp.compId]: res.data.record };
+				statusMessage = `Uploading ${comp.title || comp.name} to your Showrunner — ${res.data.record.message || formatBroadcastPhase(res.data.record.phase)}`;
+			}
+			ensureBroadcastPolling();
+		} finally {
+			publishingCompId = null;
+		}
+	}
+
 	async function publishWheel(comp: CompPlanSummary) {
 		if (!plan || !comp.plan || loading || publishingCompId) return;
 		const record = currentBroadcastRecord(comp);
@@ -1380,6 +1413,18 @@
 							void publishWheel(comp);
 						}}
 					>
+						{#if isMastered && !activePublish}
+							<div class="showrunner-only-row">
+								<button
+									type="button"
+									class="btn-ghost"
+									disabled={loading || Boolean(publishingCompId) || Boolean(attachingCompId)}
+									onclick={() => void publishWheelToShowrunnerOnly(comp)}
+								>
+									Upload to Showrunner Only (Playlists)
+								</button>
+							</div>
+						{/if}
 						{#if isMastered && !isLive && broadcastChannels.length > 0}
 							<div class="bcast-channel-row">
 								<label for={`bcast-ch-${comp.compId}`}>Channel</label>
@@ -1799,6 +1844,11 @@
 		margin-bottom: 0.45rem;
 		font-size: var(--text-2xs);
 		color: var(--color-text-muted);
+	}
+	.showrunner-only-row {
+		display: flex;
+		align-items: center;
+		margin-bottom: 0.5rem;
 	}
 	.bcast-channel-name {
 		color: var(--color-text-secondary);

@@ -116,6 +116,36 @@
 	let masterTarget = $state<'broadcast' | 'publication'>('broadcast');
 	let selectedChannelId = $state('');
 	let autoPublishToChannel = $state(false);
+	let queueNowMs = $state(Date.now());
+
+	// Auto-poll Render Queue and tick elapsed clock while any render job is actively running
+	$effect(() => {
+		if (modal?.kind !== 'queue') return;
+		const hasRunning = modal.jobs.some((j) => j.status === 'running');
+		if (!hasRunning) return;
+		queueNowMs = Date.now();
+		const tickClock = setInterval(() => {
+			queueNowMs = Date.now();
+		}, 1000);
+		const pollQueue = setInterval(() => {
+			void onRefreshQueue();
+		}, 1800);
+		return () => {
+			clearInterval(tickClock);
+			clearInterval(pollQueue);
+		};
+	});
+
+	function formatElapsed(startedIso: string | undefined, nowMs: number): string {
+		if (!startedIso) return 'processing…';
+		const started = Date.parse(startedIso);
+		if (!Number.isFinite(started)) return 'processing…';
+		const secs = Math.max(0, Math.floor((nowMs - started) / 1000));
+		if (secs < 60) return `${secs}s elapsed`;
+		const mins = Math.floor(secs / 60);
+		const rem = secs % 60;
+		return `${mins}m ${String(rem).padStart(2, '0')}s elapsed`;
+	}
 
 	/** Only physical impossibility blocks a render — editorial/programming findings are advisory only. */
 	function isCompRenderBlocked(compId: string): string | null {
@@ -568,13 +598,31 @@
 					{:else}
 						<ul class="queue-list">
 							{#each modal.jobs as job (job.log)}
-								<li class="queue-row">
+								<li class="queue-row" class:is-running={job.status === 'running'}>
 									<div class="queue-info">
-										<strong>{job.comps.map((id) => compLabel(id)).join(', ')}</strong>
-										<span class="badge" data-status={job.status}>{job.status}</span>
-										<span class="badge">{job.purpose ?? 'broadcast'}</span>
-										<div class="meta-line">{formatQueueTime(job.at)}</div>
-										{#if job.detail}<div class="detail-line">{job.detail}</div>{/if}
+										<div class="queue-head-line">
+											{#if job.status === 'running'}
+												<span class="processing-dot" aria-hidden="true"></span>
+											{/if}
+											<strong>{job.comps.map((id) => compLabel(id)).join(', ')}</strong>
+											<span class="badge" data-status={job.status}>
+												{job.status === 'running' ? 'Rendering…' : job.status}
+											</span>
+											<span class="badge">{job.purpose ?? 'broadcast'}</span>
+										</div>
+										<div class="meta-line">
+											{formatQueueTime(job.at)}{#if job.status === 'running'} · {formatElapsed(job.at, queueNowMs)}{/if}
+										</div>
+										{#if job.status === 'running'}
+											<div class="queue-progress-track" role="progressbar" aria-label="Render in progress">
+												<div class="queue-progress-indeterminate"></div>
+											</div>
+											<div class="detail-line">
+												{job.detail || 'Stitching clips, normalizing broadcast loudness (−23 LUFS), and writing master MP4…'}
+											</div>
+										{:else if job.detail}
+											<div class="detail-line">{job.detail}</div>
+										{/if}
 									</div>
 									<div class="row-actions">
 										{#if job.status === 'complete'}
@@ -743,7 +791,11 @@
 											});
 										}}
 									>
-										{pubMatchesMaster && pubRec?.playlistId ? 'Re-sync / Upload Wheel' : 'Register, Upload & Send to Broadcaster'}
+										{pubMatchesMaster && pubRec?.playlistId
+											? 'Re-sync / Upload Wheel'
+											: autoPublishToChannel
+												? 'Register, Upload & Send to Broadcaster'
+												: 'Upload to Showrunner'}
 									</button>
 								{/if}
 								{#if pubMatchesMaster && pubRec?.playlistId && onRefreshBroadcastStatus}
@@ -1028,6 +1080,63 @@
 		background: var(--color-surface-raised);
 		border: 1px solid var(--color-border-subtle);
 		border-radius: var(--radius-sm);
+	}
+	.queue-row.is-running {
+		border-color: var(--color-accent-interactive-border);
+	}
+	.queue-info {
+		flex: 1;
+		min-width: 0;
+	}
+	.queue-head-line {
+		display: flex;
+		align-items: center;
+		flex-wrap: wrap;
+		gap: 0.4rem;
+	}
+	.processing-dot {
+		width: 8px;
+		height: 8px;
+		border-radius: 999px;
+		background: var(--color-accent-interactive);
+		box-shadow: 0 0 8px var(--color-accent-interactive);
+		animation: queue-pulse 1.2s ease-in-out infinite;
+		flex-shrink: 0;
+	}
+	.queue-progress-track {
+		position: relative;
+		width: 100%;
+		height: 5px;
+		margin: 0.45rem 0 0.3rem;
+		border-radius: 999px;
+		background: var(--color-surface-inset);
+		overflow: hidden;
+	}
+	.queue-progress-indeterminate {
+		position: absolute;
+		inset: 0 auto 0 0;
+		width: 38%;
+		border-radius: 999px;
+		background: var(--color-accent-interactive);
+		animation: queue-sweep 1.35s ease-in-out infinite;
+	}
+	@keyframes queue-pulse {
+		0%, 100% {
+			opacity: 1;
+			transform: scale(1);
+		}
+		50% {
+			opacity: 0.45;
+			transform: scale(0.85);
+		}
+	}
+	@keyframes queue-sweep {
+		0% {
+			transform: translateX(-110%);
+		}
+		100% {
+			transform: translateX(300%);
+		}
 	}
 	.track-list code {
 		word-break: break-all;
