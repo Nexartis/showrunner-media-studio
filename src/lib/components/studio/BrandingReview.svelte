@@ -6,6 +6,7 @@
 	import { Button } from '$lib/components/ui';
 	import { VideoScrubOverlay, WorkspaceHeader } from '$lib/components/shared';
 	import StudioIcon from '$lib/components/ui/StudioIcon.svelte';
+	import BrandingFontLibrary, { type BrandingFontItem } from './BrandingFontLibrary.svelte';
 	import type {
 		BrandingContentTag,
 		BrandingContextFlag,
@@ -266,6 +267,7 @@
 	let search = $state('');
 	let selectedSha = $state('');
 	let selected = new SvelteSet<string>();
+	let failedQueueThumbs = $state<Record<string, true>>({});
 
 	let analyzing = $state(false);
 	let validating = $state(false);
@@ -332,6 +334,80 @@
 		sampleTitles: string[];
 	}
 	let creatorsDrawerOpen = $state(false);
+	let fontsDrawerOpen = $state(false);
+	let activeFontName = $state<string | null>(null);
+	let activeFontId = $state<string | null>(null);
+	let availableFonts = $state<BrandingFontItem[]>([]);
+	let loadedInlineFontFamilies = $state<Record<string, string>>({});
+	let fontSelectBusy = $state(false);
+
+	const activeInlineFontFamily = $derived(
+		activeFontId ? loadedInlineFontFamilies[activeFontId] ?? null : null
+	);
+
+	async function ensureInlineFontFace(font: BrandingFontItem): Promise<void> {
+		if (typeof window === 'undefined' || typeof FontFace === 'undefined') return;
+		if (loadedInlineFontFamilies[font.id]) return;
+		const family = `sr-inline-font-${font.sha256.slice(0, 12)}`;
+		try {
+			const face = new FontFace(family, `url("${font.url}")`);
+			const loaded = await face.load();
+			document.fonts.add(loaded);
+			loadedInlineFontFamilies = { ...loadedInlineFontFamilies, [font.id]: family };
+		} catch {
+			// Fall back to system sans
+		}
+	}
+
+	async function loadInlineFonts(): Promise<void> {
+		try {
+			const res = await fetch('/api/local/branding/fonts', {
+				headers: { accept: 'application/json' }
+			});
+			const data = (await res.json()) as {
+				ok?: boolean;
+				activeFontId?: string | null;
+				activeFontName?: string | null;
+				fonts?: BrandingFontItem[];
+			};
+			if (!res.ok || !data.ok) return;
+			availableFonts = Array.isArray(data.fonts) ? data.fonts : [];
+			activeFontId = data.activeFontId ?? null;
+			activeFontName = data.activeFontName ?? null;
+			const activeEntry = availableFonts.find((f) => f.id === activeFontId);
+			if (activeEntry) void ensureInlineFontFace(activeEntry);
+		} catch {
+			// Ignore if local control plane unavailable
+		}
+	}
+
+	async function selectInlineFont(fontId: string): Promise<void> {
+		if (!fontId || fontId === activeFontId || fontSelectBusy) return;
+		fontSelectBusy = true;
+		try {
+			const res = await fetch('/api/local/branding/fonts', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({ action: 'select', fontId })
+			});
+			const data = (await res.json()) as {
+				ok?: boolean;
+				activeFontId?: string | null;
+				activeFontName?: string | null;
+				fonts?: BrandingFontItem[];
+			};
+			if (!res.ok || !data.ok) return;
+			if (Array.isArray(data.fonts)) availableFonts = data.fonts;
+			activeFontId = data.activeFontId ?? fontId;
+			activeFontName = data.activeFontName ?? activeFontName;
+			const entry = availableFonts.find((f) => f.id === activeFontId);
+			if (entry) void ensureInlineFontFace(entry);
+			void load();
+			showToast(`Font set to ${activeFontName ?? 'selected font'} — click Save & Re-render to burn it in.`);
+		} finally {
+			fontSelectBusy = false;
+		}
+	}
 	let creatorsDirectory = $state<CreatorDirEntry[]>([]);
 	let creatorSearch = $state('');
 	let creatorMissingOnly = $state(false);
@@ -827,8 +903,13 @@
 		if (!ok) return;
 		flashSeekPulse(decision === 'approved' ? 'Approved' : 'Held');
 		if (decision === 'approved') {
+			void fetch('/api/local/show-compiler/sync-local', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: '{}'
+			}).catch(() => {});
 			showToast(
-				`Approved "${item.label.title}" — moved out of active review & queued for Showrunner Branded Library.`
+				`Approved "${item.label.title}" — synced to Show Compiler.`
 			);
 		} else {
 			showToast(`Moved "${item.label.title}" to Held.`);
@@ -967,9 +1048,10 @@
 				(event.target as HTMLElement).blur();
 				return;
 			}
-			if (creatorsDrawerOpen || autopilotDrawerOpen || signalDrawerOpen) {
+			if (creatorsDrawerOpen || fontsDrawerOpen || autopilotDrawerOpen || signalDrawerOpen) {
 				event.preventDefault();
 				creatorsDrawerOpen = false;
+				fontsDrawerOpen = false;
 				autopilotDrawerOpen = false;
 				signalDrawerOpen = false;
 				return;
@@ -1108,6 +1190,7 @@
 			storageReconnecting = false;
 			storageRetryAttempt = 0;
 			void load();
+		void loadInlineFonts();
 		}
 	}
 
@@ -1121,6 +1204,7 @@
 			new CustomEvent('agent-os:station-ready', { detail: { station: 'branding' } })
 		);
 		void load();
+		void loadInlineFonts();
 		void loadAutopilot();
 		void loadSignalHealth();
 		autopilotPollTimer = setInterval(() => {
@@ -1181,6 +1265,7 @@
 			if (data.diskUsage) autopilotDiskUsage = data.diskUsage;
 			if (silent && data.stats.videosBranded > prevBranded && dirtyRows.length === 0) {
 				void load();
+		void loadInlineFonts();
 			}
 		} catch {
 			// Ignore transient poll read failures
@@ -1577,6 +1662,7 @@
 		storageRetryTimer = setTimeout(() => {
 			storageRetryTimer = null;
 			void load();
+		void loadInlineFonts();
 		}, delay);
 	}
 
@@ -1882,7 +1968,12 @@
 				message?: string;
 				saved?: Partial<BrandingSavedRecord>;
 			};
-			if (!response.ok || !data.ok) throw new Error(data.message ?? 'Label save refused');
+			if (!response.ok || !data.ok) {
+				if (response.status === 409 || /reload|changed|stale/iu.test(data.message ?? '')) {
+					void load();
+				}
+				throw new Error(data.message ?? 'Label save refused');
+			}
 			const saved = data.saved ?? {};
 			let nextBaselineSig: string | null = null;
 			let stillDirty = false;
@@ -2143,16 +2234,29 @@
 	async function rebrand(): Promise<void> {
 		error = '';
 		try {
+			const hasSelection = selected.size > 0;
 			const response = await fetch('/api/branding/rebrand', {
 				method: 'POST',
 				headers: { 'content-type': 'application/json' },
-				body: JSON.stringify({ sourceShas: selected.size ? [...selected] : undefined })
+				body: JSON.stringify(
+					hasSelection
+						? {
+								sourceShas: [...selected],
+								includePending: true,
+								includeNeedsCorrection: true
+							}
+						: {}
+				)
 			});
 			const data = await response.json();
 			if (!response.ok || !data.ok) throw new Error(data.message ?? 'Re-brand refused');
 			job = data.job;
 			pollJob();
-			showToast('Re-brand job started.');
+			showToast(
+				hasSelection
+					? `Re-brand job started for ${selected.size} selected video(s).`
+					: 'Re-brand job started.'
+			);
 		} catch (cause) {
 			error = cause instanceof Error ? cause.message : String(cause);
 		}
@@ -2205,7 +2309,7 @@
 				if (job?.status === 'completed') {
 					mediaVersion += 1;
 					previewVariant = 'branded';
-					if (dirtyRows.length === 0) void load();
+					void load();
 					showToast('Render complete — preview updated.');
 				}
 			}
@@ -2272,6 +2376,27 @@
 			<button
 				type="button"
 				class="wh-btn"
+				class:active={fontsDrawerOpen}
+				data-oaei-target="fonts-pill"
+				aria-expanded={fontsDrawerOpen}
+				onclick={() => {
+					headerMenuOpen = false;
+					fontsDrawerOpen = !fontsDrawerOpen;
+					if (fontsDrawerOpen) {
+						creatorsDrawerOpen = false;
+						autopilotDrawerOpen = false;
+						signalDrawerOpen = false;
+					}
+				}}
+				title={activeFontName
+					? `Active broadcast font: ${activeFontName}. Click to pick or drop custom .ttf/.otf/.zip fonts.`
+					: 'Choose or install custom broadcast overlay fonts (.ttf, .otf, .zip)'}
+			>
+				<span>{activeFontName ? `Fonts · ${activeFontName.replace(' (Default)', '')}` : 'Fonts'}</span>
+			</button>
+			<button
+				type="button"
+				class="wh-btn"
 				class:active={creatorsDrawerOpen}
 				data-oaei-target="handles-pill"
 				aria-expanded={creatorsDrawerOpen}
@@ -2279,6 +2404,7 @@
 					headerMenuOpen = false;
 					creatorsDrawerOpen = !creatorsDrawerOpen;
 					if (creatorsDrawerOpen) {
+						fontsDrawerOpen = false;
 						autopilotDrawerOpen = false;
 						signalDrawerOpen = false;
 						void loadCreatorDirectory();
@@ -2294,7 +2420,7 @@
 				class="wh-btn"
 				data-oaei-target="branding-rebrand-btn"
 				onclick={() => void rebrand()}
-				disabled={validating || !approvedRealCount}
+				disabled={validating || (!selected.size && !approvedRealCount)}
 			>
 				{rebrandLabel}
 			</button>
@@ -2568,6 +2694,63 @@
 					{/if}
 				</div>
 			{/if}
+		</div>
+	{/if}
+
+	{#if fontsDrawerOpen}
+		<div
+			class="creators-slideover-backdrop"
+			role="presentation"
+			onclick={() => (fontsDrawerOpen = false)}
+		></div>
+		<div
+			class="creators-slideover fonts-slideover"
+			role="dialog"
+			aria-modal="false"
+			aria-label="Broadcast Fonts Library"
+			data-oaei-drawer-open="true"
+		>
+			<header class="creators-slideover-head">
+				<div>
+					<strong>Broadcast Fonts</strong>
+					<span class="creators-slideover-sub">
+						Drop .ttf, .otf, or .zip font files — click any font to preview and burn into overlays
+					</span>
+				</div>
+				<button
+					type="button"
+					class="btn-mini"
+					aria-label="Close Broadcast Fonts"
+					onclick={() => (fontsDrawerOpen = false)}
+				>
+					Close
+				</button>
+			</header>
+			<div class="fonts-slideover-body">
+				<BrandingFontLibrary
+					sampleTitle={selectedItem?.label.title || 'Solo Vibe'}
+					sampleArtist={selectedItem?.label.artist || 'A Dark Orchestra'}
+					sampleHandle={selectedItem?.label.handle || 'X: @juschadneo'}
+					onFontChanged={(f) => {
+						const changed = f.id !== activeFontId;
+						activeFontName = f.name;
+						activeFontId = f.id;
+						void loadInlineFonts();
+						if (changed) void load();
+					}}
+					onRerenderCurrent={selectedItem
+						? () => {
+								const target = selectedItem;
+								fontsDrawerOpen = false;
+								if (target) void saveAndRerender(target);
+							}
+						: null}
+					rerendering={Boolean(
+						selectedItem &&
+							(rerenderingSha === selectedItem.sourceSha256 || job?.status === 'running')
+					)}
+				/>
+			</div>
 		</div>
 	{/if}
 
@@ -3274,6 +3457,66 @@
 									<option value="held">Held</option>
 								</select>
 							</label>
+							<label class="field">
+								<span class="field-head">
+									<span>Broadcast Font</span>
+									<button
+										type="button"
+										class="link-btn"
+										onclick={() => {
+											fontsDrawerOpen = true;
+											creatorsDrawerOpen = false;
+											autopilotDrawerOpen = false;
+											signalDrawerOpen = false;
+										}}
+									>
+										+ Add / Drop fonts
+									</button>
+								</span>
+								<select
+									aria-label="Broadcast overlay font"
+									value={activeFontId ?? ''}
+									disabled={fontSelectBusy || availableFonts.length === 0}
+									onchange={(event) => void selectInlineFont(event.currentTarget.value)}
+								>
+									{#if availableFonts.some((f) => f.source === 'custom')}
+										<optgroup label="Your Custom Fonts">
+											{#each availableFonts.filter((f) => f.source === 'custom') as f (f.id)}
+												<option value={f.id}>{f.name}</option>
+											{/each}
+										</optgroup>
+									{/if}
+									<optgroup label="Studio Fonts">
+										{#each availableFonts.filter((f) => f.source === 'bundled') as f (f.id)}
+											<option value={f.id}>{f.name}</option>
+										{/each}
+									</optgroup>
+								</select>
+							</label>
+							<div class="field">
+								<span class="field-head">
+									<span>Lower-Third Font Preview</span>
+									<span class="preview-font-label">
+										{activeFontName ? activeFontName.replace(' (Default)', '') : 'Poppins Medium'}
+									</span>
+								</span>
+								<div
+									class="inline-font-preview"
+									style:font-family={activeInlineFontFamily
+										? `"${activeInlineFontFamily}", sans-serif`
+										: undefined}
+								>
+									<span class="inline-preview-title">
+										{selectedItem.label.title || 'Untitled Track'}
+									</span>
+									<span class="inline-preview-artist">
+										{selectedItem.label.artist || 'Artist / Creator'}
+									</span>
+									<span class="inline-preview-handle">
+										{selectedItem.label.handle || 'X: @handle'}
+									</span>
+								</div>
+							</div>
 						</div>
 
 						<div class="editor-footer">
@@ -3647,6 +3890,31 @@
 								onclick={(event) => event.stopPropagation()}
 								onchange={() => toggleSelected(item.sourceSha256)}
 							/>
+							<button
+								type="button"
+								class="row-thumb-btn"
+								aria-label={`Preview ${item.label.title}`}
+								onclick={() => selectItem(item, 'queue')}
+							>
+								{#if item.filePath && !failedQueueThumbs[item.filePath]}
+									<img
+										src={`/api/local/intake/thumbnail?path=${encodeURIComponent(item.filePath)}&v=2`}
+										alt={item.label.title}
+										class="row-thumb"
+										loading="lazy"
+										decoding="async"
+										onerror={() => {
+											if (item.filePath) {
+												failedQueueThumbs = { ...failedQueueThumbs, [item.filePath]: true };
+											}
+										}}
+									/>
+								{:else}
+									<span class="row-thumb-fallback" aria-hidden="true">
+										<StudioIcon name="play" size={12} />
+									</span>
+								{/if}
+							</button>
 							<button type="button" class="row-main" onclick={() => selectItem(item, 'queue')}>
 								<div class="row-top">
 									<strong class="row-title" title={item.label.title}>{item.label.title}</strong>
@@ -4530,16 +4798,41 @@
 	}
 	.queue-row {
 		display: grid;
-		grid-template-columns: auto minmax(0, 1fr) auto;
+		grid-template-columns: auto 64px minmax(0, 1fr) auto;
 		align-items: center;
-		gap: 0.45rem;
-		padding: 0.5rem 0.55rem;
+		gap: 0.5rem;
+		padding: 0.45rem 0.5rem;
 		border-radius: var(--radius-md);
 		border: 1px solid transparent;
 		background: var(--color-surface-raised);
 		transition:
 			border-color 120ms ease,
 			background 120ms ease;
+	}
+	.row-thumb-btn {
+		width: 64px;
+		height: 44px;
+		border-radius: 6px;
+		overflow: hidden;
+		border: none;
+		padding: 0;
+		background: #0d0e12;
+		cursor: pointer;
+		display: grid;
+		place-items: center;
+		flex-shrink: 0;
+	}
+	.row-thumb {
+		width: 100%;
+		height: 100%;
+		object-fit: cover;
+		display: block;
+	}
+	.row-thumb-fallback {
+		color: var(--color-text-muted);
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
 	}
 	.queue-row:hover {
 		border-color: var(--color-border-subtle);
@@ -4859,6 +5152,57 @@
 		text-align: center;
 		font-size: var(--text-xs);
 		color: var(--color-text-muted);
+	}
+	.fonts-slideover {
+		width: min(620px, 92vw);
+	}
+	.fonts-slideover-body {
+		padding: var(--space-4);
+		overflow-y: auto;
+		min-height: 0;
+		flex: 1;
+	}
+	.preview-font-label {
+		font-size: 10px;
+		color: var(--color-text-muted);
+		font-weight: 500;
+	}
+	.inline-font-preview {
+		display: flex;
+		flex-direction: column;
+		justify-content: center;
+		gap: 1px;
+		padding: 8px 12px;
+		min-height: 62px;
+		border-radius: var(--radius-md);
+		border: 1px solid var(--color-border-subtle);
+		background: linear-gradient(135deg, #0b0c10 0%, #141720 100%);
+		color: #ffffff;
+		overflow: hidden;
+	}
+	.inline-preview-title {
+		font-size: 16px;
+		line-height: 1.2;
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		text-shadow: 0 1px 6px rgba(0, 0, 0, 0.75);
+	}
+	.inline-preview-artist {
+		font-size: 12px;
+		line-height: 1.2;
+		color: rgba(255, 255, 255, 0.88);
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+	.inline-preview-handle {
+		font-size: 11px;
+		line-height: 1.2;
+		color: rgba(255, 255, 255, 0.72);
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
 	}
 	@media (max-width: 1080px) {
 		.studio-grid {

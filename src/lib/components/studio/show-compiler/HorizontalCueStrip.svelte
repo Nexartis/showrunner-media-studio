@@ -104,6 +104,15 @@
 	let panStartX = 0;
 	let panStartScroll = 0;
 	let openTransitionPopover = $state<{ index: number; x: number; y: number } | null>(null);
+	let failedStripThumbs = $state<Record<string, true>>({});
+
+	function stripThumbPath(item: CatalogItem | undefined): string | null {
+		if (!item) return null;
+		const withOrig = item as CatalogItem & { originalPath?: string };
+		const candidate = withOrig.originalPath?.trim() || item.path?.trim() || '';
+		if (!candidate || failedStripThumbs[candidate]) return null;
+		return candidate;
+	}
 
 	function cardWidthPx(item: CatalogItem | undefined, cue: CompItemRef): number {
 		const dur = Math.max(12, item?.durationSeconds ?? (cue.kind === 'bumper' ? 18 : 195));
@@ -277,6 +286,7 @@
 			{@const durSec = Math.max(1, item?.durationSeconds ?? 0)}
 			{@const playPct = isActive && durSec > 0 ? Math.max(0, Math.min(100, (playerCurrentTime / durSec) * 100)) : 0}
 			{@const widthPx = cardWidthPx(item, cue)}
+			{@const thumbPath = stripThumbPath(item)}
 
 			<!-- Clip / Bumper Card + Ruler Tick -->
 			<div
@@ -293,6 +303,7 @@
 				<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 				<article
 					class="strip-card"
+					class:has-thumb={Boolean(thumbPath)}
 					class:active={isActive}
 					class:bumper={cue.kind === 'bumper'}
 					class:is-dragging={draggingIdx === index}
@@ -336,6 +347,20 @@
 						onOpenMetadata(cue.id);
 					}}
 				>
+					{#if thumbPath}
+						<img
+							src={`/api/local/intake/thumbnail?path=${encodeURIComponent(thumbPath)}&v=2`}
+							alt=""
+							class="strip-thumb"
+							loading="lazy"
+							decoding="async"
+							draggable="false"
+							onerror={() => {
+								failedStripThumbs = { ...failedStripThumbs, [thumbPath]: true };
+							}}
+						/>
+						<div class="strip-thumb-scrim" aria-hidden="true"></div>
+					{/if}
 					<div class="card-top">
 						<span class="card-index">#{index + 1}</span>
 						{#if safety === 'clear' || safety === 'needs_review' || safety === 'blocked'}
@@ -660,10 +685,57 @@
 
 	.card-top {
 		position: relative;
+		z-index: 2;
 		display: flex;
 		align-items: center;
 		gap: 0.35rem;
 		min-height: 20px;
+	}
+
+	.strip-thumb {
+		position: absolute;
+		inset: 0;
+		width: 100%;
+		height: 100%;
+		object-fit: cover;
+		pointer-events: none;
+		z-index: 0;
+		opacity: 0.72;
+		transition:
+			opacity var(--duration-fast) var(--ease-standard),
+			transform 260ms ease;
+	}
+
+	.strip-card:hover .strip-thumb,
+	.strip-card.active .strip-thumb {
+		opacity: 0.88;
+		transform: scale(1.03);
+	}
+
+	.strip-thumb-scrim {
+		position: absolute;
+		inset: 0;
+		z-index: 1;
+		pointer-events: none;
+		background: linear-gradient(
+			180deg,
+			rgba(8, 10, 14, 0.72) 0%,
+			rgba(8, 10, 14, 0.42) 45%,
+			rgba(8, 10, 14, 0.82) 100%
+		);
+	}
+
+	.strip-card.has-thumb .card-body,
+	.strip-card.has-thumb .card-foot {
+		position: relative;
+		z-index: 2;
+	}
+
+	.strip-card.has-thumb .card-title,
+	.strip-card.has-thumb .card-artist,
+	.strip-card.has-thumb .card-dur,
+	.strip-card.has-thumb .card-index {
+		text-shadow: 0 1px 6px rgba(0, 0, 0, 0.85);
 	}
 
 	.card-index {

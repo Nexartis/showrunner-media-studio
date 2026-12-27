@@ -23,6 +23,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:pat
 import { tmpdir } from 'node:os';
 
 import { parseSourceRoots } from './local-sqlite/source-roots.ts';
+import { resolveDesktopIntakeRoot } from './local-showrunner-session.ts';
 import { getEnabledStorageLocationsForRole } from './storage-locations.ts';
 
 export const ARTIFACT_ROOT_ENV = 'MEDIA_STUDIO_ARTIFACT_ROOT';
@@ -120,8 +121,10 @@ export function resolveMediaRoots(runtime: Record<string, unknown> = {}): MediaR
 		typeof configuredRaw === 'string' ? configuredRaw : undefined
 	);
 
+	const desktopIntakeRoot = resolveDesktopIntakeRoot();
 	const roots = new Set<string>([
 		...configured,
+		desktopIntakeRoot,
 		artifactRoot,
 		resolve(process.cwd(), 'static'),
 		resolve(process.cwd(), 'showrunner-uploads'),

@@ -204,7 +204,7 @@
 		height: var(--shell-topbar-height, 44px);
 		min-height: var(--shell-topbar-height, 44px);
 		padding: 0 var(--space-4);
-		background: var(--color-surface-sunken);
+		background: var(--color-surface-bg);
 		border-bottom: 1px solid var(--color-border-subtle);
 		flex-shrink: 0;
 		z-index: var(--z-chrome);

@@ -74,7 +74,7 @@
 
 <style>
 	.kpi-command-strip {
-		background: var(--color-surface-card);
+		background: transparent;
 		border-bottom: 1px solid var(--color-border-subtle);
 		padding: var(--space-2) var(--space-5);
 		flex-shrink: 0;
@@ -100,9 +100,9 @@
 		display: inline-flex;
 		align-items: baseline;
 		gap: var(--space-2);
-		padding: var(--space-1) var(--space-3);
-		background: var(--color-surface-raised);
-		border: 1px solid var(--color-border-subtle);
+		padding: 3px var(--space-2);
+		background: transparent;
+		border: 1px solid transparent;
 		border-radius: var(--radius-md);
 	}
 

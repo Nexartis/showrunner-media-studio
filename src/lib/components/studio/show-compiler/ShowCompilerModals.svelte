@@ -115,7 +115,7 @@
 	let audioMaster = $state(true);
 	let masterTarget = $state<'broadcast' | 'publication'>('broadcast');
 	let selectedChannelId = $state('');
-	let autoPublishToChannel = $state(true);
+	let autoPublishToChannel = $state(false);
 
 	/** Only physical impossibility blocks a render — editorial/programming findings are advisory only. */
 	function isCompRenderBlocked(compId: string): string | null {

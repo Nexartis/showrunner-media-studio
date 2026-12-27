@@ -520,6 +520,14 @@
 	// Selected Item for Detail / Preview
 	let selectedContent = $state<ShowrunnerContentItem | null>(null);
 	let showPreviewModal = $state(false);
+	const resolvedSelectedContent = $derived.by(() => {
+		if (!selectedContent) return null;
+		if (selectedContent.sourceFilePath) return selectedContent;
+		const dlJob = downloadJobsByDid.get(selectedContent.contentDid);
+		return dlJob?.localPath
+			? { ...selectedContent, sourceFilePath: dlJob.localPath }
+			: selectedContent;
+	});
 
 	// Ingest state
 	let ingestTitle = $state('');
@@ -942,7 +950,7 @@
 	{/if}
 
 	<section class="tab-viewport" aria-label="Showrunner workspace">
-		{#if (activeTab === 'submissions' || activeTab === 'downloads') && autopilot}
+		{#if activeTab === 'downloads' && autopilot}
 			<div
 				class="autopilot-strip"
 				role="status"
@@ -987,7 +995,7 @@
 							>Hourly review</button
 						>
 					{/if}
-					{#if authExpired && onOpenConnect && activeTab !== 'submissions'}
+					{#if authExpired && onOpenConnect}
 						<button type="button" class="btn-flow-primary" onclick={onOpenConnect}>
 							Reconnect
 						</button>
@@ -1217,6 +1225,165 @@
 					onDownloadAll={() => void enqueueItems(filteredContent)}
 					onInspect={inspectContent}
 				/>
+
+				{#if autopilot}
+					<footer
+						class="autopilot-strip autopilot-footer"
+						role="status"
+						data-oaei-target={oaeiStation === 'inbox' ? 'inbox-autopilot-strip' : undefined}
+					>
+						<div class="autopilot-strip-info">
+							<span
+								class="autopilot-dot"
+								class:active={autopilot.config.enabled && autopilot.state !== 'error'}
+								class:warn={autopilot.running ||
+									autopilot.state === 'polling' ||
+									autopilot.state === 'processing'}
+							></span>
+							<strong>
+								{#if autopilot.running && autopilot.currentStage && autopilot.currentStage !== 'idle'}
+									Source sync · {autopilot.currentStage.replace(/_/g, ' ')}…
+								{:else if autopilot.config.enabled}
+									Source sync · every {autopilot.config.intervalMinutes}m
+								{:else}
+									Source sync paused
+								{/if}
+							</strong>
+							{#if autopilot.health}
+								<span class="autopilot-detail">· {autopilot.health.intake.unbranded} unbranded</span>
+							{/if}
+						</div>
+						<div class="autopilot-strip-actions">
+							{#if onNavigateStation && autopilot.directorManaged}
+								<button
+									type="button"
+									class="btn-flow-secondary"
+									onclick={() => onNavigateStation?.('settings', { tab: 'automation' })}
+									>Hourly review</button
+								>
+							{/if}
+							{#if configuredSources.length > 0}
+								<button
+									type="button"
+									class="btn-flow-secondary"
+									data-oaei-target={oaeiStation === 'inbox' ? 'inbox-sources-btn' : undefined}
+									aria-expanded={sourcesDrawerOpen}
+									onclick={() => (sourcesDrawerOpen = !sourcesDrawerOpen)}
+								>
+									Sources ({configuredSources.filter((s) => s.enabled).length})
+								</button>
+							{/if}
+							<button
+								type="button"
+								class="btn-flow-secondary"
+								data-oaei-target={oaeiStation === 'inbox' ? 'inbox-poll-btn' : undefined}
+								disabled={autopilotBusy || autopilot.running}
+								onclick={() => void runAutopilotAction('poll_now')}
+							>
+								{autopilotBusy || autopilot.running ? 'Polling…' : 'Poll now'}
+							</button>
+							<button
+								type="button"
+								class="btn-flow-secondary"
+								disabled={autopilotBusy}
+								onclick={() =>
+									void runAutopilotAction(autopilot?.config.enabled ? 'pause' : 'resume')}
+							>
+								{autopilot.config.enabled ? 'Pause sync' : 'Resume sync'}
+							</button>
+						</div>
+					</footer>
+
+					{#if sourcesDrawerOpen}
+						<div
+							class="sources-drawer"
+							role="region"
+							aria-label="Connected content sources"
+							data-oaei-target={oaeiStation === 'inbox' ? 'inbox-sources-drawer' : undefined}
+							data-oaei-drawer-open={oaeiStation === 'inbox' ? 'true' : undefined}
+						>
+							<div class="sources-drawer-head">
+								<div>
+									<strong>Connected sources</strong>
+									<span class="autopilot-detail">
+										Your Sentinel session connects across every Showrunner you produce for plus
+										ocmeco.org tag feeds.
+									</span>
+								</div>
+								<button
+									type="button"
+									class="btn-flow-secondary"
+									disabled={sourcesBusy}
+									onclick={() => void discoverAllShowrunners()}
+								>
+									{sourcesBusy ? 'Scanning…' : 'Discover All Accessible Showrunners'}
+								</button>
+							</div>
+
+							<div class="sources-list">
+								{#each configuredSources as src (src.id)}
+									{@const summary = sourcesSummary.find((s) => s.sourceId === src.id)}
+									<div class="source-row">
+										<div class="source-row-main">
+											<label class="source-check">
+												<input
+													type="checkbox"
+													checked={src.enabled}
+													disabled={sourcesBusy}
+													onchange={(e) =>
+														void updateContentSource(src, { enabled: e.currentTarget.checked })}
+												/>
+												<strong>{src.name}</strong>
+											</label>
+											<span class="source-url">{src.baseUrl}</span>
+											{#if summary}
+												<span class="source-status" class:ok={summary.ok}>
+													{summary.ok ? `${summary.itemCount} matched` : summary.code || 'offline'}
+												</span>
+											{:else if src.accessStatus && src.accessStatus !== 'unknown'}
+												<span class="source-status" class:ok={src.accessStatus === 'verified'}>
+													{src.accessStatus}
+												</span>
+											{/if}
+										</div>
+
+										<div class="source-row-controls">
+											<label class="source-check">
+												<input
+													type="checkbox"
+													checked={src.autoDownload}
+													disabled={sourcesBusy || !src.enabled}
+													onchange={(e) =>
+														void updateContentSource(src, {
+															autoDownload: e.currentTarget.checked
+														})}
+												/>
+												<span>Auto-download</span>
+											</label>
+										</div>
+									</div>
+								{/each}
+							</div>
+
+							<div class="add-source-row">
+								<input
+									type="url"
+									aria-label="Add additional Showrunner URL"
+									bind:value={customSourceUrl}
+									placeholder="Add another Showrunner URL (e.g. https://dropasignal.link)"
+								/>
+								<button
+									type="button"
+									class="btn-flow-secondary"
+									disabled={sourcesBusy || !customSourceUrl.trim()}
+									onclick={() => void addCustomShowrunnerSource()}
+								>
+									Add Source
+								</button>
+							</div>
+						</div>
+					{/if}
+				{/if}
 			</div>
 		{/if}
 
@@ -1269,9 +1436,10 @@
 
 	<ShowrunnerPreviewModal
 		open={showPreviewModal}
-		item={selectedContent}
+		item={resolvedSelectedContent}
 		onClose={() => (showPreviewModal = false)}
 		onQueueDownload={queueDownloadFromPreview}
+		onOpenBrandReview={openLabelReview}
 	/>
 </div>
 
@@ -1567,10 +1735,20 @@
 		font-family: var(--font-mono);
 	}
 
+	.autopilot-footer {
+		margin-top: var(--space-4);
+		margin-bottom: 0;
+		background: transparent;
+		border: none;
+		border-top: 1px solid var(--color-border-subtle);
+		border-radius: 0;
+		padding: var(--space-3) 0 0;
+	}
+
 	.tab-viewport {
 		flex: 1;
 		overflow-y: auto;
-		padding: var(--space-5);
+		padding: var(--space-4) var(--space-5);
 	}
 
 	.label-review-handoff {

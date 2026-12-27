@@ -2,6 +2,14 @@
 import { directorManaged } from './director-guard';
 import { workstationStateDir } from './working-storage-plan.ts';
 import {
+	DEFAULT_BRANDING_FONT_ID,
+	listBrandingFonts,
+	readVideoBrandingFonts,
+	resolveActiveBrandingFont,
+	setVideoBrandingFonts,
+	type BrandingFontEntry
+} from './branding-fonts';
+import {
 	closeSync,
 	existsSync,
 	lstatSync,
@@ -613,7 +621,7 @@ export function listBrandingReviews(
 	const store = brandingStore();
 	const rowBySha = new Map(store.list().map((row) => [row.sourceSha256, row]));
 	const rows = inventory.items.map((item) => rowBySha.get(item.sourceSha256) ?? null);
-	const keys = renderKeys(rows.filter((row): row is BrandingReviewRecord => row !== null));
+	const keys = renderKeyCandidates(rows.filter((row): row is BrandingReviewRecord => row !== null));
 	const outputs = reviewedOutputs(root, keys);
 	const items = inventory.items.map((item, index) =>
 		itemFrom(item, rows[index], outputs.get(item.sourceSha256))
@@ -764,7 +772,7 @@ export function saveBrandingReview(
 				? normalizeBrandingContentTags(normalizedInput.contentTags)
 				: (current?.contentTags ?? [])
 		};
-		const keys = renderKeys([candidate]);
+		const keys = renderKeyCandidates([candidate]);
 		const output = reviewedOutputs(incomingRoot(mediaRoots), keys, { forceLiveHash: true }).get(
 			normalizedInput.sourceSha256
 		);
@@ -1245,39 +1253,108 @@ export function resolveWordmarkLogoPath(
 function brandingContext() {
 	const session = readStoredDesktopSession();
 	const path = resolveWordmarkLogoPath(process.env, session);
-	return { session, watermark: existsSync(path) ? readFileSync(path) : null };
+	const font = resolveActiveBrandingFont();
+	const fontsById = new Map<string, BrandingFontEntry>(
+		listBrandingFonts().map((entry) => [entry.id, entry])
+	);
+	const videoFonts = readVideoBrandingFonts();
+	return {
+		session,
+		watermark: existsSync(path) ? readFileSync(path) : null,
+		font,
+		fontsById,
+		videoFonts
+	};
 }
 
 type RenderInput = Pick<BrandingReviewRecord,
 	'sourceSha256' | 'title' | 'artist' | 'handle' | 'platform' | 'template' | 'contentTags'>;
 
-// A review decision changes authorization, never the pixels of an existing preview.
-function renderKeys(rows: RenderInput[], { session, watermark } = brandingContext()) {
+function computeRowRenderKey(
+	row: RenderInput,
+	baseScope: {
+		plane: string | null;
+		showrunnerDid: string | null;
+		siteDid: string | null;
+		baseUrl: string | null;
+		watermarkSha256: string | null;
+	},
+	rowFont: BrandingFontEntry | null
+): string {
 	const scope = {
+		...baseScope,
+		...(rowFont && rowFont.id !== DEFAULT_BRANDING_FONT_ID ? { fontSha256: rowFont.sha256 } : {})
+	};
+	const preset = resolveEffectiveBrandingPreset(row);
+	const identity = {
+		sourceSha256: row.sourceSha256,
+		title: row.title,
+		artist: row.artist,
+		handle: row.handle,
+		platform: row.platform,
+		template: row.template,
+		contentTags: [...(row.contentTags ?? [])].sort(),
+		renderSpec:
+			preset === 'short-episodic'
+				? 'aimvs-short-episodic-v1'
+				: 'aimvs-collection-standard-v3'
+	};
+	return createHash('sha256').update(JSON.stringify({ scope, identity })).digest('hex');
+}
+
+// A review decision changes authorization, never the pixels of an existing preview.
+// Each video keeps the renderKey of the font it was rendered with (so switching the
+// global font picker for your next video never wipes out previously branded clips).
+function renderKeys(
+	rows: RenderInput[],
+	context = brandingContext(),
+	options: { forceActiveFont?: boolean } = {}
+) {
+	const { session, watermark, font, fontsById, videoFonts } = context;
+	const baseScope = {
 		plane: session?.plane ?? null,
 		showrunnerDid: session?.showrunnerDid ?? null,
 		siteDid: session?.siteDid ?? null,
 		baseUrl: session?.showrunnerBaseUrl?.trim() || process.env.SHOWRUNNER_BASE_URL?.trim() || null,
 		watermarkSha256: watermark ? createHash('sha256').update(watermark).digest('hex') : null
 	};
-	return new Map(rows.map((row) => {
-		const preset = resolveEffectiveBrandingPreset(row);
-		const identity = {
-			sourceSha256: row.sourceSha256,
-			title: row.title,
-			artist: row.artist,
-			handle: row.handle,
-			platform: row.platform,
-			template: row.template,
-			contentTags: [...(row.contentTags ?? [])].sort(),
-			renderSpec:
-				preset === 'short-episodic'
-					? 'aimvs-short-episodic-v1'
-					: 'aimvs-collection-standard-v3'
-		};
-		const key = createHash('sha256').update(JSON.stringify({ scope, identity })).digest('hex');
-		return [row.sourceSha256, key] as const;
-	}));
+	return new Map(
+		rows.map((row) => {
+			const pinnedId = options.forceActiveFont ? font?.id : videoFonts[row.sourceSha256];
+			const rowFont = pinnedId ? (fontsById.get(pinnedId) ?? null) : null;
+			return [row.sourceSha256, computeRowRenderKey(row, baseScope, rowFont)] as const;
+		})
+	);
+}
+
+function renderKeyCandidates(
+	rows: RenderInput[],
+	context = brandingContext()
+): Map<string, Set<string>> {
+	const { session, watermark, font, fontsById, videoFonts } = context;
+	const baseScope = {
+		plane: session?.plane ?? null,
+		showrunnerDid: session?.showrunnerDid ?? null,
+		siteDid: session?.siteDid ?? null,
+		baseUrl: session?.showrunnerBaseUrl?.trim() || process.env.SHOWRUNNER_BASE_URL?.trim() || null,
+		watermarkSha256: watermark ? createHash('sha256').update(watermark).digest('hex') : null
+	};
+	const out = new Map<string, Set<string>>();
+	for (const row of rows) {
+		const set = new Set<string>();
+		const pinnedId = videoFonts[row.sourceSha256];
+		if (pinnedId) {
+			const pinnedFont = fontsById.get(pinnedId) ?? null;
+			set.add(computeRowRenderKey(row, baseScope, pinnedFont));
+		} else {
+			// Backward compatibility for clips rendered before per-video font pinning:
+			// accept either the current active font or the default font render.
+			if (font) set.add(computeRowRenderKey(row, baseScope, font));
+			set.add(computeRowRenderKey(row, baseScope, null));
+		}
+		out.set(row.sourceSha256, set);
+	}
+	return out;
 }
 
 interface RenderOutput {
@@ -1421,7 +1498,7 @@ function cachedCompletedJobOutputs(
 
 function reviewedOutputs(
 	root: string,
-	keys: Map<string, string>,
+	keys: Map<string, string | Set<string>>,
 	options: { forceLiveHash?: boolean } = {}
 ) {
 	const matches = new Map<string, RenderOutput>();
@@ -1436,8 +1513,15 @@ function reviewedOutputs(
 				const resolved = cachedCompletedJobOutputs(dir, root);
 				if (!resolved || resolved.outputs.length === 0) continue;
 				for (const output of resolved.outputs) {
-					if (!output.renderKey || keys.get(output.sourceSha256) !== output.renderKey ||
-						matches.has(output.sourceSha256)) continue;
+					if (!output.renderKey || matches.has(output.sourceSha256)) continue;
+					const expected = keys.get(output.sourceSha256);
+					const keyMatches =
+						typeof expected === 'string'
+							? expected === output.renderKey
+							: expected instanceof Set
+								? expected.has(output.renderKey)
+								: false;
+					if (!keyMatches) continue;
 					if (matchesMaster(output, resolved.outDir, options)) {
 						matches.set(output.sourceSha256, output);
 					}
@@ -1850,8 +1934,14 @@ export function startRebrandJob(
 	// Snapshot once so a logo edit between replay lookup and worker startup
 	// cannot change the artwork rendered under this key.
 	const context = brandingContext();
-	const { watermark } = context;
-	const keys = renderKeys(validApproved, context);
+	const { watermark, font } = context;
+	if (font) {
+		setVideoBrandingFonts(
+			validApproved.map((row) => row.sourceSha256),
+			font.id
+		);
+	}
+	const keys = renderKeys(validApproved, context, { forceActiveFont: true });
 	const requestKey = createHash('sha256').update(JSON.stringify([...keys.values()].sort())).digest('hex');
 	const replay = findReplayableRebrandJob(requestKey, root);
 	if (replay) return replay;
@@ -1970,7 +2060,8 @@ export function startRebrandJob(
 		stdio: ['ignore', logFd, logFd],
 		env: {
 			...process.env,
-			SHOWRUNNER_WATERMARK_LOGO_PATH: watermarkPath
+			SHOWRUNNER_WATERMARK_LOGO_PATH: watermarkPath,
+			SHOWRUNNER_BRANDING_FONT_PATH: font?.filePath ?? ''
 		}
 	});
 	if (typeof child.pid === 'number') {

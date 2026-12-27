@@ -703,15 +703,26 @@ export function brandVideo(options) {
 	const encoder =
 		options.encoder ?? (process.platform === 'darwin' ? 'mac-hardware-h264' : 'software-h264');
 	const logoPath = resolveWatermarkLogoPath(options.logoPath);
-	const interFontPath = resolveFontFile('inter-700-normal.ttf', options.fontPath);
+	const customBrandingFont = process.env.SHOWRUNNER_BRANDING_FONT_PATH?.trim() ?? '';
+	const hasCustomBrandingFont = customBrandingFont.length > 0 && existsSync(customBrandingFont);
+	const interFontPath = hasCustomBrandingFont
+		? customBrandingFont
+		: resolveFontFile('inter-700-normal.ttf', options.fontPath);
 	const poppinsMediumPath = resolveFontFile('poppins-500-normal.ttf');
 	const poppinsRegularPath = resolveFontFile('poppins-400-normal.ttf');
 	const poppinsBoldPath = resolveFontFile('poppins-700-normal.ttf');
-	const poppinsPrimary = existsSync(poppinsMediumPath)
-		? poppinsMediumPath
-		: existsSync(poppinsRegularPath)
-			? poppinsRegularPath
-			: interFontPath;
+	const poppinsPrimary = hasCustomBrandingFont
+		? customBrandingFont
+		: existsSync(poppinsMediumPath)
+			? poppinsMediumPath
+			: existsSync(poppinsRegularPath)
+				? poppinsRegularPath
+				: interFontPath;
+	const poppinsBold = hasCustomBrandingFont
+		? customBrandingFont
+		: existsSync(poppinsBoldPath)
+			? poppinsBoldPath
+			: poppinsPrimary;
 	const fontFiles = {
 		Inter: interFontPath,
 		inter: interFontPath,
@@ -723,8 +734,8 @@ export function brandVideo(options) {
 		Poppins: poppinsPrimary,
 		'poppins:400': poppinsPrimary,
 		'Poppins:400': poppinsPrimary,
-		'poppins:700': existsSync(poppinsBoldPath) ? poppinsBoldPath : poppinsPrimary,
-		'Poppins:700': existsSync(poppinsBoldPath) ? poppinsBoldPath : poppinsPrimary
+		'poppins:700': poppinsBold,
+		'Poppins:700': poppinsBold
 	};
 	const outDir = resolve(cwd, options.outDir ?? '.media-studio/branded');
 	mkdirSync(outDir, { recursive: true });

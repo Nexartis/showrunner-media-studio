@@ -9,9 +9,10 @@
 		item: ShowrunnerContentItem | null;
 		onClose: () => void;
 		onQueueDownload: (item: ShowrunnerContentItem) => void;
+		onOpenBrandReview?: () => void;
 	}
 
-	let { open, item, onClose, onQueueDownload }: Props = $props();
+	let { open, item, onClose, onQueueDownload, onOpenBrandReview }: Props = $props();
 
 	let videoError = $state(false);
 	let videoRetryNonce = $state(0);
@@ -34,6 +35,15 @@
 
 	function statusLabel(status: string): string {
 		return STATUS_LABELS[status as ShowrunnerContentItem['status']] ?? status.replaceAll('_', ' ');
+	}
+
+	function formatDuration(seconds: number): string {
+		if (!seconds || seconds <= 0) return '—';
+		const mins = Math.floor(seconds / 60);
+		const secs = Math.floor(seconds % 60)
+			.toString()
+			.padStart(2, '0');
+		return `${mins}:${secs}`;
 	}
 </script>
 
@@ -79,7 +89,9 @@
 							<video
 								use:releaseMediaOnDestroy
 								controls
-								preload="metadata"
+								autoplay
+								playsinline
+								preload="auto"
 								src="/api/compilation/stream?path={encodeURIComponent(content.sourceFilePath)}"
 								class="modal-video-player"
 								onerror={() => {
@@ -91,20 +103,27 @@
 						{/key}
 					{/if}
 				</div>
+			{:else}
+				<div class="video-remote-notice" role="status">
+					<span>This video is still on your Showrunner site. Download it locally to stream and brand it.</span>
+				</div>
 			{/if}
 
 			<div class="preview-meta-grid">
 				<div class="meta-item">
 					<span class="meta-label">ARTIST / CREATOR</span>
 					<span class="meta-value">{content.creatorName}</span>
+					{#if content.creatorEmail}
+						<span class="meta-sub">{content.creatorEmail}</span>
+					{/if}
 				</div>
 				<div class="meta-item">
 					<span class="meta-label">GENRE</span>
-					<span class="meta-value">{content.genre}</span>
+					<span class="meta-value">{content.genre || 'Unclassified'}</span>
 				</div>
 				<div class="meta-item">
 					<span class="meta-label">DURATION</span>
-					<span class="meta-value">{content.durationSeconds}s</span>
+					<span class="meta-value">{formatDuration(content.durationSeconds)}</span>
 				</div>
 				<div class="meta-item">
 					<span class="meta-label">STATUS</span>
@@ -112,22 +131,41 @@
 				</div>
 			</div>
 
-			<div class="did-box">
-				<div class="did-row">
-					<span class="did-badge">CONTENT DID</span>
-					<span class="did-string mono">{content.contentDid}</span>
+			<details class="did-details">
+				<summary>Technical identifiers</summary>
+				<div class="did-box">
+					<div class="did-row">
+						<span class="did-badge">CONTENT DID</span>
+						<span class="did-string mono">{content.contentDid}</span>
+					</div>
+					<div class="did-row">
+						<span class="did-badge">MEDIA DID</span>
+						<span class="did-string mono">{content.mediaDid}</span>
+					</div>
 				</div>
-				<div class="did-row">
-					<span class="did-badge">MEDIA DID</span>
-					<span class="did-string mono">{content.mediaDid}</span>
-				</div>
-			</div>
+			</details>
 
 			<div class="modal-actions-bar">
-				<button type="button" class="btn-flow-secondary" onclick={() => onQueueDownload(content)}>
-					Download Video
-				</button>
-				<button type="button" class="btn-flow-primary" onclick={onClose}> Done </button>
+				<span class="dismiss-hint">Press Esc or click outside to return to deck</span>
+				<div class="modal-actions-buttons">
+					{#if !content.sourceFilePath}
+						<button type="button" class="btn-flow-secondary" onclick={() => onQueueDownload(content)}>
+							Download Video
+						</button>
+					{:else if onOpenBrandReview}
+						<button
+							type="button"
+							class="btn-flow-secondary"
+							onclick={() => {
+								onClose();
+								onOpenBrandReview();
+							}}
+						>
+							Brand &amp; Label →
+						</button>
+					{/if}
+					<button type="button" class="btn-flow-primary" onclick={onClose}> Done </button>
+				</div>
 			</div>
 		</div>
 	</dialog>
@@ -263,5 +301,58 @@
 	.video-fallback p {
 		margin: 0;
 		max-width: 36ch;
+	}
+
+	.video-remote-notice {
+		padding: 14px 16px;
+		border-radius: 8px;
+		background: var(--color-surface-inset);
+		border: 1px dashed var(--color-border-strong);
+		font-size: var(--text-xs);
+		color: var(--color-text-secondary);
+	}
+
+	.meta-sub {
+		font-size: 11px;
+		color: var(--color-text-muted);
+	}
+
+	.did-details {
+		border: 1px solid var(--color-border-subtle);
+		border-radius: 8px;
+		background: var(--color-surface-inset);
+		padding: 6px 10px;
+	}
+
+	.did-details summary {
+		cursor: pointer;
+		font-size: 11px;
+		font-weight: 600;
+		color: var(--color-text-muted);
+		user-select: none;
+	}
+
+	.did-details[open] .did-box {
+		margin-top: 8px;
+		padding: 6px 0 2px;
+	}
+
+	.modal-actions-bar {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: var(--space-3);
+		flex-wrap: wrap;
+	}
+
+	.dismiss-hint {
+		font-size: 11px;
+		color: var(--color-text-muted);
+	}
+
+	.modal-actions-buttons {
+		display: flex;
+		align-items: center;
+		gap: var(--space-2);
 	}
 </style>
