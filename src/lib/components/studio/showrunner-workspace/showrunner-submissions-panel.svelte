@@ -672,10 +672,10 @@
 		flex-shrink: 0;
 		width: 64px;
 		height: 40px;
-		border-radius: 6px;
+		border-radius: var(--radius-md);
 		overflow: hidden;
 		border: 1px solid var(--color-border-subtle);
-		background: #0e1015;
+		background: var(--color-surface-sunken);
 		padding: 0;
 		cursor: pointer;
 		display: grid;

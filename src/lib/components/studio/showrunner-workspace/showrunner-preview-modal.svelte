@@ -314,7 +314,7 @@
 
 	.video-remote-notice {
 		padding: 14px 16px;
-		border-radius: 8px;
+		border-radius: var(--radius-lg);
 		background: var(--color-surface-inset);
 		border: 1px dashed var(--color-border-strong);
 		font-size: var(--text-xs);
@@ -328,7 +328,7 @@
 
 	.did-details {
 		border: 1px solid var(--color-border-subtle);
-		border-radius: 8px;
+		border-radius: var(--radius-lg);
 		background: var(--color-surface-inset);
 		padding: 6px 10px;
 	}

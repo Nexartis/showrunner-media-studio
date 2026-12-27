@@ -684,8 +684,8 @@
 		gap: 2px;
 		padding: 8px 10px;
 		border-radius: var(--radius-md);
-		background: #0a0b0e;
-		color: #ffffff;
+		background: var(--color-surface-sunken);
+		color: var(--color-text-primary);
 	}
 
 	.specimen-title {
@@ -694,12 +694,12 @@
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
-		text-shadow: 0 1px 6px rgba(0, 0, 0, 0.7);
+		text-shadow: 0 1px 6px var(--color-overlay-scrim-strong);
 	}
 
 	.specimen-meta {
 		font-size: 12px;
-		color: rgba(255, 255, 255, 0.8);
+		color: var(--color-text-secondary);
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;

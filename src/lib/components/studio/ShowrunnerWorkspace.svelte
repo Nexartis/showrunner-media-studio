@@ -1742,7 +1742,7 @@
 		background: transparent;
 		border: none;
 		border-top: 1px solid var(--color-border-subtle);
-		border-radius: 0;
+		border-radius: var(--radius-none);
 		padding: var(--space-3) 0 0;
 	}
 

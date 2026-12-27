@@ -499,8 +499,8 @@
 		pointer-events: none;
 		background: radial-gradient(
 			ellipse 46% 58% at 50% 48%,
-			rgba(255, 255, 255, 0.045) 0%,
-			rgba(103, 232, 249, 0.02) 38%,
+			var(--color-surface-tint-subtle) 0%,
+			var(--color-accent-interactive-soft) 38%,
 			transparent 74%
 		);
 	}
@@ -511,12 +511,12 @@
 		left: 50%;
 		width: clamp(232px, 23vw, 312px);
 		aspect-ratio: 3 / 4;
-		border-radius: 18px;
+		border-radius: var(--radius-2xl);
 		overflow: hidden;
 		padding: 0;
 		border: 1px solid transparent;
 		background: transparent;
-		box-shadow: 0 24px 52px -12px rgba(0, 0, 0, 0.78);
+		box-shadow: var(--shadow-dock);
 		cursor: pointer;
 		text-align: left;
 		will-change: transform, opacity;
@@ -528,7 +528,7 @@
 
 	.rolodex-card.is-center {
 		border-color: transparent;
-		box-shadow: 0 32px 72px -12px rgba(0, 0, 0, 0.9);
+		box-shadow: var(--shadow-dock);
 	}
 
 	.rolodex-card.is-side {
@@ -546,7 +546,7 @@
 
 	.rolodex-card:focus-visible {
 		outline: none;
-		box-shadow: 0 32px 72px -12px rgba(0, 0, 0, 0.95);
+		box-shadow: var(--shadow-dock);
 	}
 
 	.card-thumb {
@@ -573,17 +573,17 @@
 		justify-content: center;
 		gap: 10px;
 		background:
-			radial-gradient(circle at 50% 35%, rgba(103, 232, 249, 0.12), transparent 62%),
-			linear-gradient(160deg, #171922 0%, #0b0c10 100%);
-		color: rgba(255, 255, 255, 0.62);
+			radial-gradient(circle at 50% 35%, var(--color-accent-interactive-soft), transparent 62%),
+			linear-gradient(160deg, var(--color-surface-card) 0%, var(--color-surface-sunken) 100%);
+		color: var(--color-text-muted);
 	}
 
 	.placeholder-glyph {
 		width: 48px;
 		height: 48px;
-		border-radius: 999px;
-		border: 1px solid rgba(255, 255, 255, 0.14);
-		background: rgba(255, 255, 255, 0.05);
+		border-radius: var(--radius-full);
+		border: 1px solid var(--color-border-glass-strong);
+		background: var(--color-surface-tint-subtle);
 		display: grid;
 		place-items: center;
 		font-size: 16px;
@@ -594,7 +594,7 @@
 		font-size: 11px;
 		letter-spacing: 0.08em;
 		text-transform: uppercase;
-		color: rgba(255, 255, 255, 0.5);
+		color: var(--color-text-muted);
 	}
 
 	.card-scrim {
@@ -603,8 +603,8 @@
 		pointer-events: none;
 		background: linear-gradient(
 			to top,
-			rgba(0, 0, 0, 0.78) 0%,
-			rgba(0, 0, 0, 0.22) 34%,
+			var(--color-overlay-scrim-strong) 0%,
+			var(--color-overlay-scrim-soft) 34%,
 			transparent 62%
 		);
 	}
@@ -616,11 +616,11 @@
 		transform: translate(-50%, -50%) scale(0.92);
 		width: 56px;
 		height: 56px;
-		border-radius: 999px;
-		background: rgba(12, 13, 18, 0.62);
-		border: 1px solid rgba(255, 255, 255, 0.28);
+		border-radius: var(--radius-full);
+		background: var(--color-surface-glass);
+		border: 1px solid var(--color-border-glass-strong);
 		backdrop-filter: blur(10px);
-		color: #ffffff;
+		color: var(--color-text-primary);
 		display: grid;
 		place-items: center;
 		padding-left: 2px;
@@ -653,40 +653,40 @@
 		align-items: center;
 		gap: 5px;
 		padding: 3px 9px;
-		border-radius: 999px;
-		background: rgba(10, 11, 14, 0.55);
+		border-radius: var(--radius-full);
+		background: var(--color-surface-glass);
 		backdrop-filter: blur(8px);
-		border: 1px solid rgba(255, 255, 255, 0.12);
+		border: 1px solid var(--color-border-glass);
 		font-size: 10px;
 		font-weight: 500;
-		color: #e5e5e5;
+		color: var(--color-text-secondary);
 	}
 
 	.dot-glow {
 		width: 6px;
 		height: 6px;
-		border-radius: 999px;
-		background: #34d399;
-		box-shadow: 0 0 8px rgba(52, 211, 153, 0.75);
+		border-radius: var(--radius-full);
+		background: var(--color-status-ok);
+		box-shadow: var(--shadow-sm);
 	}
 
 	.local-dot.syncing {
-		color: #67e8f9;
+		color: var(--color-accent-interactive);
 	}
 
 	.local-dot.remote {
-		color: rgba(255, 255, 255, 0.68);
+		color: var(--color-text-muted);
 	}
 
 	.duration-chip {
 		padding: 3px 8px;
-		border-radius: 999px;
-		background: rgba(10, 11, 14, 0.55);
+		border-radius: var(--radius-full);
+		background: var(--color-surface-glass);
 		backdrop-filter: blur(8px);
-		border: 1px solid rgba(255, 255, 255, 0.1);
+		border: 1px solid var(--color-border-glass);
 		font-family: var(--font-mono);
 		font-size: 10px;
-		color: #e5e5e5;
+		color: var(--color-text-secondary);
 	}
 
 	.card-footer {
@@ -713,17 +713,17 @@
 		font-size: 15px;
 		font-weight: 600;
 		letter-spacing: -0.015em;
-		color: #ffffff;
+		color: var(--color-text-primary);
 		line-height: 1.25;
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
-		text-shadow: 0 1px 10px rgba(0, 0, 0, 0.65);
+		text-shadow: 0 1px 10px var(--color-overlay-scrim-strong);
 	}
 
 	.card-sub {
 		font-size: 12px;
-		color: #d4d4d8;
+		color: var(--color-text-secondary);
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
@@ -731,14 +731,14 @@
 
 	.card-pill {
 		flex-shrink: 0;
-		border-radius: 999px;
-		background: rgba(255, 255, 255, 0.13);
+		border-radius: var(--radius-full);
+		background: var(--color-surface-glass);
 		backdrop-filter: blur(8px);
-		border: 1px solid rgba(255, 255, 255, 0.14);
+		border: 1px solid var(--color-border-glass);
 		padding: 4px 10px;
 		font-size: 10px;
 		font-weight: 500;
-		color: #f4f4f5;
+		color: var(--color-text-primary);
 		max-width: 112px;
 		overflow: hidden;
 		text-overflow: ellipsis;
@@ -765,7 +765,7 @@
 	.hud-arrow {
 		width: 30px;
 		height: 30px;
-		border-radius: 999px;
+		border-radius: var(--radius-full);
 		border: 1px solid var(--color-border-strong);
 		background: transparent;
 		color: var(--color-text-secondary);
@@ -781,9 +781,9 @@
 	}
 
 	.hud-arrow:hover:not(:disabled) {
-		border-color: rgba(255, 255, 255, 0.28);
+		border-color: var(--color-border-glass-strong);
 		color: var(--color-text-primary);
-		background: rgba(255, 255, 255, 0.05);
+		background: var(--color-surface-tint-subtle);
 	}
 
 	.hud-arrow:disabled {
@@ -819,7 +819,7 @@
 
 	.hud-btn {
 		padding: 5px 12px;
-		border-radius: 999px;
+		border-radius: var(--radius-full);
 		border: 1px solid var(--color-border-strong);
 		background: transparent;
 		color: var(--color-text-secondary);
@@ -834,8 +834,8 @@
 
 	.hud-btn:hover {
 		color: var(--color-text-primary);
-		border-color: rgba(255, 255, 255, 0.28);
-		background: rgba(255, 255, 255, 0.05);
+		border-color: var(--color-border-glass-strong);
+		background: var(--color-surface-tint-subtle);
 	}
 
 	.hud-btn.primary {

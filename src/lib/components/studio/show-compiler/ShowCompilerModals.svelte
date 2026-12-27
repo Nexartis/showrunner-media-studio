@@ -1192,9 +1192,9 @@
 	.processing-dot {
 		width: 8px;
 		height: 8px;
-		border-radius: 999px;
+		border-radius: var(--radius-full);
 		background: var(--color-accent-interactive);
-		box-shadow: 0 0 8px var(--color-accent-interactive);
+		box-shadow: var(--shadow-glow-interactive);
 		animation: queue-pulse 1.2s ease-in-out infinite;
 		flex-shrink: 0;
 	}
@@ -1203,7 +1203,7 @@
 		width: 100%;
 		height: 5px;
 		margin: 0.45rem 0 0.3rem;
-		border-radius: 999px;
+		border-radius: var(--radius-full);
 		background: var(--color-surface-inset);
 		overflow: hidden;
 	}
@@ -1211,7 +1211,7 @@
 		position: absolute;
 		inset: 0 auto 0 0;
 		width: 38%;
-		border-radius: 999px;
+		border-radius: var(--radius-full);
 		background: var(--color-accent-interactive);
 		animation: queue-sweep 1.35s ease-in-out infinite;
 	}

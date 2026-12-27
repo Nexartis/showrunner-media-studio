@@ -4824,11 +4824,11 @@
 	.row-thumb-btn {
 		width: 64px;
 		height: 44px;
-		border-radius: 6px;
+		border-radius: var(--radius-md);
 		overflow: hidden;
 		border: none;
 		padding: 0;
-		background: #0d0e12;
+		background: var(--color-surface-sunken);
 		cursor: pointer;
 		display: grid;
 		place-items: center;
@@ -5188,8 +5188,12 @@
 		min-height: 62px;
 		border-radius: var(--radius-md);
 		border: 1px solid var(--color-border-subtle);
-		background: linear-gradient(135deg, #0b0c10 0%, #141720 100%);
-		color: #ffffff;
+		background: linear-gradient(
+			135deg,
+			var(--color-surface-sunken) 0%,
+			var(--color-surface-card) 100%
+		);
+		color: var(--color-text-primary);
 		overflow: hidden;
 	}
 	.inline-preview-title {
@@ -5198,12 +5202,12 @@
 		white-space: nowrap;
 		overflow: hidden;
 		text-overflow: ellipsis;
-		text-shadow: 0 1px 6px rgba(0, 0, 0, 0.75);
+		text-shadow: 0 1px 6px var(--color-overlay-scrim-strong);
 	}
 	.inline-preview-artist {
 		font-size: 12px;
 		line-height: 1.2;
-		color: rgba(255, 255, 255, 0.88);
+		color: var(--color-text-secondary);
 		white-space: nowrap;
 		overflow: hidden;
 		text-overflow: ellipsis;
@@ -5211,7 +5215,7 @@
 	.inline-preview-handle {
 		font-size: 11px;
 		line-height: 1.2;
-		color: rgba(255, 255, 255, 0.72);
+		color: var(--color-text-muted);
 		white-space: nowrap;
 		overflow: hidden;
 		text-overflow: ellipsis;

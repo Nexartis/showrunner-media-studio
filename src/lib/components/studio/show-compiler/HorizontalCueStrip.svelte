@@ -732,9 +732,9 @@
 		pointer-events: none;
 		background: linear-gradient(
 			180deg,
-			rgba(8, 10, 14, 0.72) 0%,
-			rgba(8, 10, 14, 0.42) 45%,
-			rgba(8, 10, 14, 0.82) 100%
+			var(--color-surface-scrim) 0%,
+			var(--color-overlay-scrim-soft) 45%,
+			var(--color-overlay-scrim-strong) 100%
 		);
 	}
 
@@ -748,7 +748,7 @@
 	.strip-card.has-thumb .card-artist,
 	.strip-card.has-thumb .card-dur,
 	.strip-card.has-thumb .card-index {
-		text-shadow: 0 1px 6px rgba(0, 0, 0, 0.85);
+		text-shadow: 0 1px 6px var(--color-overlay-scrim-strong);
 	}
 
 	.card-index {
