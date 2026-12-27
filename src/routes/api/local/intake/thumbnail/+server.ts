@@ -160,13 +160,7 @@ async function ensureCachedThumbnail(
 			let bestSize = 0;
 			for (const ts of seekCandidates) {
 				const crop = await detectLetterboxCrop(ffmpegBin, canonicalVideoPath, ts);
-				const bytes = await runFfmpegFrame(
-					ffmpegBin,
-					canonicalVideoPath,
-					cacheFilePath,
-					ts,
-					crop
-				);
+				const bytes = await runFfmpegFrame(ffmpegBin, canonicalVideoPath, cacheFilePath, ts, crop);
 				if (bytes >= MIN_NON_BLACK_BYTES) {
 					return cacheFilePath;
 				}
@@ -207,10 +201,10 @@ export const GET: RequestHandler = async (event) => {
 		({ artifactRoot, roots } = resolveMediaRoots(runtime));
 	} catch (err) {
 		const message = err instanceof Error ? err.message : String(err);
-		return new Response(
-			JSON.stringify(refusalBody('source_media_roots_invalid', message)),
-			{ status: 500, headers: JSON_HEADERS }
-		);
+		return new Response(JSON.stringify(refusalBody('source_media_roots_invalid', message)), {
+			status: 500,
+			headers: JSON_HEADERS
+		});
 	}
 
 	let containment = isAbsolute(rawPath)
@@ -235,7 +229,9 @@ export const GET: RequestHandler = async (event) => {
 	const ext = extname(containment.canonical).toLowerCase();
 	if (!VIDEO_EXTS.has(ext)) {
 		return new Response(
-			JSON.stringify(refusalBody('unsupported_media_type', `Thumbnails require a video file (got ${ext})`)),
+			JSON.stringify(
+				refusalBody('unsupported_media_type', `Thumbnails require a video file (got ${ext})`)
+			),
 			{ status: 415, headers: JSON_HEADERS }
 		);
 	}
@@ -259,7 +255,9 @@ export const GET: RequestHandler = async (event) => {
 	const cacheDir = join(artifactRoot, 'intake-thumbs');
 	mkdirSync(cacheDir, { recursive: true });
 	const digest = createHash('sha256')
-		.update(`${THUMB_CACHE_VERSION}:${containment.canonical}:${stat.size}:${Math.trunc(stat.mtimeMs)}`)
+		.update(
+			`${THUMB_CACHE_VERSION}:${containment.canonical}:${stat.size}:${Math.trunc(stat.mtimeMs)}`
+		)
 		.digest('hex')
 		.slice(0, 32);
 	const cacheFile = join(cacheDir, `${digest}.jpg`);

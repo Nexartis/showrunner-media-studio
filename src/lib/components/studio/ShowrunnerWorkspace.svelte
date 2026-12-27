@@ -1250,7 +1250,8 @@
 								{/if}
 							</strong>
 							{#if autopilot.health}
-								<span class="autopilot-detail">· {autopilot.health.intake.unbranded} unbranded</span>
+								<span class="autopilot-detail">· {autopilot.health.intake.unbranded} unbranded</span
+								>
 							{/if}
 						</div>
 						<div class="autopilot-strip-actions">

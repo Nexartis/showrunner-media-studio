@@ -157,8 +157,7 @@ export function resolveMediaRoots(runtime: Record<string, unknown> = {}): MediaR
 }
 
 export type ContainmentVerdict =
-	| { allowed: true; canonical: string }
-	| { allowed: false; reason: string };
+	{ allowed: true; canonical: string } | { allowed: false; reason: string };
 
 /**
  * Resolve a path to its real location when it exists, otherwise to its
@@ -217,7 +216,9 @@ function canonicalizeWithExistingAncestor(target: string): string {
  * and avoids leaking file existence outside the boundary or for forbidden paths.
  */
 export function isPathWithinMediaBoundary(candidatePath: string, roots: string[]): boolean {
-	const resolvedTarget = canonicalizeWithExistingAncestor(existingMediaFilename(resolve(candidatePath)));
+	const resolvedTarget = canonicalizeWithExistingAncestor(
+		existingMediaFilename(resolve(candidatePath))
+	);
 	if (hasForbiddenShape(resolvedTarget)) return false;
 	for (const root of roots) {
 		const rel = relative(canonicalize(root), resolvedTarget);

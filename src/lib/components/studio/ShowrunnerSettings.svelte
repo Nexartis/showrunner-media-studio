@@ -771,7 +771,8 @@
 							<h2 class="card-title">Broadcast fonts library</h2>
 							<p class="card-desc">
 								Drag and drop custom <code>.ttf</code>, <code>.otf</code>, or <code>.zip</code> font
-								packs to use on Brand &amp; Label broadcast overlays. Also accessible directly from the
+								packs to use on Brand &amp; Label broadcast overlays. Also accessible directly from
+								the
 								<strong>Fonts</strong> button on Brand &amp; Label.
 							</p>
 						</div>

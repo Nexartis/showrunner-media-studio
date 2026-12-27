@@ -21,7 +21,10 @@ export const GET: RequestHandler = async (event) => {
 	if (requestedId) {
 		const font = findBrandingFontById(requestedId);
 		if (!font) {
-			return json({ ok: false, error: 'font_not_found', message: 'Font not found.' }, { status: 404 });
+			return json(
+				{ ok: false, error: 'font_not_found', message: 'Font not found.' },
+				{ status: 404 }
+			);
 		}
 		try {
 			const bytes = readFileSync(font.filePath);
@@ -34,7 +37,10 @@ export const GET: RequestHandler = async (event) => {
 				}
 			});
 		} catch {
-			return json({ ok: false, error: 'font_read_failed', message: 'Could not read font file.' }, { status: 500 });
+			return json(
+				{ ok: false, error: 'font_read_failed', message: 'Could not read font file.' },
+				{ status: 500 }
+			);
 		}
 	}
 
@@ -59,7 +65,11 @@ export const POST: RequestHandler = async (event) => {
 		const files = form.getAll('files').filter((entry): entry is File => entry instanceof File);
 		if (files.length === 0) {
 			return json(
-				{ ok: false, error: 'font_file_required', message: 'Drop one or more .ttf, .otf, or .zip font files.' },
+				{
+					ok: false,
+					error: 'font_file_required',
+					message: 'Drop one or more .ttf, .otf, or .zip font files.'
+				},
 				{ status: 400 }
 			);
 		}
@@ -87,7 +97,7 @@ export const POST: RequestHandler = async (event) => {
 			message:
 				allInstalled.length > 0
 					? `Installed ${allInstalled.length} font${allInstalled.length === 1 ? '' : 's'}.`
-					: allSkipped[0] ?? 'No valid .ttf or .otf fonts found.'
+					: (allSkipped[0] ?? 'No valid .ttf or .otf fonts found.')
 		});
 	}
 
@@ -99,7 +109,10 @@ export const POST: RequestHandler = async (event) => {
 	if (body?.action === 'select' && typeof body.fontId === 'string') {
 		const chosen = setActiveBrandingFontId(body.fontId);
 		if (!chosen) {
-			return json({ ok: false, error: 'font_not_found', message: 'Selected font was not found.' }, { status: 404 });
+			return json(
+				{ ok: false, error: 'font_not_found', message: 'Selected font was not found.' },
+				{ status: 404 }
+			);
 		}
 		return json({
 			ok: true,
@@ -113,7 +126,11 @@ export const POST: RequestHandler = async (event) => {
 		const removed = deleteCustomBrandingFont(body.fontId);
 		if (!removed) {
 			return json(
-				{ ok: false, error: 'font_delete_refused', message: 'Only custom uploaded fonts can be deleted.' },
+				{
+					ok: false,
+					error: 'font_delete_refused',
+					message: 'Only custom uploaded fonts can be deleted.'
+				},
 				{ status: 400 }
 			);
 		}
@@ -126,5 +143,8 @@ export const POST: RequestHandler = async (event) => {
 		});
 	}
 
-	return json({ ok: false, error: 'invalid_action', message: 'Unsupported font library action.' }, { status: 400 });
+	return json(
+		{ ok: false, error: 'invalid_action', message: 'Unsupported font library action.' },
+		{ status: 400 }
+	);
 };

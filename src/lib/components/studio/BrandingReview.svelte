@@ -342,7 +342,7 @@
 	let fontSelectBusy = $state(false);
 
 	const activeInlineFontFamily = $derived(
-		activeFontId ? loadedInlineFontFamilies[activeFontId] ?? null : null
+		activeFontId ? (loadedInlineFontFamilies[activeFontId] ?? null) : null
 	);
 
 	async function ensureInlineFontFace(font: BrandingFontItem): Promise<void> {
@@ -403,7 +403,9 @@
 			const entry = availableFonts.find((f) => f.id === activeFontId);
 			if (entry) void ensureInlineFontFace(entry);
 			void load();
-			showToast(`Font set to ${activeFontName ?? 'selected font'} — click Save & Re-render to burn it in.`);
+			showToast(
+				`Font set to ${activeFontName ?? 'selected font'} — click Save & Re-render to burn it in.`
+			);
 		} finally {
 			fontSelectBusy = false;
 		}
@@ -476,13 +478,9 @@
 			saved?.decision ?? fallbackRow.decision,
 			saved?.note ?? fallbackRow.note,
 			saved?.reviewerName ?? fallbackRow.reviewerName,
-			saved?.isPremiere !== undefined
-				? Boolean(saved.isPremiere)
-				: Boolean(fallbackRow.isPremiere),
+			saved?.isPremiere !== undefined ? Boolean(saved.isPremiere) : Boolean(fallbackRow.isPremiere),
 			[
-				...(Array.isArray(saved?.contentTags)
-					? saved.contentTags
-					: (fallbackRow.contentTags ?? []))
+				...(Array.isArray(saved?.contentTags) ? saved.contentTags : (fallbackRow.contentTags ?? []))
 			].sort(),
 			[
 				...(Array.isArray(saved?.dismissedFlags)
@@ -886,8 +884,13 @@
 			error = 'Render a branded preview before approving for broadcast (click Save & Re-render).';
 			return;
 		}
-		if (decision === 'approved' && selectedItem?.sourceSha256 === item.sourceSha256 && selectedLabelEdited) {
-			error = 'Label text changed — click Save & Re-render so the branded preview matches before approving.';
+		if (
+			decision === 'approved' &&
+			selectedItem?.sourceSha256 === item.sourceSha256 &&
+			selectedLabelEdited
+		) {
+			error =
+				'Label text changed — click Save & Re-render so the branded preview matches before approving.';
 			return;
 		}
 		if (decision === 'approved' && !item.label.handle.trim()) {
@@ -908,9 +911,7 @@
 				headers: { 'content-type': 'application/json' },
 				body: '{}'
 			}).catch(() => {});
-			showToast(
-				`Approved "${item.label.title}" — synced to Show Compiler.`
-			);
+			showToast(`Approved "${item.label.title}" — synced to Show Compiler.`);
 		} else {
 			showToast(`Moved "${item.label.title}" to Held.`);
 		}
@@ -1190,7 +1191,7 @@
 			storageReconnecting = false;
 			storageRetryAttempt = 0;
 			void load();
-		void loadInlineFonts();
+			void loadInlineFonts();
 		}
 	}
 
@@ -1265,7 +1266,7 @@
 			if (data.diskUsage) autopilotDiskUsage = data.diskUsage;
 			if (silent && data.stats.videosBranded > prevBranded && dirtyRows.length === 0) {
 				void load();
-		void loadInlineFonts();
+				void loadInlineFonts();
 			}
 		} catch {
 			// Ignore transient poll read failures
@@ -1546,8 +1547,13 @@
 	}
 
 	function isBumperCandidate(item: BrandingReviewItem): boolean {
-		if (item.label.template === 'bumper' || (item.contentTags ?? []).includes('bumper')) return true;
-		if (typeof item.durationSeconds === 'number' && item.durationSeconds > 0 && item.durationSeconds <= 45) {
+		if (item.label.template === 'bumper' || (item.contentTags ?? []).includes('bumper'))
+			return true;
+		if (
+			typeof item.durationSeconds === 'number' &&
+			item.durationSeconds > 0 &&
+			item.durationSeconds <= 45
+		) {
 			return true;
 		}
 		return /\b(bumper|ident|intro|outro|stinger|opener|closer|logo\s*reveal|station\s*id)\b/iu.test(
@@ -1662,7 +1668,7 @@
 		storageRetryTimer = setTimeout(() => {
 			storageRetryTimer = null;
 			void load();
-		void loadInlineFonts();
+			void loadInlineFonts();
 		}, delay);
 	}
 
@@ -1989,7 +1995,9 @@
 					label: {
 						...row.label,
 						title:
-							row.label.title === submitted.title ? (saved.title ?? row.label.title) : row.label.title,
+							row.label.title === submitted.title
+								? (saved.title ?? row.label.title)
+								: row.label.title,
 						artist:
 							row.label.artist === submitted.artist
 								? (saved.artist ?? row.label.artist)
@@ -2392,7 +2400,9 @@
 					? `Active broadcast font: ${activeFontName}. Click to pick or drop custom .ttf/.otf/.zip fonts.`
 					: 'Choose or install custom broadcast overlay fonts (.ttf, .otf, .zip)'}
 			>
-				<span>{activeFontName ? `Fonts · ${activeFontName.replace(' (Default)', '')}` : 'Fonts'}</span>
+				<span
+					>{activeFontName ? `Fonts · ${activeFontName.replace(' (Default)', '')}` : 'Fonts'}</span
+				>
 			</button>
 			<button
 				type="button"
@@ -2747,7 +2757,7 @@
 						: null}
 					rerendering={Boolean(
 						selectedItem &&
-							(rerenderingSha === selectedItem.sourceSha256 || job?.status === 'running')
+						(rerenderingSha === selectedItem.sourceSha256 || job?.status === 'running')
 					)}
 				/>
 			</div>
@@ -3595,7 +3605,8 @@
 										type="button"
 										class="btn-ghost"
 										onclick={() => void promoteToStationAsset(selectedItem)}
-										disabled={promotingSha === selectedItem.sourceSha256 || savingSha === selectedItem.sourceSha256}
+										disabled={promotingSha === selectedItem.sourceSha256 ||
+											savingSha === selectedItem.sourceSha256}
 										title="Copy raw video directly to Show Compiler unbranded Station Assets (no lower-third overlay) and hold out of Brand & Label"
 									>
 										{promotingSha === selectedItem.sourceSha256
@@ -3700,7 +3711,8 @@
 										type="button"
 										class="btn-mini"
 										onclick={() => void promoteToStationAsset(selectedItem)}
-										disabled={promotingSha === selectedItem.sourceSha256 || savingSha === selectedItem.sourceSha256}
+										disabled={promotingSha === selectedItem.sourceSha256 ||
+											savingSha === selectedItem.sourceSha256}
 										title="Copy raw unbranded file into Show Compiler Station Assets (skips lower-third branding) and hold from Brand & Label"
 									>
 										{promotingSha === selectedItem.sourceSha256

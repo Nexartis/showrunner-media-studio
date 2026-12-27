@@ -73,7 +73,13 @@
 	const undownloadedCount = $derived(
 		filteredContent.filter((item) => {
 			const job = downloadJobsByDid.get(item.contentDid);
-			return !job || (job.status !== 'completed' && job.status !== 'downloading' && job.status !== 'queued' && job.status !== 'verifying');
+			return (
+				!job ||
+				(job.status !== 'completed' &&
+					job.status !== 'downloading' &&
+					job.status !== 'queued' &&
+					job.status !== 'verifying')
+			);
 		}).length
 	);
 	function findSubmission(event: KeyboardEvent) {
@@ -206,9 +212,7 @@
 							</button>
 						{/if}
 						{#if onRefresh}
-							<button type="button" class="btn-row-action" onclick={onRefresh}>
-								Retry
-							</button>
+							<button type="button" class="btn-row-action" onclick={onRefresh}> Retry </button>
 						{/if}
 					</div>
 				{:else if searchQuery.trim() || statusFilter !== 'all' || genreFilter !== 'all' || sourceFilter !== 'all'}
@@ -218,9 +222,7 @@
 					<strong>Could not load live submissions.</strong>
 					<span>{errorMessage}</span>
 					{#if onRefresh}
-						<button type="button" class="btn-row-action" onclick={onRefresh}>
-							Retry
-						</button>
+						<button type="button" class="btn-row-action" onclick={onRefresh}> Retry </button>
 					{/if}
 				{:else if !connected}
 					<strong>No Showrunner connected.</strong>

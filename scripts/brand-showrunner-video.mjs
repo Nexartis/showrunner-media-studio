@@ -156,12 +156,24 @@ function classifyBrandFfmpegFailure(run) {
 			stderr
 		)
 	) {
-		return { kind: 'hardware_fallback', code: 'encoder_hardware_failed', detail: stderr.slice(-300) };
+		return {
+			kind: 'hardware_fallback',
+			code: 'encoder_hardware_failed',
+			detail: stderr.slice(-300)
+		};
 	}
-	if (/(resource temporarily unavailable|input\/output error|stale file handle|broken pipe)/i.test(stderr)) {
+	if (
+		/(resource temporarily unavailable|input\/output error|stale file handle|broken pipe)/i.test(
+			stderr
+		)
+	) {
 		return { kind: 'transient', code: 'ffmpeg_transient_io', detail: stderr.slice(-300) };
 	}
-	return { kind: 'unknown', code: `ffmpeg_exit_${run.status ?? 'null'}`, detail: stderr.slice(-300) };
+	return {
+		kind: 'unknown',
+		code: `ffmpeg_exit_${run.status ?? 'null'}`,
+		detail: stderr.slice(-300)
+	};
 }
 
 /**
@@ -171,7 +183,13 @@ function classifyBrandFfmpegFailure(run) {
  * @param {string} tmpOutputFile
  * @param {number} durationSeconds
  */
-function runFfmpegWithRecovery(ffmpegBin, primaryArgs, fallbackArgs, tmpOutputFile, durationSeconds) {
+function runFfmpegWithRecovery(
+	ffmpegBin,
+	primaryArgs,
+	fallbackArgs,
+	tmpOutputFile,
+	durationSeconds
+) {
 	const timeoutMs = Math.min(30 * 60_000, Math.max(180_000, Math.round(durationSeconds * 6_000)));
 	/** @param {string[]} args */
 	const invoke = (args) =>
@@ -193,7 +211,8 @@ function runFfmpegWithRecovery(ffmpegBin, primaryArgs, fallbackArgs, tmpOutputFi
 	if (run.status === 0) return run;
 
 	const failure = classifyBrandFfmpegFailure(run);
-	if (failure.detail) process.stderr.write(`[brand-ffmpeg] primary failed (${failure.code}): ${failure.detail}\n`);
+	if (failure.detail)
+		process.stderr.write(`[brand-ffmpeg] primary failed (${failure.code}): ${failure.detail}\n`);
 
 	// Fail fast on permanent disk/corrupt-input errors without wasting CPU on software fallback
 	if (failure.kind === 'permanent') {
@@ -214,7 +233,9 @@ function runFfmpegWithRecovery(ffmpegBin, primaryArgs, fallbackArgs, tmpOutputFi
 		if (run.status === 0) return run;
 		const fallbackFail = classifyBrandFfmpegFailure(run);
 		if (fallbackFail.detail) {
-			process.stderr.write(`[brand-ffmpeg] software fallback failed (${fallbackFail.code}): ${fallbackFail.detail}\n`);
+			process.stderr.write(
+				`[brand-ffmpeg] software fallback failed (${fallbackFail.code}): ${fallbackFail.detail}\n`
+			);
 		}
 		throw new Error(`${fallbackFail.code}: ${fallbackFail.detail || `exit ${run.status}`}`);
 	}
@@ -253,7 +274,10 @@ export function brandedOutputPath(options) {
  */
 function sanitizeBroadcastText(text, maxChars = 120) {
 	const cleaned = String(text)
-		.replace(/\p{Extended_Pictographic}|\p{Regional_Indicator}|\p{Emoji_Modifier}|[\uFE0E\uFE0F]|\u200D|\u20E3/gu, '')
+		.replace(
+			/\p{Extended_Pictographic}|\p{Regional_Indicator}|\p{Emoji_Modifier}|[\uFE0E\uFE0F]|\u200D|\u20E3/gu,
+			''
+		)
 		.replace(/\s+/gu, ' ')
 		.trim();
 	if (cleaned.length <= maxChars) return cleaned;
@@ -354,7 +378,9 @@ export function buildCollectionStandardArgs(options) {
 	const title = String(attribution?.title ?? '').trim();
 	const creator = String(attribution?.creator ?? '').trim();
 	const rawHandles = String(attribution?.handles ?? '').trim();
-	const rawPlatform = String(attribution?.platform ?? '').trim().replace(/:$/u, '');
+	const rawPlatform = String(attribution?.platform ?? '')
+		.trim()
+		.replace(/:$/u, '');
 	if (!handleOnly && title) lines.push(title);
 	if (!handleOnly && creator) lines.push(creator);
 	if (rawHandles) {
@@ -422,7 +448,10 @@ export function buildCollectionStandardArgs(options) {
 	const ffmpegThreads = resolveFfmpegThreads();
 	const args = ['-nostdin', '-hide_banner', '-loglevel', 'error', '-y'];
 	if (isVaapi) {
-		args.push('-vaapi_device', process.env.MEDIA_STUDIO_VAAPI_DEVICE?.trim() || '/dev/dri/renderD128');
+		args.push(
+			'-vaapi_device',
+			process.env.MEDIA_STUDIO_VAAPI_DEVICE?.trim() || '/dev/dri/renderD128'
+		);
 	}
 	if (ffmpegThreads !== null) {
 		args.push('-filter_complex_threads', String(ffmpegThreads));
@@ -436,9 +465,31 @@ export function buildCollectionStandardArgs(options) {
 	if (encoder === 'mac-hardware-h264') {
 		args.push('-c:v', 'h264_videotoolbox', '-b:v', '12M', '-maxrate', '16M', '-bufsize', '24M');
 	} else if (isNvenc) {
-		args.push('-c:v', 'h264_nvenc', '-preset', 'p4', '-b:v', '12M', '-maxrate', '16M', '-bufsize', '24M');
+		args.push(
+			'-c:v',
+			'h264_nvenc',
+			'-preset',
+			'p4',
+			'-b:v',
+			'12M',
+			'-maxrate',
+			'16M',
+			'-bufsize',
+			'24M'
+		);
 	} else if (isVaapi) {
-		args.push('-c:v', 'h264_vaapi', '-bf', '0', '-b:v', '12M', '-maxrate', '16M', '-bufsize', '24M');
+		args.push(
+			'-c:v',
+			'h264_vaapi',
+			'-bf',
+			'0',
+			'-b:v',
+			'12M',
+			'-maxrate',
+			'16M',
+			'-bufsize',
+			'24M'
+		);
 	} else {
 		args.push('-c:v', 'libx264', '-preset', 'medium', '-crf', '18');
 	}
@@ -494,15 +545,7 @@ export function buildCollectionStandardArgs(options) {
  * }} options
  */
 export function buildShortEpisodicArgs(options) {
-	const {
-		source,
-		outputFile,
-		durationSeconds,
-		logoPath,
-		fontPath,
-		encoder,
-		attribution
-	} = options;
+	const { source, outputFile, durationSeconds, logoPath, fontPath, encoder, attribution } = options;
 	// Short Film / Episodic Short broadcast treatment (1920x1080):
 	// Distinct from music videos (which use 3-line stacked lower-left credits) so viewers
 	// are immediately cued that this is narrative/short-film/episodic programming:
@@ -523,7 +566,9 @@ export function buildShortEpisodicArgs(options) {
 	const creator = String(attribution?.creator ?? '').trim();
 	const title = String(attribution?.title ?? '').trim();
 	const rawHandles = String(attribution?.handles ?? '').trim();
-	const rawPlatform = String(attribution?.platform ?? '').trim().replace(/:$/u, '');
+	const rawPlatform = String(attribution?.platform ?? '')
+		.trim()
+		.replace(/:$/u, '');
 	let socialPart = '';
 	if (rawHandles) {
 		const primaryHandle = rawHandles
@@ -531,7 +576,9 @@ export function buildShortEpisodicArgs(options) {
 			.map((part) => part.trim())
 			.filter(Boolean)[0];
 		if (primaryHandle) {
-			socialPart = /^(?:X|IG|YT|TikTok|Suno|Udio|YouTube|Instagram|Spotify|FB):/u.test(primaryHandle)
+			socialPart = /^(?:X|IG|YT|TikTok|Suno|Udio|YouTube|Instagram|Spotify|FB):/u.test(
+				primaryHandle
+			)
 				? primaryHandle
 				: rawPlatform
 					? `${rawPlatform}: ${primaryHandle}`
@@ -620,7 +667,10 @@ export function buildShortEpisodicArgs(options) {
 	const ffmpegThreads = resolveFfmpegThreads();
 	const args = ['-nostdin', '-hide_banner', '-loglevel', 'error', '-y'];
 	if (isVaapi) {
-		args.push('-vaapi_device', process.env.MEDIA_STUDIO_VAAPI_DEVICE?.trim() || '/dev/dri/renderD128');
+		args.push(
+			'-vaapi_device',
+			process.env.MEDIA_STUDIO_VAAPI_DEVICE?.trim() || '/dev/dri/renderD128'
+		);
 	}
 	if (ffmpegThreads !== null) {
 		args.push('-filter_complex_threads', String(ffmpegThreads));
@@ -634,9 +684,31 @@ export function buildShortEpisodicArgs(options) {
 	if (encoder === 'mac-hardware-h264') {
 		args.push('-c:v', 'h264_videotoolbox', '-b:v', '12M', '-maxrate', '16M', '-bufsize', '24M');
 	} else if (isNvenc) {
-		args.push('-c:v', 'h264_nvenc', '-preset', 'p4', '-b:v', '12M', '-maxrate', '16M', '-bufsize', '24M');
+		args.push(
+			'-c:v',
+			'h264_nvenc',
+			'-preset',
+			'p4',
+			'-b:v',
+			'12M',
+			'-maxrate',
+			'16M',
+			'-bufsize',
+			'24M'
+		);
 	} else if (isVaapi) {
-		args.push('-c:v', 'h264_vaapi', '-bf', '0', '-b:v', '12M', '-maxrate', '16M', '-bufsize', '24M');
+		args.push(
+			'-c:v',
+			'h264_vaapi',
+			'-bf',
+			'0',
+			'-b:v',
+			'12M',
+			'-maxrate',
+			'16M',
+			'-bufsize',
+			'24M'
+		);
 	} else {
 		args.push('-c:v', 'libx264', '-preset', 'medium', '-crf', '18');
 	}
@@ -750,7 +822,11 @@ export function brandVideo(options) {
 	const ffmpegBin = resolveBinary('MEDIA_STUDIO_FFMPEG_PATH', 'ffmpeg');
 	const tmpOutputFile = `${outputFile}.${process.pid}.${randomBytes(4).toString('hex')}.tmp.mp4`;
 
-	if (presetId === 'collection-standard' || presetId === 'bumper' || presetId === 'short-episodic') {
+	if (
+		presetId === 'collection-standard' ||
+		presetId === 'bumper' ||
+		presetId === 'short-episodic'
+	) {
 		const isShortEpisodic = presetId === 'short-episodic';
 		const handleOnly = presetId === 'bumper';
 		/** @param {import('../src/lib/finishing/contracts.ts').FinishingEncoder} enc */
@@ -873,7 +949,12 @@ export function brandVideo(options) {
 			if (ffmpegThreads === null || cmdArgs.includes('-threads')) return cmdArgs;
 			const cvIdx = cmdArgs.indexOf('-c:v');
 			if (cvIdx >= 0) {
-				return [...cmdArgs.slice(0, cvIdx), '-threads', String(ffmpegThreads), ...cmdArgs.slice(cvIdx)];
+				return [
+					...cmdArgs.slice(0, cvIdx),
+					'-threads',
+					String(ffmpegThreads),
+					...cmdArgs.slice(cvIdx)
+				];
 			}
 			return ['-threads', String(ffmpegThreads), ...cmdArgs];
 		};
@@ -962,8 +1043,14 @@ function main() {
 	const result = brandVideo({
 		source,
 		outDir: args.out,
-		presetId: /** @type {import('../src/lib/finishing/presets.ts').ShowFinishingPresetId | undefined} */ (args.preset),
-		encoder: /** @type {import('../src/lib/finishing/contracts.ts').FinishingEncoder | undefined} */ (args.encoder),
+		presetId:
+			/** @type {import('../src/lib/finishing/presets.ts').ShowFinishingPresetId | undefined} */ (
+				args.preset
+			),
+		encoder:
+			/** @type {import('../src/lib/finishing/contracts.ts').FinishingEncoder | undefined} */ (
+				args.encoder
+			),
 		logoPath: args.logo,
 		attribution: {
 			title,

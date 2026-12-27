@@ -63,7 +63,7 @@
 	}
 
 	const activeIndex = $derived(count > 0 ? wrapIndex(Math.round(visualIndex), count) : 0);
-	const activeItem = $derived(count > 0 ? items[activeIndex] ?? null : null);
+	const activeItem = $derived(count > 0 ? (items[activeIndex] ?? null) : null);
 	const activeDownloadJob = $derived(
 		activeItem ? downloadJobsByDid.get(activeItem.contentDid) : undefined
 	);
@@ -131,8 +131,7 @@
 			event.preventDefault();
 			const raw = Math.abs(event.deltaX) > Math.abs(event.deltaY) ? event.deltaX : event.deltaY;
 			// Normalize pixel/line wheel speeds smoothly
-			const deltaPx =
-				event.deltaMode === 1 ? raw * 28 : event.deltaMode === 2 ? raw * 320 : raw;
+			const deltaPx = event.deltaMode === 1 ? raw * 28 : event.deltaMode === 2 ? raw * 320 : raw;
 			wheelAccum += deltaPx;
 			const step = wheelAccum / 240;
 			if (Math.abs(step) >= 0.01) {
@@ -221,7 +220,11 @@
 		} else if (event.key === 'ArrowLeft') {
 			event.preventDefault();
 			stepBy(-1);
-		} else if ((event.key === 'Enter' || event.key === ' ') && activeItem && stageEl?.contains(document.activeElement)) {
+		} else if (
+			(event.key === 'Enter' || event.key === ' ') &&
+			activeItem &&
+			stageEl?.contains(document.activeElement)
+		) {
 			event.preventDefault();
 			onInspect(activeItem);
 		}
@@ -380,7 +383,9 @@
 				{#if isCenter}
 					<div class="center-play-cue" class:visible={hoveredCenter} aria-hidden="true">
 						<svg viewBox="0 0 24 24" width="22" height="22" fill="currentColor">
-							<path d="M8 5.14v13.72a1 1 0 0 0 1.53.85l10.86-6.86a1 1 0 0 0 0-1.7L9.53 4.29A1 1 0 0 0 8 5.14Z" />
+							<path
+								d="M8 5.14v13.72a1 1 0 0 0 1.53.85l10.86-6.86a1 1 0 0 0 0-1.7L9.53 4.29A1 1 0 0 0 8 5.14Z"
+							/>
 						</svg>
 					</div>
 				{/if}

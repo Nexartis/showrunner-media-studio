@@ -283,7 +283,10 @@ export function installBrandingFontUpload(
 	}
 
 	if (ext === '.zip') {
-		const tmpZip = join(customDir, `.upload-${Date.now()}-${Math.random().toString(36).slice(2)}.zip`);
+		const tmpZip = join(
+			customDir,
+			`.upload-${Date.now()}-${Math.random().toString(36).slice(2)}.zip`
+		);
 		try {
 			writeFileSync(tmpZip, bytes);
 			const listOut = execFileSync('unzip', ['-Z1', tmpZip], {

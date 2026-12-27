@@ -159,10 +159,12 @@ function isPidConfirmedDead(pid: number): boolean {
  * `branding_job_interrupted` so disk-hygiene protection remains intact while
  * unblocking Auto-Pilot and new rebrand launches.
  */
-export function reapStalledRebrandJobs(options: {
-	minIdleMs?: number;
-	nowMs?: number;
-} = {}): string[] {
+export function reapStalledRebrandJobs(
+	options: {
+		minIdleMs?: number;
+		nowMs?: number;
+	} = {}
+): string[] {
 	const minIdleMs = options.minIdleMs ?? DEFAULT_STALLED_REBRAND_IDLE_MS;
 	const nowMs = options.nowMs ?? Date.now();
 	const root = jobsRoot();
@@ -363,26 +365,49 @@ function assertCasInput(input: {
 		}
 		const valid = new Set<string>(BRANDING_CONTENT_TAGS);
 		for (const tag of input.contentTags) {
-			if (!valid.has(String(tag ?? '').trim().toLowerCase())) {
-				throw new BrandingReviewError('branding_content_tag_invalid', `Unknown content tag: ${String(tag)}`);
+			if (
+				!valid.has(
+					String(tag ?? '')
+						.trim()
+						.toLowerCase()
+				)
+			) {
+				throw new BrandingReviewError(
+					'branding_content_tag_invalid',
+					`Unknown content tag: ${String(tag)}`
+				);
 			}
 		}
 	}
 	if (input.dismissedFlags !== undefined) {
 		if (!Array.isArray(input.dismissedFlags)) {
-			throw new BrandingReviewError('branding_dismissed_flag_invalid', 'dismissedFlags must be an array');
+			throw new BrandingReviewError(
+				'branding_dismissed_flag_invalid',
+				'dismissedFlags must be an array'
+			);
 		}
 		const validFlags = new Set<string>(BRANDING_CONTEXT_FLAGS);
 		for (const flag of input.dismissedFlags) {
-			if (!validFlags.has(String(flag ?? '').trim().toLowerCase())) {
-				throw new BrandingReviewError('branding_dismissed_flag_invalid', `Unknown context flag: ${String(flag)}`);
+			if (
+				!validFlags.has(
+					String(flag ?? '')
+						.trim()
+						.toLowerCase()
+				)
+			) {
+				throw new BrandingReviewError(
+					'branding_dismissed_flag_invalid',
+					`Unknown context flag: ${String(flag)}`
+				);
 			}
 		}
 	}
 }
 
 function reviewPlatform(input: { handle?: string; platform?: string }) {
-	const prefix = input.handle?.trim().match(/^(X|IG|YT|Suno|Udio|TikTok|Instagram|YouTube|Spotify|FB):/u);
+	const prefix = input.handle
+		?.trim()
+		.match(/^(X|IG|YT|Suno|Udio|TikTok|Instagram|YouTube|Spotify|FB):/u);
 	return prefix?.[1] ?? (input.platform?.trim() || 'X');
 }
 
@@ -393,22 +418,25 @@ function reviewPlatform(input: { handle?: string; platform?: string }) {
  * on the same database file (WAL), so the `updated_at = expected` guard is the
  * write's own WHERE clause. The store remains the reader/projection owner.
  */
-function compareAndSetBrandingReview(input: {
-	sourceSha256: string;
-	sourcePath: string;
-	title: string;
-	artist: string;
-	handle?: string;
-	platform?: string;
-	template?: string;
-	decision?: BrandingDecision;
-	note?: string;
-	reviewerName?: string;
-	isPremiere?: boolean;
-	contentTags?: readonly string[];
-	dismissedFlags?: readonly string[];
-	expectedUpdatedAt?: string | null;
-}, approvedRender: string | null): BrandingReviewRecord {
+function compareAndSetBrandingReview(
+	input: {
+		sourceSha256: string;
+		sourcePath: string;
+		title: string;
+		artist: string;
+		handle?: string;
+		platform?: string;
+		template?: string;
+		decision?: BrandingDecision;
+		note?: string;
+		reviewerName?: string;
+		isPremiere?: boolean;
+		contentTags?: readonly string[];
+		dismissedFlags?: readonly string[];
+		expectedUpdatedAt?: string | null;
+	},
+	approvedRender: string | null
+): BrandingReviewRecord {
 	assertCasInput(input);
 	// Ensure schema migrations (including content_tags_json and dismissed_flags_json) have run before raw CAS SQL.
 	brandingStore();
@@ -573,7 +601,9 @@ function itemFrom(
 	// A legacy approval without a render pin still needs an explicit review.
 	const decision =
 		saved?.decision === 'approved' &&
-		(!currentRender || saved.approvedRender !== currentRender || !APPROVAL_RESEARCH_STATUSES.has(saved.researchStatus))
+		(!currentRender ||
+			saved.approvedRender !== currentRender ||
+			!APPROVAL_RESEARCH_STATUSES.has(saved.researchStatus))
 			? 'pending'
 			: (saved?.decision ?? 'pending');
 	const dismissedFlags = saved?.dismissedFlags ?? [];
@@ -608,9 +638,7 @@ function itemFrom(
 	};
 }
 
-export function listBrandingReviews(
-	runtime: Record<string, unknown> = {}
-): BrandingReviewList {
+export function listBrandingReviews(runtime: Record<string, unknown> = {}): BrandingReviewList {
 	const mediaRoots = resolveMediaRoots(runtime);
 	const root = incomingRoot(mediaRoots);
 	const inventory = scanIncomingVideos(root, {
@@ -777,8 +805,11 @@ export function saveBrandingReview(
 			normalizedInput.sourceSha256
 		);
 		if (!output || renderId(output) !== normalizedInput.reviewedRender) {
-			throw new BrandingReviewError('branding_preview_changed',
-				'The branded preview changed. Reload the label and review the current render before approving.', 409);
+			throw new BrandingReviewError(
+				'branding_preview_changed',
+				'The branded preview changed. Reload the label and review the current render before approving.',
+				409
+			);
 		}
 		approvedRender = normalizedInput.reviewedRender;
 	}
@@ -786,9 +817,9 @@ export function saveBrandingReview(
 	if (saved.handle.trim() && saved.reviewerName !== 'Auto-Pilot') {
 		// Sync single-handle curator edits to the per-creator registry; leave multi-handle
 		// collaboration attributions scoped to this video without polluting solo defaults.
-		const singleHandle = saved.handle.trim().match(
-			/^(X|IG|YT|TikTok|Suno|Udio):\s*@[A-Za-z0-9_.-]{1,40}$/u
-		);
+		const singleHandle = saved.handle
+			.trim()
+			.match(/^(X|IG|YT|TikTok|Suno|Udio):\s*@[A-Za-z0-9_.-]{1,40}$/u);
 		if (singleHandle) {
 			try {
 				upsertCreatorAttribution({
@@ -1007,9 +1038,7 @@ export async function validateBrandingReviews(
 				item.label.title &&
 				label.title.trim().toLowerCase() !== item.label.title.trim().toLowerCase()
 			) {
-				conflictNotes.push(
-					`Title updated from intake "${item.label.title}" to "${label.title}".`
-				);
+				conflictNotes.push(`Title updated from intake "${item.label.title}" to "${label.title}".`);
 			}
 			if (
 				item.label.artist &&
@@ -1109,9 +1138,7 @@ export async function validateBrandingReviews(
 		// Research evidence belongs to the triple it was researched for. Never
 		// attach it to a row whose label differs from the validated one.
 		const sameTriple =
-			label.title === saved.title &&
-			label.artist === saved.artist &&
-			label.handle === saved.handle;
+			label.title === saved.title && label.artist === saved.artist && label.handle === saved.handle;
 		if (!sameTriple) return;
 		// Research-only CAS: a concurrent save between the read above and this
 		// write wins, and the advisory validation skips the row.
@@ -1239,12 +1266,23 @@ export function resolveWordmarkLogoPath(
 	const local = join(workstationStateDir(resolveDesktopIntakeRoot()), 'brand-watermark.png');
 	let path = explicit && existsSync(explicit) ? explicit : local;
 	// Only the paired production desk gets the packaged CH04 artwork.
-	if (!existsSync(path) && session?.plane === 'prod' && session.siteDid?.trim() &&
+	if (
+		!existsSync(path) &&
+		session?.plane === 'prod' &&
+		session.siteDid?.trim() &&
 		session.showrunnerDid?.trim() &&
-		session.showrunnerBaseUrl?.trim().replace(/\/$/u, '') === 'https://' + SOUNDROOM_SHOWRUNNER_HOST) {
+		session.showrunnerBaseUrl?.trim().replace(/\/$/u, '') === 'https://' + SOUNDROOM_SHOWRUNNER_HOST
+	) {
 		const runtimeRoot = runtimeEnv.MEDIA_STUDIO_RUNTIME_ROOT?.trim() || process.cwd();
 		const staticWordmark = join(runtimeRoot, 'static', 'assets', 'soundroom', 'wordmark.png');
-		const builtWordmark = join(runtimeRoot, 'build', 'client', 'assets', 'soundroom', 'wordmark.png');
+		const builtWordmark = join(
+			runtimeRoot,
+			'build',
+			'client',
+			'assets',
+			'soundroom',
+			'wordmark.png'
+		);
 		path = existsSync(staticWordmark) ? staticWordmark : builtWordmark;
 	}
 	return path;
@@ -1267,8 +1305,10 @@ function brandingContext() {
 	};
 }
 
-type RenderInput = Pick<BrandingReviewRecord,
-	'sourceSha256' | 'title' | 'artist' | 'handle' | 'platform' | 'template' | 'contentTags'>;
+type RenderInput = Pick<
+	BrandingReviewRecord,
+	'sourceSha256' | 'title' | 'artist' | 'handle' | 'platform' | 'template' | 'contentTags'
+>;
 
 function computeRowRenderKey(
 	row: RenderInput,
@@ -1295,9 +1335,7 @@ function computeRowRenderKey(
 		template: row.template,
 		contentTags: [...(row.contentTags ?? [])].sort(),
 		renderSpec:
-			preset === 'short-episodic'
-				? 'aimvs-short-episodic-v1'
-				: 'aimvs-collection-standard-v3'
+			preset === 'short-episodic' ? 'aimvs-short-episodic-v1' : 'aimvs-collection-standard-v3'
 	};
 	return createHash('sha256').update(JSON.stringify({ scope, identity })).digest('hex');
 }
@@ -1437,7 +1475,9 @@ function matchesMaster(
 	const stat = lstatSync(file);
 	if (!stat.isFile() || stat.size === 0) return false;
 	ensureVerifiedMastersLoaded();
-	const stamp = [stat.dev, stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs, output.sha256].join(':');
+	const stamp = [stat.dev, stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs, output.sha256].join(
+		':'
+	);
 	if (!options.forceLiveHash && verifiedMasters.get(file) === stamp) return true;
 	if (sha256FileSync(file) !== output.sha256) return false;
 	if (verifiedMasters.size >= 4096) {
@@ -1452,10 +1492,13 @@ function matchesMaster(
 function completedOutputs(job: RebrandJob, dir: string, root: string) {
 	const outputs: RenderOutput[] = [];
 	if (job.status !== 'completed' && job.status !== 'running') return [];
-	if (job.outDir !== join(root, `_branded_curated_${job.id.slice(6)}`) ||
-		!lstatSync(job.outDir).isDirectory()) return [];
+	if (
+		job.outDir !== join(root, `_branded_curated_${job.id.slice(6)}`) ||
+		!lstatSync(job.outDir).isDirectory()
+	)
+		return [];
 	if (workerOutcome(job, dir, outputs)?.status !== 'completed') return [];
-	return outputs.filter(o => o.status === 'branded' || o.status === 'already_branded');
+	return outputs.filter((o) => o.status === 'branded' || o.status === 'already_branded');
 }
 
 function localStatSig(filePath: string): string {
@@ -1556,7 +1599,8 @@ function findReplayableRebrandJob(requestKey: string, intakeRoot: string): Rebra
 			if (live.status === 'failed' || live.status === 'completed_with_errors') continue;
 			if (live.status === 'completed') {
 				const outputs = completedOutputs(job, join(root, name), intakeRoot);
-				if (outputs.length !== job.itemCount || !outputs.every(o => matchesMaster(o, job.outDir))) continue;
+				if (outputs.length !== job.itemCount || !outputs.every((o) => matchesMaster(o, job.outDir)))
+					continue;
 			}
 			candidates.push(live);
 		} catch {
@@ -1598,7 +1642,11 @@ function workerRun(job: RebrandJob): string {
 
 // Inspect only local, regular files. Keep the parent's receipt intact and
 // never use elapsed time, counters alone or a persisted PID to infer exit.
-function workerOutcome(job: RebrandJob, dir: string, outputs?: RenderOutput[]): Partial<RebrandJob> | null {
+function workerOutcome(
+	job: RebrandJob,
+	dir: string,
+	outputs?: RenderOutput[]
+): Partial<RebrandJob> | null {
 	if ((!outputs && job.status !== 'running') || !job.manifestSha256) return null;
 	try {
 		const receipt = join(dir, 'worker-exit.json');
@@ -1942,7 +1990,9 @@ export function startRebrandJob(
 		);
 	}
 	const keys = renderKeys(validApproved, context, { forceActiveFont: true });
-	const requestKey = createHash('sha256').update(JSON.stringify([...keys.values()].sort())).digest('hex');
+	const requestKey = createHash('sha256')
+		.update(JSON.stringify([...keys.values()].sort()))
+		.digest('hex');
 	const replay = findReplayableRebrandJob(requestKey, root);
 	if (replay) return replay;
 
@@ -2032,15 +2082,7 @@ export function startRebrandJob(
 	const useBundledWorker = Boolean(bundledWorker && existsSync(bundledWorker));
 	const childCommand = useBundledWorker ? process.execPath : 'pnpm';
 	const childArgs = useBundledWorker
-		? [
-				bundledWorker!,
-				'--manifest',
-				manifestPath,
-				'--out',
-				outDir,
-				'--results',
-				resultsPath
-			]
+		? [bundledWorker!, '--manifest', manifestPath, '--out', outDir, '--results', resultsPath]
 		: [
 				'exec',
 				'tsx',

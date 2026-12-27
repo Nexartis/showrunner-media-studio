@@ -213,7 +213,12 @@
 	async function collectDroppedFiles(dataTransfer: DataTransfer): Promise<File[]> {
 		const items = Array.from(dataTransfer.items ?? []);
 		const entries = items
-			.map((item) => (item as DataTransferItem & { webkitGetAsEntry?: () => FileSystemEntry | null }).webkitGetAsEntry?.() ?? null)
+			.map(
+				(item) =>
+					(
+						item as DataTransferItem & { webkitGetAsEntry?: () => FileSystemEntry | null }
+					).webkitGetAsEntry?.() ?? null
+			)
 			.filter((entry): entry is FileSystemEntry => entry !== null);
 
 		if (entries.length === 0) {
@@ -303,7 +308,8 @@
 			}}
 		/>
 		<div class="dropzone-copy">
-			<strong>{busy ? 'Installing fonts…' : 'Drop a Fonts folder, .ttf, .otf, or .zip here'}</strong>
+			<strong>{busy ? 'Installing fonts…' : 'Drop a Fonts folder, .ttf, .otf, or .zip here'}</strong
+			>
 			<span>
 				Drag your whole <code>Fonts</code> folder, individual <code>.ttf</code>/<code>.otf</code>
 				files, or a <code>.zip</code> pack straight in.

@@ -72,7 +72,9 @@
 				<div class="modal-video-preview">
 					{#if videoError}
 						<div class="video-fallback" role="status">
-							<p>Preview playback unavailable. The local video stream could not be loaded or decoded.</p>
+							<p>
+								Preview playback unavailable. The local video stream could not be loaded or decoded.
+							</p>
 							<button
 								type="button"
 								class="btn-flow-secondary"
@@ -105,7 +107,10 @@
 				</div>
 			{:else}
 				<div class="video-remote-notice" role="status">
-					<span>This video is still on your Showrunner site. Download it locally to stream and brand it.</span>
+					<span
+						>This video is still on your Showrunner site. Download it locally to stream and brand
+						it.</span
+					>
 				</div>
 			{/if}
 
@@ -149,7 +154,11 @@
 				<span class="dismiss-hint">Press Esc or click outside to return to deck</span>
 				<div class="modal-actions-buttons">
 					{#if !content.sourceFilePath}
-						<button type="button" class="btn-flow-secondary" onclick={() => onQueueDownload(content)}>
+						<button
+							type="button"
+							class="btn-flow-secondary"
+							onclick={() => onQueueDownload(content)}
+						>
 							Download Video
 						</button>
 					{:else if onOpenBrandReview}

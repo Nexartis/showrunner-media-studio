@@ -596,7 +596,11 @@
 	async function publishWheel(comp: CompPlanSummary) {
 		if (!plan || !comp.plan || loading || publishingCompId) return;
 		const record = currentBroadcastRecord(comp);
-		const { channel, isLive, needsAttachment } = deliveryChannelStatus(record, broadcastChannels, selectedChannelId);
+		const { channel, isLive, needsAttachment } = deliveryChannelStatus(
+			record,
+			broadcastChannels,
+			selectedChannelId
+		);
 		if (!channel || isLive || needsAttachment || isPublishActive(record)) return;
 		publishingCompId = comp.compId;
 		statusMessage = `Starting publish for ${comp.title || comp.name}${channel ? ` → ${channel.name}` : ''}…`;
@@ -660,7 +664,8 @@
 				return;
 			}
 			broadcastRecords = { ...broadcastRecords, [comp.compId]: res.data.record };
-			statusMessage = res.data.record.message || `Attached ${comp.title || comp.name} to ${targetChannelName}.`;
+			statusMessage =
+				res.data.record.message || `Attached ${comp.title || comp.name} to ${targetChannelName}.`;
 			ensureBroadcastPolling();
 		} finally {
 			attachingCompId = null;
@@ -859,7 +864,9 @@
 		{@const pendingSyncCount =
 			brandedSummary.pendingUploadCount + brandedSummary.pendingRegistrationCount}
 		{@const syncNotes = displayJob
-			? displayJob.items.filter((i) => ['failed', 'registration_pending', 'skipped'].includes(i.phase))
+			? displayJob.items.filter((i) =>
+					['failed', 'registration_pending', 'skipped'].includes(i.phase)
+				)
 			: []}
 		<section
 			class="branded-sync-bar"
@@ -1082,8 +1089,7 @@
 								<details class="card-notes">
 									<summary class="card-notes-summary">
 										<span>Show notes ({issueCount})</span>
-										<span class="card-notes-meta"
-											>{signoff.holdsCleared ? 'Reviewed' : 'View'}</span
+										<span class="card-notes-meta">{signoff.holdsCleared ? 'Reviewed' : 'View'}</span
 										>
 									</summary>
 									<div class="card-notes-body">
@@ -1315,9 +1321,11 @@
 					publishingCompId === comp.compId ||
 					attachingCompId === comp.compId ||
 					isPublishActive(bcast)}
-				{@const { isLive, needsAttachment, channel: targetChannel } = deliveryChannelStatus(
-					bcast, broadcastChannels, selectedChannelId
-				)}
+				{@const {
+					isLive,
+					needsAttachment,
+					channel: targetChannel
+				} = deliveryChannelStatus(bcast, broadcastChannels, selectedChannelId)}
 				{@const attachFailed = bcast?.channelAttachStatus === 'failed'}
 				<div
 					class="delivery-card-slot"
@@ -1397,7 +1405,7 @@
 							activePublish ||
 							busyCompId === comp.compId ||
 							(isMastered &&
-								(!targetChannel && !(needsAttachment && bcast?.channelId) ||
+								((!targetChannel && !(needsAttachment && bcast?.channelId)) ||
 									loading ||
 									Boolean(publishingCompId) ||
 									Boolean(attachingCompId)))}
@@ -1434,7 +1442,9 @@
 									<select
 										id={`bcast-ch-${comp.compId}`}
 										bind:value={selectedChannelId}
-										disabled={activePublish || Boolean(publishingCompId) || Boolean(attachingCompId)}
+										disabled={activePublish ||
+											Boolean(publishingCompId) ||
+											Boolean(attachingCompId)}
 									>
 										<option value="" disabled>Select a channel</option>
 										{#each broadcastChannels as ch (ch.id)}
@@ -1444,15 +1454,20 @@
 								{/if}
 							</div>
 						{:else if isMastered && !isLive && !loading && !activePublish}
-							<p class="bcast-note">No channel is available. Check the Showrunner connection and refresh.</p>
+							<p class="bcast-note">
+								No channel is available. Check the Showrunner connection and refresh.
+							</p>
 						{/if}
 						{#if needsAttachment && !activePublish}
 							<div class="bcast-progress" role="status">
 								<span class="bcast-progress-label">
-									Steps 1–4 complete (HLS ready) · Step 5 {attachFailed ? 'failed' : 'pending channel attach'}
+									Steps 1–4 complete (HLS ready) · Step 5 {attachFailed
+										? 'failed'
+										: 'pending channel attach'}
 								</span>
 								<p class="bcast-note">
-									{bcast?.error || 'Wheel is already uploaded & HLS encoded. Click Reconcile & Retry Channel Attach — no re-upload needed.'}
+									{bcast?.error ||
+										'Wheel is already uploaded & HLS encoded. Click Reconcile & Retry Channel Attach — no re-upload needed.'}
 								</p>
 							</div>
 						{/if}
@@ -1527,7 +1542,9 @@
 											disabled={busyCompId === comp.compId || activePublish}
 											onclick={() => void preparePackage(comp.compId, comp.plan?.digest)}
 										>
-											{busyCompId === comp.compId ? 'Preparing local copy…' : 'Stage local copy only'}
+											{busyCompId === comp.compId
+												? 'Preparing local copy…'
+												: 'Stage local copy only'}
 										</button>
 									{/if}
 								</div>
@@ -1582,9 +1599,7 @@
 							<section class="notes-section" aria-label="Lineup notes">
 								<h3>
 									Lineup notes
-									<span class="notes-section-count"
-										>{programmingIssues.length} · non-blocking</span
-									>
+									<span class="notes-section-count">{programmingIssues.length} · non-blocking</span>
 								</h3>
 								<ul class="notes-list">
 									{#each programmingIssues as issue, idx (`${issue.code}-${idx}`)}

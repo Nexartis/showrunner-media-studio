@@ -221,7 +221,13 @@
 		const rawX = rect ? rect.left + rect.width / 2 - popW / 2 : event.clientX;
 		const x = Math.max(12, Math.min(window.innerWidth - popW - 12, rawX));
 		const aboveY = rect ? rect.top - popH - 8 : event.clientY - popH - 8;
-		const y = aboveY >= 12 ? aboveY : Math.max(12, Math.min(window.innerHeight - popH - 12, (rect?.bottom ?? event.clientY) + 8));
+		const y =
+			aboveY >= 12
+				? aboveY
+				: Math.max(
+						12,
+						Math.min(window.innerHeight - popH - 12, (rect?.bottom ?? event.clientY) + 8)
+					);
 		openTransitionPopover = { index, x, y };
 	}
 
@@ -284,16 +290,13 @@
 			{@const repeatArtist = isSameCreatorAsPrevious(index)}
 			{@const startSec = startSecForIndex(index)}
 			{@const durSec = Math.max(1, item?.durationSeconds ?? 0)}
-			{@const playPct = isActive && durSec > 0 ? Math.max(0, Math.min(100, (playerCurrentTime / durSec) * 100)) : 0}
+			{@const playPct =
+				isActive && durSec > 0 ? Math.max(0, Math.min(100, (playerCurrentTime / durSec) * 100)) : 0}
 			{@const widthPx = cardWidthPx(item, cue)}
 			{@const thumbPath = stripThumbPath(item)}
 
 			<!-- Clip / Bumper Card + Ruler Tick -->
-			<div
-				class="strip-slot"
-				style:width={`${widthPx}px`}
-				data-strip-cue-index={index}
-			>
+			<div class="strip-slot" style:width={`${widthPx}px`} data-strip-cue-index={index}>
 				<div class="slot-ruler-tick" class:active={isActive}>
 					<span class="ruler-tc">{formatTimecode(startSec)}</span>
 					<span class="ruler-line" aria-hidden="true"></span>
@@ -413,10 +416,14 @@
 							{#if !item}
 								Missing from library
 							{:else}
-								{item.creatorName || item.artist || (cue.kind === 'bumper' ? 'Station Bumper' : 'Unknown creator')}
+								{item.creatorName ||
+									item.artist ||
+									(cue.kind === 'bumper' ? 'Station Bumper' : 'Unknown creator')}
 							{/if}
-							{#if zoom >= 1.25 && item?.genre} · {item.genre}{/if}
-							{#if zoom >= 1.5 && item?.bpm} · {item.bpm} BPM{/if}
+							{#if zoom >= 1.25 && item?.genre}
+								· {item.genre}{/if}
+							{#if zoom >= 1.5 && item?.bpm}
+								· {item.bpm} BPM{/if}
 						</span>
 						{#if (showCueRationales || zoom >= 1.75) && rationaleByClipId?.[cue.id]}
 							<p class="card-rationale">
@@ -460,7 +467,11 @@
 			{#if index < items.length - 1}
 				{@const boundarySpec = cue.transitionToNext}
 				{@const isCustom = isCustomTransitionSpec(boundarySpec, defaultTransitionTemplate)}
-				{@const resolvedTr = resolveBoundaryTransition(boundarySpec, fps, defaultTransitionTemplate)}
+				{@const resolvedTr = resolveBoundaryTransition(
+					boundarySpec,
+					fps,
+					defaultTransitionTemplate
+				)}
 				{@const trGlyph = formatTransitionGlyph(resolvedTr)}
 				{@const trBadge = formatTransitionSummaryBadge(resolvedTr)}
 				{@const isPopOpen = openTransitionPopover?.index === index}
@@ -533,8 +544,10 @@
 	{@const popIdx = openTransitionPopover.index}
 	{@const popCue = items[popIdx]}
 	{@const nextCue = items[popIdx + 1]}
-	{@const fromItem = effectiveCatalogById.get(popCue?.id ?? '') ?? catalogById.get(popCue?.id ?? '')}
-	{@const toItem = effectiveCatalogById.get(nextCue?.id ?? '') ?? catalogById.get(nextCue?.id ?? '')}
+	{@const fromItem =
+		effectiveCatalogById.get(popCue?.id ?? '') ?? catalogById.get(popCue?.id ?? '')}
+	{@const toItem =
+		effectiveCatalogById.get(nextCue?.id ?? '') ?? catalogById.get(nextCue?.id ?? '')}
 	<TransitionConfiguratorPopover
 		boundaryIndex={popIdx}
 		fromTitle={fromItem?.title || fromItem?.name || popCue?.id || `Cue #${popIdx + 1}`}
