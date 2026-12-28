@@ -185,9 +185,12 @@ describe('Portable Showrunner Studio Configuration & Data Bundle (Machine Migrat
 					new Date().toISOString()
 				);
 		} finally {
+			rawCiA.prepare('UPDATE catalog_items SET prior_episodes_json=?, playlist_appearances=8, never_aired=1, airing_count=7')
+				.run(JSON.stringify(['Private episode']));
 			rawCiA.close();
 		}
 
+		writeFileSync(join(machineA.compilerOut, 'broadcast-history.json'), JSON.stringify({ title: 'Private episode' }));
 		// 1. Export portable bundle from Machine A
 		const bundle = exportStudioProfileBundle({
 			runtimeEnv: machineA.env,
@@ -195,6 +198,7 @@ describe('Portable Showrunner Studio Configuration & Data Bundle (Machine Migrat
 				showrunner_studio_prefs: { splitMode: 'equal', curatorReservePercent: 15 }
 			}
 		});
+		expect(bundle.payload.showCompiler.broadcastHistory).toBeNull();
 
 		expect(bundle.schema).toBe(STUDIO_PROFILE_BUNDLE_SCHEMA);
 		expect(bundle.secretsIncluded).toBe(false);
@@ -205,6 +209,18 @@ describe('Portable Showrunner Studio Configuration & Data Bundle (Machine Migrat
 
 		// Security invariant: ZERO secrets/tokens/API keys anywhere in exported JSON
 		const serialized = JSON.stringify(bundle);
+		expect(serialized).not.toContain('Private episode');
+		expect(bundle.payload.catalogIntelligence.items[0]).toMatchObject({
+			airing_count: 0, playlist_appearances: 0, never_aired: 0, prior_episodes_json: '[]'
+		});
+		const shared = new CatalogIntelligenceStore(ciDbA);
+		try {
+			expect(shared.listAll()[0]).toMatchObject({ airingCount: 0, priorEpisodes: [], neverAired: false });
+			expect(shared.search({ neverAired: true }).total).toBe(0);
+			expect(shared.search({ neverAired: false }).total).toBe(0);
+		} finally {
+			shared.close();
+		}
 		expect(serialized).not.toContain('fixture-access-token-must-never-export');
 		expect(serialized).not.toContain('fixture-refresh-token-must-never-export');
 		expect(serialized).not.toContain('fixture-gemini-key-must-never-export');

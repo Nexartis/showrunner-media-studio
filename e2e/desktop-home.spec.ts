@@ -80,6 +80,8 @@ test('operator can inspect tab labels without starting work, return home, and re
 	await expect(downloads).toHaveAttribute('aria-selected', 'true');
 	await page.goBack();
 	await expect(initial).toHaveAttribute('aria-selected', 'true');
+	// The tab state is restored before the submissions panel installs its keyboard handler.
+	await expect(page.getByRole('searchbox')).toBeVisible();
 	await page.keyboard.press('/');
 	await expect(page.getByRole('searchbox')).toBeFocused();
 	await page.keyboard.type('demo');

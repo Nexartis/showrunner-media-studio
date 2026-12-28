@@ -50,11 +50,12 @@
 			1,
 			analytics.freshness.premiereCount +
 				analytics.freshness.unplayedCount +
+				analytics.freshness.unknownCount +
 				analytics.freshness.restedCount +
 				analytics.freshness.recentRepeatCount
 		)
 	);
-	const freshPct = $derived(Math.round(analytics.freshness.freshRatio * 100));
+	const freshPct = $derived(analytics.freshness.freshRatio === null ? null : Math.round(analytics.freshness.freshRatio * 100));
 
 	const relevantCrossShow = $derived(
 		crossShowOverlaps.filter((ov) => ov.compIds.includes(analytics.compId))
@@ -132,14 +133,14 @@
 				<button
 					type="button"
 					class="pulse-pill"
-					class:ok={freshPct >= 60}
+					class:ok={freshPct !== null && freshPct >= 60}
 					onclick={() => {
 						activeTab = 'balance';
 						if (!expanded) onToggleExpanded?.();
 					}}
 					title="Premieres, unplayed gems, and rotation freshness"
 				>
-					{analytics.freshness.premiereCount > 0 ? `${analytics.freshness.premiereCount}★ · ` : ''}{freshPct}% fresh
+					{analytics.freshness.premiereCount > 0 ? `${analytics.freshness.premiereCount}★ · ` : ''}{freshPct === null ? 'History unknown' : `${freshPct}% fresh${analytics.freshness.unknownCount ? ' (known clips)' : ''}`}
 				</button>
 				<button
 					type="button"
@@ -359,7 +360,8 @@
 							<h4>Freshness &amp; Rotation Mix</h4>
 							<span class="muted">
 								{analytics.freshness.premiereCount} premieres · {analytics.freshness.unplayedCount} unplayed ·
-								{analytics.freshness.restedCount} rested · {analytics.freshness.recentRepeatCount} recent
+								{analytics.freshness.restedCount} rested · {analytics.freshness.recentRepeatCount} recent ·
+								{analytics.freshness.unknownCount} unknown
 							</span>
 						</div>
 						<div class="stacked-bar" aria-label="Freshness distribution">

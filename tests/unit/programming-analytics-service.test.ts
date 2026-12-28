@@ -81,6 +81,18 @@ function sampleCatalog(): AnalyticsCatalogCue[] {
 }
 
 describe('Programming Intelligence & Compilation Analytics Service', () => {
+	it('keeps missing history and unverified zero counts out of rotation metrics', () => {
+		const report = analyzeShow({
+			comp: { id: 'offline', title: 'Offline', targetMinutes: 2,
+				items: [{ id: 'missing', kind: 'clip' }, { id: 'unknown', kind: 'clip' }] },
+			catalogById: new Map([['unknown', { id: 'unknown', kind: 'clip', durationSeconds: 60, airingCount: 0, neverAired: false }]])
+		});
+		expect(report.freshness).toMatchObject({
+			unknownCount: 2, premiereCount: 0, unplayedCount: 0,
+			recentRepeatCount: 0, restedCount: 0, freshRatio: null
+		});
+	});
+
 	it('computes live energy/BPM/loudness/freshness/diversity analytics strictly as non-blocking advisories', () => {
 		const catalog = sampleCatalog();
 		const comp: AnalyticsCompInput = {

@@ -10,6 +10,7 @@
 
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
+import { readStoredDesktopSession } from './local-showrunner-session';
 import { didEquivalenceKey } from '../did/ocme-did';
 import { listSignalDocs } from '../../../packages/signal-core/src/index';
 import { writeJsonAtomic } from './atomic-file';
@@ -30,6 +31,8 @@ import { resolveArtifactRoot } from './media-boundary';
 import { fetchUnifiedMultiSourceCatalog } from './multi-source-catalog';
 import { isEmbeddedSignalMode } from './research-validation';
 import {
+	contextualInventoryScope,
+	currentInventoryIdentity,
 	getBroadcastHistory,
 	readCachedBroadcastHistory,
 	type BroadcastHistorySnapshot,
@@ -62,7 +65,9 @@ import type {
 
 const CONTEXTUAL_CATALOG_TTL_MS = 10 * 60_000;
 
-const cachedCatalogByPath = new Map<string, { sig: string; store: ContextualCatalogStore }>();
+// The scope marker also excludes older caches containing inferred airing data.
+type ScopedCatalog = ContextualCatalogStore & { inventoryScope: string | null };
+const cachedCatalogByPath = new Map<string, { sig: string; store: ScopedCatalog }>();
 const inFlightSyncByOutDir = new Map<string, Promise<ContextualCatalogStore>>();
 
 export function contextualCatalogPath(outDir: string): string {
@@ -70,13 +75,20 @@ export function contextualCatalogPath(outDir: string): string {
 }
 
 export function readCachedContextualCatalog(outDir: string): ContextualCatalogStore | null {
+	return readScopedCatalog(outDir);
+}
+
+function readScopedCatalog(outDir: string): ScopedCatalog | null {
+	const scope = contextualInventoryScope(outDir);
+	if (!scope) return null;
 	const file = contextualCatalogPath(outDir);
 	try {
 		const st = statSync(file);
 		const sig = `${st.dev}:${st.ino}:${st.size}:${st.mtimeMs}:${st.ctimeMs}`;
 		const hit = cachedCatalogByPath.get(file);
-		if (hit && hit.sig === sig) return hit.store;
-		const parsed = JSON.parse(readFileSync(file, 'utf8')) as ContextualCatalogStore;
+		if (hit && hit.sig === sig) return hit.store.inventoryScope === scope ? hit.store : null;
+		const parsed = JSON.parse(readFileSync(file, 'utf8')) as ScopedCatalog;
+		if (parsed?.inventoryScope !== scope) return null;
 		if (parsed?.schema !== CONTEXTUAL_CATALOG_SCHEMA || !Array.isArray(parsed.items)) return null;
 		cachedCatalogByPath.set(file, { sig, store: parsed });
 		return parsed;
@@ -260,6 +272,7 @@ export async function syncContextualCatalog(
 	options: SyncContextualCatalogOptions
 ): Promise<ContextualCatalogStore> {
 	const { outDir } = options;
+	const original = currentInventoryIdentity();
 	const localCatalogItems =
 		typeof options.localCatalogItems === 'function'
 			? await options.localCatalogItems()
@@ -268,16 +281,19 @@ export async function syncContextualCatalog(
 	const volumeOnlineCache = new Map<string, boolean>();
 
 	// 1. Load cached or refreshed Broadcast History
-	let historySnapshot: BroadcastHistorySnapshot | null = await readCachedBroadcastHistory(outDir);
-	if (!options.skipRemote && (options.forceRefresh || !historySnapshot)) {
-		try {
-			historySnapshot = await getBroadcastHistory({
-				outDir,
-				forceRefresh: Boolean(options.forceRefresh)
-			});
-		} catch {
-			// Keep cached history if live Showrunner is temporarily offline
-		}
+	let historySnapshot: BroadcastHistorySnapshot | null = null;
+	try {
+		historySnapshot = options.skipRemote
+			? await readCachedBroadcastHistory(outDir)
+			: await getBroadcastHistory({ outDir, forceRefresh: Boolean(options.forceRefresh) });
+	} catch {
+		// Only getBroadcastHistory may authorize a fallback to a previously cached inventory.
+	}
+
+	const inventoryScope = contextualInventoryScope(outDir);
+	if (original !== currentInventoryIdentity() ||
+		(historySnapshot?.inventoryStamp && historySnapshot.inventoryStamp !== inventoryScope)) {
+		throw new Error('Showrunner session changed.');
 	}
 
 	// 2. Load local Branding Review inventory (catches downloaded/branded items awaiting approval)
@@ -673,25 +689,13 @@ export async function syncContextualCatalog(
 			...rich.seasons
 		])].sort();
 
-		const airingCount = Number(raw.airingCount ?? hist?.airingCount ?? 0);
-		const playlistAppearances = Number(raw.playlistAppearances ?? hist?.playlistAppearances ?? 0);
-		const lastAiredAt =
-			(typeof raw.lastAiredAt === 'string' ? raw.lastAiredAt : null) ??
-			hist?.lastAiredAt ??
-			null;
-		const daysSinceLastAired =
-			typeof raw.daysSinceLastAired === 'number'
-				? raw.daysSinceLastAired
-				: (hist?.daysSinceLastAired ?? null);
-		const neverAired =
-			typeof raw.neverAired === 'boolean'
-				? raw.neverAired
-				: hist
-					? hist.neverAired
-					: airingCount === 0 && playlistAppearances === 0;
-		const priorEpisodes = Array.isArray(raw.priorEpisodes)
-			? raw.priorEpisodes
-			: (hist?.episodeTitles ?? []);
+		// Only the current scoped snapshot can supply playlist and airing data.
+		const airingCount = hist?.airingCount ?? 0;
+		const playlistAppearances = hist?.playlistAppearances ?? 0;
+		const lastAiredAt = hist?.lastAiredAt ?? null;
+		const daysSinceLastAired = hist?.daysSinceLastAired ?? null;
+		const neverAired = hist?.neverAired === true && airingCount === 0 && lastAiredAt === null;
+		const priorEpisodes = hist?.episodeTitles ?? [];
 
 		const handle =
 			(typeof raw.handle === 'string' && raw.handle.trim() ? raw.handle.trim() : null) ??
@@ -750,7 +754,7 @@ export async function syncContextualCatalog(
 			lastAiredAt,
 			daysSinceLastAired,
 			neverAired,
-			isFavorite: Boolean(raw.isFavorite ?? hist?.isFavorite),
+			isFavorite: Boolean(hist?.isFavorite),
 			priorEpisodes,
 			integratedLufs: typeof raw.integratedLufs === 'number' ? raw.integratedLufs : null,
 			bpm: typeof raw.bpm === 'number' ? raw.bpm : null,
@@ -860,7 +864,7 @@ export async function syncContextualCatalog(
 			playlistAppearances: hist?.playlistAppearances ?? 0,
 			lastAiredAt: hist?.lastAiredAt ?? null,
 			daysSinceLastAired: hist?.daysSinceLastAired ?? null,
-			neverAired: hist ? hist.neverAired : true,
+			neverAired: hist?.neverAired === true,
 			isFavorite: Boolean(hist?.isFavorite),
 			priorEpisodes: hist?.episodeTitles ?? [],
 			integratedLufs: null,
@@ -1018,7 +1022,7 @@ export async function syncContextualCatalog(
 			reviewDecision: null,
 			researchStatus: sig ? 'verified' : null,
 			safetyStatus: null,
-			isPremiere: hist ? hist.neverAired : true,
+			isPremiere: hist?.neverAired === true,
 			sourceIds: [sourceId],
 			sourceNames: [sourceName],
 			primarySourceType: sourceType,
@@ -1032,7 +1036,7 @@ export async function syncContextualCatalog(
 			playlistAppearances: hist?.playlistAppearances ?? 0,
 			lastAiredAt: hist?.lastAiredAt ?? null,
 			daysSinceLastAired: hist?.daysSinceLastAired ?? null,
-			neverAired: hist ? hist.neverAired : true,
+			neverAired: hist?.neverAired === true,
 			isFavorite: Boolean(hist?.isFavorite),
 			priorEpisodes: hist?.episodeTitles ?? [],
 			integratedLufs: null,
@@ -1073,10 +1077,11 @@ export async function syncContextualCatalog(
 		return a.title.localeCompare(b.title);
 	});
 
-	const store: ContextualCatalogStore = {
+	const store: ScopedCatalog = {
+		inventoryScope,
 		schema: CONTEXTUAL_CATALOG_SCHEMA,
 		syncedAt: new Date().toISOString(),
-		broadcastHistorySyncedAt: historySnapshot?.fetchedAt ?? null,
+		broadcastHistorySyncedAt: historySnapshot?.source === 'offline' ? null : historySnapshot?.fetchedAt ?? null,
 		sources: sourcesSummary,
 		totals: {
 			total: items.length,
@@ -1087,7 +1092,7 @@ export async function syncContextualCatalog(
 			withIntelligence: items.filter((i) => i.energy !== null || i.bpm !== null).length,
 			withVisualAnalysis: items.filter((i) => (i.visualAnalysisVersion ?? 0) >= 2).length,
 			enrichedLibraryCount: enrichedLibrary.totalEntries,
-			withPlayHistory: items.filter((i) => i.airingCount > 0 || i.playlistAppearances > 0).length,
+			withPlayHistory: items.filter((i) => i.airingCount > 0).length,
 			neverAired: items.filter((i) => i.neverAired).length,
 			narrativeOrFilm: items.filter(
 				(i) =>
@@ -1106,7 +1111,13 @@ export async function syncContextualCatalog(
 	};
 
 	const filePath = contextualCatalogPath(outDir);
-	await writeJsonAtomic(filePath, store);
+	if (inventoryScope !== contextualInventoryScope(outDir) ||
+		original !== currentInventoryIdentity()) {
+		throw new Error('Showrunner access changed. Refresh the catalog.');
+	}
+	if (!inventoryScope) return store;
+	await writeJsonAtomic(filePath, store, 0o600);
+	if (inventoryScope !== contextualInventoryScope(outDir)) throw new Error('Playlist inventory changed.');
 	try {
 		const st = statSync(filePath);
 		cachedCatalogByPath.set(filePath, {
@@ -1127,7 +1138,7 @@ export async function rehydrateDeepMetadataInPlace(
 	outDir: string,
 	artifactRoot: string
 ): Promise<ContextualCatalogStore | null> {
-	const cached = readCachedContextualCatalog(outDir);
+	const cached = readScopedCatalog(outDir);
 	if (!cached) return null;
 	const deepDbPath = catalogIntelligenceDbPath(artifactRoot);
 	if (!existsSync(deepDbPath)) return cached;
@@ -1191,7 +1202,7 @@ export async function rehydrateDeepMetadataInPlace(
 		return item;
 	});
 
-	const updated: ContextualCatalogStore = {
+	const updated: ScopedCatalog = {
 		...cached,
 		syncedAt: new Date().toISOString(),
 		totals: {
@@ -1204,7 +1215,9 @@ export async function rehydrateDeepMetadataInPlace(
 		items
 	};
 	const filePath = contextualCatalogPath(outDir);
-	await writeJsonAtomic(filePath, updated);
+	if (updated.inventoryScope !== contextualInventoryScope(outDir)) return null;
+	await writeJsonAtomic(filePath, updated, 0o600);
+	if (updated.inventoryScope !== contextualInventoryScope(outDir)) return null;
 	try {
 		const st = statSync(filePath);
 		cachedCatalogByPath.set(filePath, {
@@ -1229,7 +1242,10 @@ export async function getOrSyncContextualCatalog(
 			}
 		}
 	}
-	const inflightKey = `${options.outDir}::${options.forceRefresh ? 'force' : 'normal'}`;
+	const scope = contextualInventoryScope(options.outDir);
+	if (!scope) return syncContextualCatalog(options);
+	const inflightKey = JSON.stringify([options.outDir, scope, readStoredDesktopSession()?.updatedAt,
+		Boolean(options.forceRefresh), Boolean(options.skipRemote), Boolean(options.skipBranding)]);
 	const existing = inFlightSyncByOutDir.get(inflightKey);
 	if (existing) return existing;
 	const task = syncContextualCatalog(options).finally(() => {

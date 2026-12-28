@@ -186,9 +186,10 @@ export interface ShowAnalyticsReport {
 	freshness: {
 		premiereCount: number;
 		unplayedCount: number;
+		unknownCount: number;
 		restedCount: number;
 		recentRepeatCount: number;
-		freshRatio: number;
+		freshRatio: number | null;
 		favoritesCount: number;
 		intraShowDuplicateCount: number;
 	};
@@ -336,6 +337,7 @@ export function analyzeShow(input: {
 
 	let premiereCount = 0;
 	let unplayedCount = 0;
+	let unknownCount = 0;
 	let restedCount = 0;
 	let recentRepeatCount = 0;
 	let favoritesCount = 0;
@@ -442,8 +444,10 @@ export function analyzeShow(input: {
 		const daysAgo = item?.daysSinceLastAired ?? null;
 		if (premiere) {
 			premiereCount += 1;
-		} else if (item?.neverAired || airingCount === 0) {
+		} else if (item?.neverAired === true && airingCount === 0) {
 			unplayedCount += 1;
+		} else if (!(airingCount > 0) || daysAgo === null) {
+			unknownCount += 1;
 		} else if (daysAgo !== null && daysAgo >= RESTED_MIN_DAYS) {
 			restedCount += 1;
 		} else {
@@ -849,7 +853,9 @@ export function analyzeShow(input: {
 			? Number((energies.reduce((a, b) => a + b, 0) / energies.length).toFixed(2))
 			: null;
 	const freshRatio =
-		clipCount > 0 ? Number(((premiereCount + unplayedCount) / clipCount).toFixed(3)) : 0;
+		clipCount > unknownCount
+			? Number(((premiereCount + unplayedCount) / (clipCount - unknownCount)).toFixed(3))
+			: null;
 
 	const openAdvisoryCount = insights.filter((n) => n.severity === 'advisory' && !n.kept).length;
 	const keptAdvisoryCount = insights.filter((n) => n.kept).length;
@@ -895,6 +901,7 @@ export function analyzeShow(input: {
 		freshness: {
 			premiereCount,
 			unplayedCount,
+			unknownCount,
 			restedCount,
 			recentRepeatCount,
 			freshRatio,
