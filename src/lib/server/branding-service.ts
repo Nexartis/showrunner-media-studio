@@ -1492,13 +1492,19 @@ function matchesMaster(
 
 function completedOutputs(job: RebrandJob, dir: string, root: string) {
 	const outputs: RenderOutput[] = [];
-	if (job.status !== 'completed' && job.status !== 'running') return [];
+	if (
+		job.status !== 'completed' &&
+		job.status !== 'completed_with_errors' &&
+		job.status !== 'running'
+	)
+		return [];
 	if (
 		job.outDir !== join(root, `_branded_curated_${job.id.slice(6)}`) ||
 		!lstatSync(job.outDir).isDirectory()
 	)
 		return [];
-	if (workerOutcome(job, dir, outputs)?.status !== 'completed') return [];
+	const outcome = workerOutcome(job, dir, outputs);
+	if (outcome?.status !== 'completed' && outcome?.status !== 'completed_with_errors') return [];
 	return outputs.filter((o) => o.status === 'branded' || o.status === 'already_branded');
 }
 
@@ -1703,7 +1709,13 @@ function workerOutcome(
 			exitCode !== (failed ? 1 : 0)
 		)
 			return null;
-		if (!failed) outputs?.push(...results);
+		if (outputs) {
+			for (const entry of results) {
+				if (entry?.status === 'branded' || entry?.status === 'already_branded') {
+					outputs.push(entry);
+				}
+			}
+		}
 		return {
 			status: failed ? (ok ? 'completed_with_errors' : 'failed') : 'completed',
 			completedAt,

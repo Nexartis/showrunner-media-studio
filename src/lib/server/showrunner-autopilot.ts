@@ -546,6 +546,13 @@ export class ShowrunnerAutopilot {
 		transientMaxMs: 30 * 60_000,
 		permanentCooldownMs: 2 * 60 * 60_000
 	});
+	private readonly brandCooldown = new FailureCooldown({
+		transientBaseMs: 30 * 60_000,
+		transientMaxMs: 6 * 60 * 60_000,
+		permanentCooldownMs: 12 * 60 * 60_000
+	});
+	private readonly observedBrandJobs = new Set<string>();
+	private readonly autopilotBootMs = Date.now();
 	private lastPollAt: string | null = null;
 	private nextPollAt: string | null = null;
 	private lastError: string | null = null;
@@ -1736,6 +1743,44 @@ export class ShowrunnerAutopilot {
 				);
 			}
 			const jobs = listRebrandJobs();
+			for (const job of jobs) {
+				if (
+					(job.status === 'failed' ||
+						job.status === 'completed_with_errors' ||
+						job.status === 'completed') &&
+					!this.observedBrandJobs.has(job.id)
+				) {
+					this.observedBrandJobs.add(job.id);
+					const finishedMs = Date.parse(job.completedAt ?? job.startedAt);
+					if (!Number.isFinite(finishedMs) || finishedMs < this.autopilotBootMs) continue;
+					try {
+						if (job.resultsPath && existsSync(job.resultsPath)) {
+							const parsed = JSON.parse(readFileSync(job.resultsPath, 'utf8')) as {
+								results?: Array<{ sourceSha256?: string; status?: string; error?: string }>;
+							};
+							for (const entry of parsed.results ?? []) {
+								if (!entry?.sourceSha256) continue;
+								if (entry.status === 'branded' || entry.status === 'already_branded') {
+									this.brandCooldown.recordSuccess(entry.sourceSha256);
+								} else if (entry.status === 'failed') {
+									const errText = String(entry.error ?? 'branding_failed');
+									const isPermanent =
+										/(corrupt_or_missing_input|branding_picture_clock_mismatch|branding_audio_clock_mismatch|branding_duration_mismatch|branding_source_.*_unknown|branding_picture_missing)/i.test(
+											errText
+										);
+									this.brandCooldown.recordFailure(
+										entry.sourceSha256,
+										isPermanent ? 'permanent' : 'transient',
+										errText.slice(0, 200)
+									);
+								}
+							}
+						}
+					} catch {
+						// ignore unreadable historical job results
+					}
+				}
+			}
 			const hasRunningRebrand = jobs.some((job) => job.status === 'running');
 			if (!safeCodriveOnly && this.effectiveAutoBrand() && !hasRunningRebrand) {
 				const refreshed = listBrandingReviews(runtimeEnv);
@@ -1746,7 +1791,8 @@ export class ShowrunnerAutopilot {
 						!item.probeError &&
 						hasBrandableVideoStream(item) &&
 						isBrandedTemplateMismatched(item) &&
-						item.decision !== 'held'
+						item.decision !== 'held' &&
+						!this.brandCooldown.isCoolingDown(item.sourceSha256)
 				);
 				if (unbranded.length > 0) {
 					// Only auto-validate fresh (`pending`), previously unreachable (`unavailable`),
@@ -1779,7 +1825,8 @@ export class ShowrunnerAutopilot {
 							item.probeError ||
 							!hasBrandableVideoStream(item) ||
 							!isBrandedTemplateMismatched(item) ||
-							item.decision === 'held'
+							item.decision === 'held' ||
+							this.brandCooldown.isCoolingDown(item.sourceSha256)
 						) {
 							continue;
 						}

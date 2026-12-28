@@ -441,4 +441,58 @@ describe.skipIf(!available)('branding clock through real FFmpeg', () => {
 			rmSync(root, { recursive: true, force: true });
 		}
 	});
+
+	it('accepts VFR final-packet duration rounding when every frame is preserved and rejects lost frames', () => {
+		const root = mkdtempSync(join(tmpdir(), 'branding-vfr-'));
+		try {
+			const output = join(root, 'vfr-out.mp4');
+			ffmpeg([
+				'-f',
+				'lavfi',
+				'-i',
+				'color=s=104x16:r=30:d=2',
+				'-f',
+				'lavfi',
+				'-i',
+				'anullsrc=r=48000:cl=stereo:d=2',
+				'-c:v',
+				'libx264',
+				'-c:a',
+				'aac',
+				output
+			]);
+			const probed = probeVideo(output);
+			// Simulate a 120 Hz timebase VFR source whose MP4 remux stretches final-packet
+			// duration by 50ms while preserving the exact frame count.
+			const vfrSource = {
+				...probed,
+				fps: 32.84,
+				rFps: 120,
+				durationSeconds: probed.durationSeconds - 0.05,
+				video: { ...probed.video, duration: probed.video.duration - 0.05 }
+			};
+			expect(verifyBrandedOutput(vfrSource, output, true).frameCount).toBe(probed.frameCount);
+
+			// If even 1 frame is dropped on a VFR source, it must still fail.
+			const droppedVfrSource = { ...vfrSource, frameCount: probed.frameCount + 1 };
+			expect(() => verifyBrandedOutput(droppedVfrSource, output, true)).toThrow(
+				'branding_picture_clock_mismatch'
+			);
+
+			// A CFR source with a single decoded non-picture access unit passes only when accounted for.
+			const eosSource = {
+				...probed,
+				sourcePath: '',
+				frameCount: probed.frameCount + 1
+			};
+			expect(() => verifyBrandedOutput(eosSource, output, true)).toThrow(
+				'branding_picture_clock_mismatch'
+			);
+			expect(
+				verifyBrandedOutput(eosSource, output, true, { nonPictureAccessUnits: 1 }).frameCount
+			).toBe(probed.frameCount);
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
 });
