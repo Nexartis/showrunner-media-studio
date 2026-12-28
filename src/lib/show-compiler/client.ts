@@ -1261,11 +1261,11 @@ export interface BroadcastHistoryCandidate {
 	creatorName: string;
 	inLocalCatalog: boolean;
 	durationSeconds: number | null;
-	airingCount: number;
+	airingCount: number | null;
 	playlistAppearances: number;
 	lastAiredAt: string | null;
 	daysSinceLastAired: number | null;
-	neverAired: boolean;
+	neverAired: boolean | null;
 	isFavorite: boolean;
 	seasonalTags: string[];
 	episodeTitles: string[];
@@ -1281,7 +1281,7 @@ export interface BroadcastHistoryReportResponse {
 		episodes: number;
 		publishedEpisodes: number;
 		uniqueTrackedContentDids: number;
-		totalVerifiedAirings: number;
+		totalVerifiedAirings: number | null;
 		favorites: number;
 		localClips: number;
 		localUnplayedGems: number;
@@ -1299,7 +1299,7 @@ export interface BroadcastHistoryReportResponse {
 		status: string;
 		createdAt: string | null;
 		trackCount: number;
-		airingCount: number;
+		airingCount: number | null;
 		seasonalTags: string[];
 		sampleTracks: string[];
 	}>;
@@ -1329,6 +1329,14 @@ async function requestCompilerEndpoint<T>(path: string, init?: RequestInit): Pro
 		throw new Error(data?.message || data?.error || `Show Compiler request failed (HTTP ${res.status})`);
 	}
 	return data;
+}
+
+export function clearPlaylistMetadata(item: CatalogItem): CatalogItem {
+	return {
+		...item, priorEpisodes: [], playlistAppearances: undefined, seasonalTags: [],
+		airingCount: undefined, lastAiredAt: null, daysSinceLastAired: null,
+		neverAired: undefined, isFavorite: undefined
+	};
 }
 
 export async function fetchBroadcastHistory(

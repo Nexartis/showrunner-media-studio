@@ -107,6 +107,7 @@ import {
 } from '../../show-compiler/transition-templates.ts';
 import {
 	buildBroadcastDiscoveryReport,
+	contextualInventoryScope,
 	extractContextualFacets,
 	getBroadcastHistory,
 	readCachedBroadcastHistory
@@ -608,7 +609,7 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 
 	const loadLocalEnrichedLazy = async (): Promise<Array<Record<string, any>>> =>
 		existsSync(CATALOG_FILE)
-			? (((await loadEnrichedCatalog(await programmingInputs())).enrichedItems ?? []) as Array<Record<string, any>>)
+			? (((await loadEnrichedCatalog(await programmingInputs(), false)).enrichedItems ?? []) as Array<Record<string, any>>)
 			: [];
 
 	async function readRawCatalogItemsFast(): Promise<Array<Record<string, any>>> {
@@ -2778,11 +2779,11 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 		await recoveredPromise;
 	}
 
-	async function loadEnrichedCatalog(inputs: any) {
+	async function loadEnrichedCatalog(inputs: any, includeHistory = true) {
 		const base = replacementCatalog(inputs);
 		const artifactRoot = resolveArtifactRoot(process.env as Record<string, unknown>);
 		const [history, mountTable] = await Promise.all([
-			readCachedBroadcastHistory(OUT),
+			includeHistory ? readCachedBroadcastHistory(OUT) : null,
 			readMountTableAsync().catch(() => new Map())
 		]);
 		const volumeOnlineCache = new Map<string, boolean>();
@@ -2937,11 +2938,11 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 					...(themes.length > 0 ? { themes } : {}),
 					...(history
 						? {
-								airingCount: hist?.airingCount ?? 0,
+								airingCount: hist?.airingCount ?? undefined,
 								playlistAppearances: hist?.playlistAppearances ?? 0,
 								lastAiredAt: hist?.lastAiredAt ?? null,
 								daysSinceLastAired: hist?.daysSinceLastAired ?? null,
-								neverAired: hist ? hist.neverAired : true,
+								neverAired: hist?.neverAired ?? undefined,
 								isFavorite: hist?.isFavorite ?? false,
 								priorEpisodes: hist?.episodeTitles ?? []
 							}
@@ -2952,6 +2953,9 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 		await Promise.all(
 			Array.from({ length: Math.min(STAT_CONCURRENCY, baseItems.length) }, () => runEnrichWorker())
 		);
+		if (history && history.inventoryStamp !== contextualInventoryScope(OUT)) {
+			throw new Error('Playlist inventory changed. Reload the library.');
+		}
 		return {
 			base,
 			enrichedItems,
@@ -4575,6 +4579,9 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 				const catalogItems = existsSync(CATALOG_FILE)
 					? ((replacementCatalog(await programmingInputs()).items ?? []) as Array<Record<string, unknown>>)
 					: [];
+				if (snapshot.inventoryStamp && snapshot.inventoryStamp !== contextualInventoryScope(OUT)) {
+					throw new Error('Playlist inventory changed. Reload the library.');
+				}
 				const discovery = buildBroadcastDiscoveryReport(snapshot, catalogItems as never, {
 					season,
 					restedMinDays: Number.isFinite(restedMinDaysRaw) ? restedMinDaysRaw : 45,
@@ -4690,7 +4697,7 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 
 			if (normalized === '/contextual-catalog/sync' && method === 'POST') {
 				const localCatalogItems = existsSync(CATALOG_FILE)
-					? (((await loadEnrichedCatalog(await programmingInputs())).enrichedItems ?? []) as Array<Record<string, any>>)
+					? (((await loadEnrichedCatalog(await programmingInputs(), false)).enrichedItems ?? []) as Array<Record<string, any>>)
 					: [];
 				const store = await syncContextualCatalog({
 					outDir: OUT,
@@ -5341,7 +5348,7 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 				}
 				if (Array.isArray(body?.contentDids) && body.contentDids.length > 0) {
 					const localCatalogItems = existsSync(CATALOG_FILE)
-						? (((await loadEnrichedCatalog(await programmingInputs())).enrichedItems ?? []) as Array<Record<string, any>>)
+						? (((await loadEnrichedCatalog(await programmingInputs(), false)).enrichedItems ?? []) as Array<Record<string, any>>)
 						: [];
 					const store = await getOrSyncContextualCatalog({ outDir: OUT, localCatalogItems });
 					const wanted = new Set<string>(
@@ -6222,14 +6229,7 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 				const ctxPath = join(OUT, 'contextual-catalog-v1.json');
 				if (existsSync(ctxPath)) {
 					try {
-						const ctxRaw = JSON.parse(readFileSync(ctxPath, 'utf8')) as {
-							items?: Array<{
-								localCatalogId?: string;
-								contentDid?: string;
-								tags?: string[];
-								format?: string;
-							}>;
-						};
+						const ctxRaw = readCachedContextualCatalog(OUT);
 						if (Array.isArray(ctxRaw?.items)) {
 							let ctxChanged = false;
 							for (const ctxItem of ctxRaw.items) {
@@ -6243,13 +6243,14 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 										(t) => !knownSet.has(String(t).trim().toLowerCase())
 									);
 									ctxItem.tags = [...new Set([...nonContent, ...normalizedTags])];
-									if (normalizedTags.includes('short_film')) ctxItem.format = 'short_film';
-									else if (normalizedTags.includes('episodic_short')) ctxItem.format = 'episodic_short';
+									if (normalizedTags.includes('short_film') || normalizedTags.includes('episodic_short')) {
+										ctxItem.format = 'short_film';
+									}
 									ctxChanged = true;
 								}
 							}
 							if (ctxChanged) {
-								await writeJsonAtomic(ctxPath, ctxRaw);
+								await writeJsonAtomic(ctxPath, ctxRaw, 0o600);
 							}
 						}
 					} catch {

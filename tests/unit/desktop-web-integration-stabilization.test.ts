@@ -1128,12 +1128,6 @@ describe('desktop-to-web integration stabilization (2026-12-16)', () => {
 					data: [{ id: plDid, playlistDid: plDid, title: 'Show 1', broadcastSchedule: [{ contentDid: trackDid, order: 1, title: 'Track 1', creatorName: 'Artist', durationSeconds: 180 }] }]
 				});
 			}
-			if (url.includes('/airings')) {
-				return Response.json({ success: true, data: { records: [] } });
-			}
-			if (url.includes('/favorites')) {
-				return Response.json({ success: true, data: [] });
-			}
 			if (url.endsWith('/api/broadcasts')) {
 				return Response.json({
 					success: true,
@@ -1153,13 +1147,11 @@ describe('desktop-to-web integration stabilization (2026-12-16)', () => {
 					]
 				});
 			}
-			if (url.endsWith('/api/broadcasts/schedule/weekly')) {
-				return Response.json({ success: true, slots: [] });
-			}
 			return new Response('not found', { status: 404 });
 		});
 
 		const snap = await getBroadcastHistory({ outDir, forceRefresh: true, fetchImpl });
+		expect(fetchImpl).toHaveBeenCalledTimes(2);
 		expect(snap.byContentDid[trackDid]).toBeDefined();
 		expect(snap.byContentDid[trackDid]?.playlistAppearances).toBe(1);
 	});
