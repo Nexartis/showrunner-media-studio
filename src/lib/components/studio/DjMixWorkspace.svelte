@@ -1512,6 +1512,7 @@
 		const source = record!;
 		renderBusy = true;
 		renderError = '';
+		renderResult = null;
 		renderedProof = proof;
 		renderedRevision = source.revision;
 		renderedDraftSha = source.sha256;
@@ -1617,7 +1618,7 @@
 		}
 	}
 	async function deliverToShowrunner(): Promise<void> {
-		if (!record || !renderResult || renderedRevision === null || !renderedDraftSha || finalizeBusy)
+		if (!record || !renderResult || renderedProof || renderBusy || renderedRevision === null || !renderedDraftSha || finalizeBusy)
 			return;
 		finalizeBusy = true;
 		finalizeIsError = false;
@@ -2926,7 +2927,7 @@
 							</details>
 							<DeliveryPanel
 								title="Finalize"
-								status={renderedProof ? 'Proof' : 'Full export'}
+								status={renderedProof ? 'Proof · Render a full export to deliver' : 'Full export'}
 								items={[
 									{
 										label: 'Split sheet',
@@ -2942,7 +2943,7 @@
 									}
 								]}
 								primaryLabel="Deliver to Showrunner"
-								onPrimary={() => void deliverToShowrunner()}
+								onPrimary={renderedProof ? undefined : () => void deliverToShowrunner()}
 								disabled={finalizeBusy}
 							>
 								<Button
