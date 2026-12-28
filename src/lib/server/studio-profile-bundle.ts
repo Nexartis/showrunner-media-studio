@@ -51,6 +51,7 @@ import {
 } from './branding-reviews';
 import {
 	CatalogIntelligenceStore,
+	EMPTY_INVENTORY_COLUMNS,
 	catalogIntelligenceDbPath
 } from './catalog-intelligence/store';
 import { resolveSignalDbPath } from './signal-runtime';
@@ -339,7 +340,7 @@ function exportCatalogIntelligenceItems(dbPath: string): Array<Record<string, un
 			.get();
 		if (!exists) return [];
 		const rows = db.prepare(`SELECT * FROM catalog_items`).all() as Array<Record<string, unknown>>;
-		return rows.map((row) => stripSecretsDeep(row));
+		return rows.map((row) => stripSecretsDeep({ ...row, ...EMPTY_INVENTORY_COLUMNS }));
 	} catch {
 		return [];
 	} finally {
@@ -368,12 +369,13 @@ function importCatalogIntelligenceItems(
 			}
 			for (const rawRow of items) {
 				if (!rawRow || typeof rawRow !== 'object') continue;
-				const keys = Object.keys(rawRow).filter((k) => validCols.has(k));
+				const portable: Record<string, unknown> = { ...rawRow, ...EMPTY_INVENTORY_COLUMNS };
+				const keys = Object.keys(portable).filter((k) => validCols.has(k));
 				if (keys.length === 0) continue;
 				const placeholders = keys.map(() => '?').join(', ');
 				const sql = `INSERT OR REPLACE INTO catalog_items (${keys.join(', ')}) VALUES (${placeholders})`;
 				const values = keys.map((k) => {
-					const v = rawRow[k];
+					const v = portable[k];
 					if (v === undefined) return null;
 					if (v !== null && typeof v === 'object') return JSON.stringify(v);
 					return v;
@@ -441,9 +443,8 @@ export function exportStudioProfileBundle(
 		state: readJsonSafe(join(compilerDir, 'state-v2.json')),
 		enrichedMetadata: readJsonSafe(join(compilerDir, 'enriched-metadata-library-v1.json')),
 		corrections: readJsonSafe(join(compilerDir, 'corrections-v1.json')),
-		broadcastHistory:
-			readJsonSafe(join(compilerDir, 'broadcast-history.json')) ??
-			readJsonSafe(join(compilerDir, 'broadcast-history-v1.json')),
+		// Playlist inventory is only valid in its originating site session.
+		broadcastHistory: null,
 		evictedLedger: readJsonSafe(join(intakeRoot, 'evicted-intake-ledger.json'))
 	};
 
@@ -607,7 +608,7 @@ export function importStudioProfileBundle(
 
 	if (dryRun) {
 		const supportFiles = (
-			['enrichedMetadata', 'corrections', 'broadcastHistory', 'evictedLedger'] as const
+			['enrichedMetadata', 'corrections', 'evictedLedger'] as const
 		).filter((k) => Boolean(payload.showCompiler?.[k]));
 		return {
 			ok: true,
@@ -808,7 +809,6 @@ export function importStudioProfileBundle(
 	const supportMap: Array<[keyof StudioProfileBundlePayload['showCompiler'], string]> = [
 		['enrichedMetadata', join(compilerDir, 'enriched-metadata-library-v1.json')],
 		['corrections', join(compilerDir, 'corrections-v1.json')],
-		['broadcastHistory', join(compilerDir, 'broadcast-history.json')],
 		['evictedLedger', join(intakeRoot, 'evicted-intake-ledger.json')]
 	];
 	for (const [key, dest] of supportMap) {

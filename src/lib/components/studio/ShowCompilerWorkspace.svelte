@@ -37,6 +37,7 @@
 		analyzeNightLineup,
 		computeAutoSeparatedCueIndex,
 		effectiveCatalogItem,
+		clearPlaylistMetadata,
 		fetchBroadcastHistory,
 		fetchTransitionSuggestions,
 		formatDuration,
@@ -721,20 +722,28 @@
 	async function handleSyncBroadcastHistory(): Promise<void> {
 		if (syncingHistory) return;
 		syncingHistory = true;
-		setStatus('Syncing prior broadcast episodes, airings & favorites from Showrunner…', 'info');
+		setStatus('Syncing Showrunner playlists and channel lineups…', 'info');
 		try {
 			const report = await fetchBroadcastHistory({ refresh: true });
+			catalogItems = catalogItems.map(clearPlaylistMetadata);
 			const catalogRes = await showCompilerApi.fetchCatalog();
 			if (catalogRes.ok) catalogItems = catalogRes.data.items ?? [];
-			const t = report.totals;
-			historySummary = `${t.episodes} shows · ${t.localUnplayedGems} unplayed gems · ${t.totalVerifiedAirings} airings`;
+			if (report.source === 'offline') {
+				historySummary = 'Playlists unavailable';
+				setStatus(report.warnings[0] ?? historySummary, 'warn');
+				return;
+			}
+			const label = report.source === 'cache' ? 'Cached lineups' : 'Synced lineups';
+			historySummary = `${label} · ${report.totals.episodes} shows`;
 			setStatus(
-				`Broadcast history synced (${report.source}): ${t.episodes} prior shows, ${t.totalVerifiedAirings} verified airings, ${t.localUnplayedGems} local unplayed gems.`,
-				report.warnings?.length ? 'warn' : 'ok'
+				`${historySummary}. ${report.warnings[0] ?? 'Check individual airings in Showrunner.'}`,
+				report.warnings.length || !catalogRes.ok ? 'warn' : 'ok'
 			);
 		} catch (error) {
+			catalogItems = catalogItems.map(clearPlaylistMetadata);
+			historySummary = 'Playlists unavailable';
 			setStatus(
-				error instanceof Error ? error.message : 'Unable to sync prior broadcast history.',
+				error instanceof Error ? error.message : 'Unable to sync playlists.',
 				'error'
 			);
 		} finally {
@@ -983,15 +992,13 @@
 			if (historyFilter === 'unplayed') {
 				if (eff.kind === 'bumper') return false;
 				if (
-					eff.neverAired === false ||
-					(eff.airingCount ?? 0) > 0 ||
-					(eff.playlistAppearances ?? 0) > 0
+					eff.neverAired !== true || (eff.airingCount ?? 0) > 0
 				) {
 					return false;
 				}
 			}
 			if (historyFilter === 'greatest_hits') {
-				if ((eff.airingCount ?? 0) <= 0 && (eff.playlistAppearances ?? 0) <= 0 && !eff.isFavorite) {
+				if ((eff.airingCount ?? 0) <= 0) {
 					return false;
 				}
 			}
@@ -1014,18 +1021,13 @@
 					(ea.title || ea.name).localeCompare(eb.title || eb.name)
 				);
 			}
-			if (sortBy === 'most_played') {
+			if (sortBy === 'most_played' || sortBy === 'least_played') {
+				const aCount = ea.neverAired === true ? 0 : ea.airingCount;
+				const bCount = eb.neverAired === true ? 0 : eb.airingCount;
+				const direction = sortBy === 'most_played' ? -1 : 1;
 				return (
-					(eb.airingCount ?? 0) - (ea.airingCount ?? 0) ||
-					(eb.playlistAppearances ?? 0) - (ea.playlistAppearances ?? 0) ||
-					Number(Boolean(eb.isFavorite)) - Number(Boolean(ea.isFavorite)) ||
-					(ea.title || ea.name).localeCompare(eb.title || eb.name)
-				);
-			}
-			if (sortBy === 'least_played') {
-				return (
-					(ea.airingCount ?? 0) - (eb.airingCount ?? 0) ||
-					(ea.playlistAppearances ?? 0) - (eb.playlistAppearances ?? 0) ||
+					Number(aCount == null) - Number(bCount == null) ||
+					(aCount != null && bCount != null ? direction * (aCount - bCount) : 0) ||
 					(ea.title || ea.name).localeCompare(eb.title || eb.name)
 				);
 			}
@@ -6483,9 +6485,9 @@
 										disabled={syncingHistory}
 										onclick={() => void handleSyncBroadcastHistory()}
 										title={historySummary ||
-											'Sync prior broadcasts, airings & favorites from your connected Showrunner'}
+											'Sync Showrunner playlists and channel lineups'}
 									>
-										{syncingHistory ? 'Syncing…' : 'Sync history'}
+										{syncingHistory ? 'Syncing…' : 'Sync playlists'}
 									</button>
 								</div>
 							{/if}

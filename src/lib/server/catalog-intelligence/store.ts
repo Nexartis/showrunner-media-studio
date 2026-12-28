@@ -55,6 +55,20 @@ export interface DirectorDossier {
 	notes: string[];
 }
 
+// The shared analysis database has no Showrunner authorization scope.
+// Never ingest or return playlist titles or inferred viewing history here.
+export const EMPTY_INVENTORY_COLUMNS = {
+	airing_count: 0, playlist_appearances: 0, last_aired_at: null,
+	never_aired: 0, is_favorite: 0, prior_episodes_json: '[]'
+} as const;
+
+function unscopedHistory() {
+	return {
+		airingCount: 0, playlistAppearances: 0, lastAiredAt: null,
+		neverAired: false, isFavorite: false, priorEpisodes: []
+	};
+}
+
 export interface DeepCatalogRecord {
 	itemKey: string;
 	contentDid: string | null;
@@ -252,7 +266,7 @@ CREATE TABLE IF NOT EXISTS catalog_items (
 	airing_count INTEGER NOT NULL DEFAULT 0,
 	playlist_appearances INTEGER NOT NULL DEFAULT 0,
 	last_aired_at TEXT,
-	never_aired INTEGER NOT NULL DEFAULT 1,
+	never_aired INTEGER NOT NULL DEFAULT 0,
 	is_favorite INTEGER NOT NULL DEFAULT 0,
 	prior_episodes_json TEXT NOT NULL DEFAULT '[]',
 	signal_dossier_slug TEXT,
@@ -498,12 +512,7 @@ export class CatalogIntelligenceStore {
 			primarySourceBaseUrl: (row.primary_source_base_url as string | null) ?? null,
 			sourceIds: parseJsonArray<string>(row.source_ids_json),
 			description: String(row.description ?? ''),
-			airingCount: Number(row.airing_count ?? 0),
-			playlistAppearances: Number(row.playlist_appearances ?? 0),
-			lastAiredAt: (row.last_aired_at as string | null) ?? null,
-			neverAired: Number(row.never_aired ?? 1) === 1,
-			isFavorite: Number(row.is_favorite ?? 0) === 1,
-			priorEpisodes: parseJsonArray<string>(row.prior_episodes_json),
+			...unscopedHistory(),
 			signalDossierSlug: (row.signal_dossier_slug as string | null) ?? null,
 			signalSummary: (row.signal_summary as string | null) ?? null,
 			integratedLufs: typeof row.integrated_lufs === 'number' ? row.integrated_lufs : null,
@@ -667,18 +676,7 @@ export class CatalogIntelligenceStore {
 						(item.description?.length ?? 0) >= (existing?.description?.length ?? 0)
 							? item.description ?? ''
 							: existing?.description ?? '',
-					airingCount: Math.max(item.airingCount ?? 0, existing?.airingCount ?? 0),
-					playlistAppearances: Math.max(
-						item.playlistAppearances ?? 0,
-						existing?.playlistAppearances ?? 0
-					),
-					lastAiredAt: item.lastAiredAt ?? existing?.lastAiredAt ?? null,
-					neverAired: item.neverAired,
-					isFavorite: Boolean(item.isFavorite || existing?.isFavorite),
-					priorEpisodes: uniqueStrings([
-						...(existing?.priorEpisodes ?? []),
-						...(item.priorEpisodes ?? [])
-					]),
+					...unscopedHistory(),
 					signalDossierSlug: item.signalDossierSlug ?? existing?.signalDossierSlug ?? null,
 					signalSummary: item.signalSummary ?? existing?.signalSummary ?? null,
 					integratedLufs: existing?.integratedLufs ?? item.integratedLufs ?? null,
@@ -1057,12 +1055,12 @@ export class CatalogIntelligenceStore {
 				primarySourceBaseUrl: r.primarySourceBaseUrl,
 				sourceIdsJson: JSON.stringify(r.sourceIds),
 				description: r.description,
-				airingCount: r.airingCount,
-				playlistAppearances: r.playlistAppearances,
-				lastAiredAt: r.lastAiredAt,
-				neverAired: r.neverAired ? 1 : 0,
-				isFavorite: r.isFavorite ? 1 : 0,
-				priorEpisodesJson: JSON.stringify(r.priorEpisodes),
+				airingCount: EMPTY_INVENTORY_COLUMNS.airing_count,
+				playlistAppearances: EMPTY_INVENTORY_COLUMNS.playlist_appearances,
+				lastAiredAt: EMPTY_INVENTORY_COLUMNS.last_aired_at,
+				neverAired: EMPTY_INVENTORY_COLUMNS.never_aired,
+				isFavorite: EMPTY_INVENTORY_COLUMNS.is_favorite,
+				priorEpisodesJson: EMPTY_INVENTORY_COLUMNS.prior_episodes_json,
 				signalDossierSlug: r.signalDossierSlug,
 				signalSummary: r.signalSummary,
 				integratedLufs: r.integratedLufs,
@@ -1140,7 +1138,7 @@ export class CatalogIntelligenceStore {
 		const params: Record<string, unknown> = {};
 
 		let fromSql = 'catalog_items ci';
-		let orderSql = 'ORDER BY ci.visual_analysis_version DESC, ci.airing_count DESC, ci.title COLLATE NOCASE ASC';
+		let orderSql = 'ORDER BY ci.visual_analysis_version DESC, ci.title COLLATE NOCASE ASC';
 
 		const q = (filters.query ?? '').trim();
 		if (q) {
@@ -1192,8 +1190,8 @@ export class CatalogIntelligenceStore {
 			where.push('LOWER(ci.transcript_language) = LOWER(@language)');
 			params.language = filters.language;
 		}
-		if (filters.neverAired === true) where.push('ci.never_aired = 1');
-		if (filters.neverAired === false) where.push('ci.never_aired = 0');
+		// Neither aired nor unplayed is knowable in a session-independent index.
+		if (filters.neverAired !== undefined) return { total: 0, items: [] };
 		if (filters.onlyWithTranscript) where.push('ci.transcript_word_count > 0');
 		if (filters.onlyWithVisualV2) where.push('ci.visual_analysis_version >= 2');
 		if (filters.onlyWithContactSheet) where.push("ci.contact_sheet_path IS NOT NULL AND ci.contact_sheet_path != ''");

@@ -68,7 +68,14 @@
 
 ## PR rules
 
-- One PR to `dev`. Keep it merge-ready. No `--admin`. Never merge your own PR.
+- Open one PR to `dev` and keep it merge-ready.
+- Under the Operator’s authority, authors may merge their own independently
+  reviewed PRs where GitHub permits. Verify the target branch and pin the
+  merge to the reviewed SHA with `--match-head-commit` or the equivalent
+  API condition. Recheck changes since review before merging.
+- Keep required checks, GitHub approvals, branch protections and release
+  gates intact. Independent engineering review cannot supply a required
+  GitHub approval. Never use `--admin` or bypass repository controls.
 
 ## Pointers
 

@@ -2888,7 +2888,7 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 			name: 'compiler_broadcast_history',
 			family: 'compiler',
 			description:
-				'Fetch and query prior broadcast datasets from your connected Showrunner, OCME Registry airings, and broadcast channel schedules to find Greatest Hits (most played), Unplayed Gems (never aired), Rested Classics, Favorites, Seasonal matches, and Past Episodes.',
+				'Read Showrunner playlists, channel lineups and seasonal matches. Individual airings must be checked in Showrunner. A playlist appearance alone cannot establish play history.',
 			authorityTier: 'read',
 			schema: z.object({
 				refresh: z.boolean().optional().default(false),
@@ -2907,7 +2907,9 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 				const data = await callCompilerEngine(ctx, `broadcast-history?${qs.toString()}`);
 				const totals = data.totals ?? {};
 				return {
-					layer1: `Broadcast history (${data.source}): ${totals.episodes ?? 0} prior episodes, ${totals.totalVerifiedAirings ?? 0} airings, ${totals.localUnplayedGems ?? 0} local unplayed gems, ${(data.greatestHits ?? []).length} greatest hits.`,
+					layer1: data.source === 'offline'
+						? 'Playlist inventory unavailable. Airing history unknown.'
+						: `Playlist inventory (${data.source}) · ${totals.episodes ?? 0} shows. Check individual airings in Showrunner.`,
 					data
 				};
 			}
@@ -2980,8 +2982,8 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 				if (args.bpmMin !== undefined) items = items.filter((it) => typeof it.bpm === 'number' && it.bpm >= args.bpmMin!);
 				if (args.bpmMax !== undefined) items = items.filter((it) => typeof it.bpm === 'number' && it.bpm <= args.bpmMax!);
 				if (args.neverAired === true) items = items.filter((it) => it.neverAired === true);
-				if (args.neverAired === false) items = items.filter((it) => it.neverAired === false);
-				if (args.minAirings !== undefined) items = items.filter((it) => (it.airingCount ?? 0) >= args.minAirings!);
+				if (args.neverAired === false) items = items.filter((it) => (it.airingCount ?? 0) > 0);
+				if (args.minAirings !== undefined) items = items.filter((it) => it.airingCount != null && it.airingCount >= args.minAirings!);
 				if (args.favoritesOnly) items = items.filter((it) => it.isFavorite === true);
 				if (args.onlyAvailableOnDisk) {
 					items = items.filter((it) => typeof it.path === 'string' && it.path.length > 0 && existsSync(it.path));
@@ -3000,8 +3002,12 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 				}
 
 				items.sort((a, b) => {
-					if (args.sortBy === 'most_played') return (b.airingCount ?? 0) - (a.airingCount ?? 0) || (b.playlistAppearances ?? 0) - (a.playlistAppearances ?? 0);
-					if (args.sortBy === 'least_played') return (a.airingCount ?? 0) - (b.airingCount ?? 0) || (a.playlistAppearances ?? 0) - (b.playlistAppearances ?? 0);
+					if (args.sortBy === 'most_played' || args.sortBy === 'least_played') {
+						if (a.airingCount == null || b.airingCount == null) {
+							return Number(a.airingCount == null) - Number(b.airingCount == null);
+						}
+						return (a.airingCount - b.airingCount) * (args.sortBy === 'most_played' ? -1 : 1);
+					}
 					if (args.sortBy === 'bpm') return (b.bpm ?? 0) - (a.bpm ?? 0);
 					if (args.sortBy === 'energy') return (b.energy ?? 0) - (a.energy ?? 0);
 					if (args.sortBy === 'duration') return (a.durationSeconds ?? 0) - (b.durationSeconds ?? 0);

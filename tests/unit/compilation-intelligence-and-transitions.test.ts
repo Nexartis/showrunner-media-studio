@@ -5,6 +5,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
+import { clearPlaylistMetadata } from '../../src/lib/show-compiler/client';
 import { planCompilationFit } from '../../src/lib/dj-mix/compilation-fit';
 import {
 	BROADCAST_TRANSITION_TEMPLATES,
@@ -206,6 +207,16 @@ describe('Broadcast Transition Templates & Frame-Accurate Pacing Planner', () =>
 });
 
 describe('Prior Broadcast History & Contextual Discovery', () => {
+	it('keeps local catalog identity and drops playlist details after access changes', () => {
+		const clean = clearPlaylistMetadata({
+			id: 'clip', path: 'file', name: 'Song', durationSeconds: 30, kind: 'clip',
+			priorEpisodes: ['Removed'], seasonalTags: ['winter'], playlistAppearances: 2, isFavorite: true
+		});
+		expect(clean).toMatchObject({ name: 'Song', path: 'file', priorEpisodes: [], seasonalTags: [] });
+		expect(clean.playlistAppearances).toBeUndefined();
+		expect(clean.isFavorite).toBeUndefined();
+	});
+
 	it('extracts seasonal, mood, and theme facets from titles & descriptions', () => {
 		const christmas = extractContextualFacets("Hallelujah, It's Christmas — acoustic winter prayer ballad");
 		expect(christmas.seasons).toEqual(expect.arrayContaining(['christmas', 'holiday', 'winter']));
@@ -227,13 +238,19 @@ describe('Prior Broadcast History & Contextual Discovery', () => {
 			totals: {
 				episodes: 2,
 				publishedEpisodes: 2,
-				uniqueTrackedContentDids: 2,
+				uniqueTrackedContentDids: 3,
 				totalVerifiedAirings: 9,
 				favorites: 1
 			},
 			favorites: ['did:hit'],
 			episodes: [],
 			byContentDid: {
+				'did:gem': {
+					contentDid: 'did:gem', title: 'Christmas', creatorName: 'Artist',
+					airingCount: 0, playlistAppearances: 0, firstAiredAt: null,
+					lastAiredAt: null, daysSinceLastAired: null, neverAired: true,
+					isFavorite: false, episodeIds: [], episodeTitles: [], seasonalTags: []
+				},
 				'did:hit': {
 					contentDid: 'did:hit',
 					title: 'Synapse',
@@ -270,6 +287,7 @@ describe('Prior Broadcast History & Contextual Discovery', () => {
 		const report = buildBroadcastDiscoveryReport(snapshot, [
 			{ id: 'local-1', title: 'Synapse', contentDid: 'did:hit', kind: 'clip', durationSeconds: 210 },
 			{ id: 'local-2', title: "Hallelujah, It's Christmas", contentDid: 'did:gem', kind: 'clip', durationSeconds: 240 },
+			{ id: 'unknown', contentDid: 'did:missing', kind: 'clip' },
 			{ id: 'local-3', title: 'World Premiere Bumper', contentDid: 'did:bmp', kind: 'bumper', durationSeconds: 12 }
 		]);
 
@@ -297,6 +315,7 @@ describe('Prior Broadcast History & Contextual Discovery', () => {
 				showrunnerDid: 'did:webvh:showrunner:myshow',
 				showrunnerSlug: 'myshow',
 				showrunnerName: 'MyShow',
+				siteDid: 'did:example:myshow',
 				siteSlug: 'myshow',
 				siteLabel: 'myshow.tv',
 				showrunnerBaseUrl: 'https://myshow.tv',
@@ -311,9 +330,6 @@ describe('Prior Broadcast History & Contextual Discovery', () => {
 				calledUrls.push(url);
 				if (url.startsWith('https://myshow.tv/api/showrunner/playlists')) {
 					return Response.json({ success: true, data: [] });
-				}
-				if (url.startsWith('https://myshow.tv/api/showrunner/favorites')) {
-					return Response.json({ favorites: [] });
 				}
 				if (url.startsWith('https://channel.myshow.tv/api/broadcasts')) {
 					return Response.json({ broadcasts: [], slots: [] });
@@ -330,8 +346,7 @@ describe('Prior Broadcast History & Contextual Discovery', () => {
 			expect(withoutChannel.episodes).toEqual([]);
 			expect(calledUrls.some((u) => u.includes('musicvideochannel.ai'))).toBe(false);
 			expect(calledUrls).toEqual([
-				'https://myshow.tv/api/showrunner/playlists?includeAll=true',
-				'https://myshow.tv/api/showrunner/favorites'
+				'https://myshow.tv/api/showrunner/playlists?includeAll=true'
 			]);
 
 			calledUrls.length = 0;
@@ -343,7 +358,7 @@ describe('Prior Broadcast History & Contextual Discovery', () => {
 				fetchImpl
 			});
 			expect(calledUrls).toContain('https://channel.myshow.tv/api/broadcasts');
-			expect(calledUrls).toContain('https://channel.myshow.tv/api/broadcasts/schedule/weekly');
+			expect(calledUrls).toHaveLength(2);
 		} finally {
 			if (prevChannelOrigin === undefined) delete process.env.SHOWRUNNER_CHANNEL_ORIGIN;
 			else process.env.SHOWRUNNER_CHANNEL_ORIGIN = prevChannelOrigin;
