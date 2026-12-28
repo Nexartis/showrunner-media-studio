@@ -320,6 +320,74 @@ describe('detached worker after Studio exits', () => {
 		expect(getActiveRebrandProtectedPaths()).toEqual([]);
 	});
 
+	it('preserves succeeded outputs from a completed_with_errors batch so only failed items remain unrendered', () => {
+		approve({ sourcePath });
+		const secondPath = join(root, 'second-ok.mp4');
+		writeFileSync(secondPath, 'second-source');
+		const secondSha = createHash('sha256').update('second-source').digest('hex');
+		approve({ sourcePath: secondPath }, secondSha);
+
+		const { id } = startRebrandJob(runtime(), undefined, { includePending: true });
+		const job = readJobJson(id);
+		const manifestEntries = JSON.parse(readFileSync(job.manifestPath, 'utf8'));
+		expect(manifestEntries).toHaveLength(2);
+		const okEntry = manifestEntries.find((e: { sourceSha256: string }) => e.sourceSha256 === secondSha);
+		const failEntry = manifestEntries.find((e: { sourceSha256: string }) => e.sourceSha256 === sourceSha256);
+
+		mkdirSync(job.outDir, { recursive: true });
+		const okFile = join(job.outDir, `second-ok__${okEntry.preset}.mp4`);
+		writeFileSync(okFile, 'verified-v2-bytes');
+		const okSha = createHash('sha256').update('verified-v2-bytes').digest('hex');
+
+		const resultsPayload = JSON.stringify({
+			renderVersion: BRANDING_RENDER_VERSION,
+			ok: 1,
+			failed: 1,
+			results: [
+				{ ...okEntry, status: 'branded', outputFile: okFile, durationSeconds: 10, sha256: okSha },
+				{ ...failEntry, status: 'failed', error: 'branding_picture_clock_mismatch' }
+			]
+		});
+		writeFileSync(job.resultsPath, resultsPayload);
+
+		// Write matching worker-exit.json proof for completed_with_errors (exitCode 1, finished true)
+		const run = createHash('sha256')
+			.update(
+				JSON.stringify([
+					job.id,
+					job.startedAt,
+					job.requestKey,
+					job.itemCount,
+					job.outDir,
+					job.manifestPath,
+					job.manifestSha256,
+					job.resultsPath
+				])
+			)
+			.digest('hex');
+		writeFileSync(
+			join(jobsRoot, id, 'worker-exit.json'),
+			JSON.stringify({
+				run,
+				manifestSha256: job.manifestSha256,
+				resultsSha256: createHash('sha256').update(resultsPayload).digest('hex'),
+				exitCode: 1,
+				finished: true,
+				completedAt: new Date(Date.parse(job.startedAt) + 5000).toISOString()
+			})
+		);
+
+		expect(readRebrandJob(id).status).toBe('completed_with_errors');
+		const reviews = listBrandingReviews(runtime()).items;
+		const okReview = reviews.find((i) => i.sourceSha256 === secondSha);
+		const failReview = reviews.find((i) => i.sourceSha256 === sourceSha256);
+		expect(okReview?.brandedPath).toBe(okFile);
+		expect(okReview?.renderId).toBeTruthy();
+		expect(failReview?.brandedPath).toBeNull();
+		// A partial batch must still not be replayed as a full completion.
+		expect(startRebrandJob(runtime()).id).not.toBe(id);
+	});
+
 	it('does not review or replay a stale worker even when its result digest matches', () => {
 		const job = detachedRun('completed');
 		const path = join(jobsRoot, job.id, 'worker-exit.json');
