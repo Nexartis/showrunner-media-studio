@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 
+import { compositeClock } from '../../../scripts/dj-sets-runtime.mjs';
 import type {
 	BroadcastTransitionTemplate,
 	BroadcastTransitionTemplateId,
@@ -282,6 +283,7 @@ export interface PlanSegment {
 	name?: string;
 	startFrame: number;
 	frameCount: number;
+	transitionOut?: { visualEffect?: string; xfadeFrames?: number };
 	durationSeconds?: number;
 	pauseAfterSeconds?: number;
 }
@@ -1146,9 +1148,62 @@ export function humanCueRoleLabel(role?: string): string {
 	}
 }
 
+// Drafts may describe a target slot longer than the current programme.
+// Project the edit for display. Render and delivery still require exact evidence.
+function previewClock({ fps, segments }: CompilationPlan) {
+	try {
+		return compositeClock({ fps, segments });
+	} catch {
+		return null;
+	}
+}
+
+export function programmeRuntimeSeconds(plan: CompilationPlan): number | null {
+	const clock = previewClock(plan);
+	if (!clock) return null;
+	return clock.totalFrames / plan.fps;
+}
+
 export function programmeMediaSegments(plan: CompilationPlan | null | undefined): PlanSegment[] {
 	if (!plan?.segments) return [];
-	return plan.segments.filter((s) => s.kind === 'clip' || s.kind === 'bumper');
+	// Both playback surfaces use composite time. Keep the saved edit and its gain keys intact.
+	const clock = previewClock(plan);
+	if (!clock) return [];
+	return clock.media.flatMap(({ index, startFrame }) => {
+		const segment = plan.segments[index];
+		return segment.kind === 'clip' || segment.kind === 'bumper'
+			? [{ ...segment, startFrame }]
+			: [];
+	});
+}
+
+// One ruler interval per playable cue. During a dissolve the incoming cue owns the seek.
+export function programmeRuler(
+	items: { id: string; durationSeconds?: number }[],
+	segments: PlanSegment[],
+	fps: number,
+	totalSeconds: number
+) {
+	const matches = fps > 0 && items.length === segments.length &&
+		items.every((item, i) => segments[i].id === item.id);
+	let cursor = 0;
+	return items.map((item, i) => {
+		const duration = matches ? segments[i].frameCount / fps : Math.max(1, item.durationSeconds ?? 10);
+		const start = matches ? segments[i].startFrame / fps : cursor;
+		cursor = start + duration;
+		const end = matches
+			? (segments[i + 1] ? segments[i + 1].startFrame / fps : totalSeconds)
+			: cursor;
+		return { start, duration, span: Math.max(0, end - start) };
+	});
+}
+
+export function programmeSeek(ruler: ReturnType<typeof programmeRuler>, time: number) {
+	if (!ruler.length) return null;
+	let index = ruler.length - 1;
+	while (index > 0 && ruler[index].start > time) index--;
+	const { start, duration } = ruler[index];
+	return { index, offset: Math.max(0, Math.min(duration, time - start)) };
 }
 
 export function matchesCatalogSearch(

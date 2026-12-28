@@ -16,7 +16,7 @@ import { dirname, join, basename, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { acquireProductionLock } from './dj-sets-render-cache.mts';
 import { readSavedProduction } from './dj-sets-production-gate.mts';
-import { BROADCAST_MASTER } from './dj-sets-runtime.mjs';
+import { BROADCAST_MASTER, EXACT_OVERLAP_CLOCK, matchesRenderClock } from './dj-sets-runtime.mjs';
 
 const run = promisify(execFile);
 const REPO = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -161,9 +161,10 @@ type RenderEvidence = {
 	targetFrames: number;
 	totalFrames?: number;
 	hasVisualXfade?: boolean;
+	clockMeasurement?: string;
 	pcm?: { path: string; samples: number; sampleRate: number; bytes?: number; mtimeMs?: number };
 	audioMix?: Record<string, number>;
-	artifact?: { bytes: number; mtimeMs: number };
+	artifact?: { bytes: number; mtimeMs: number; audioSamples?: number };
 };
 
 async function readStreams(path: string) {
@@ -346,25 +347,16 @@ async function masterOne(
 		}
 		const picture = streams.find(({ codec_type }) => codec_type === 'video');
 		const audio = streams.find(({ codec_type }) => codec_type === 'audio');
-		const frameTolerance = evidence.hasVisualXfade ? 4 : 0;
-		const expectedFrames =
-			evidence.hasVisualXfade && typeof evidence.totalFrames === 'number' && evidence.totalFrames > 0
-				? evidence.totalFrames
-				: evidence.targetFrames;
-		const pictureFramesOk =
-			Boolean(picture) &&
-			Math.abs(Number(picture!.nb_frames) - expectedFrames) <= frameTolerance &&
-			Math.abs(picture!.duration_ts - expectedFrames) <= frameTolerance;
-		const audioDurationTolerance = evidence.hasVisualXfade ? Math.ceil((4 * rate) / evidence.fps) : 0;
 		if (
 			!picture ||
-			!pictureFramesOk ||
+			Number(picture.nb_frames) !== evidence.targetFrames ||
+			picture.duration_ts !== evidence.targetFrames ||
 			picture.time_base !== `1/${evidence.fps}` ||
 			picture.start_pts !== 0 ||
 			!audio ||
 			audio.sample_rate !== String(rate) ||
 			audio.channels !== 2 ||
-			Math.abs(audio.duration_ts - samples) > audioDurationTolerance ||
+			audio.duration_ts !== samples ||
 			audio.start_pts !== 0 ||
 			audio.time_base !== `1/${rate}`
 		)
@@ -405,10 +397,11 @@ async function masterOne(
 			sha256: hash.digest('hex'),
 			planDigest: evidence.planDigest,
 			pcmSource: sound === input ? 'draft_audio' : 'pcm_s24le',
-			frames: evidence.targetFrames,
+			frames: Number(picture.nb_frames),
 			fps: evidence.fps,
-			samples,
+			samples: audio.duration_ts,
 			audioRate: rate,
+			...(evidence.hasVisualXfade ? { clockMeasurement: EXACT_OVERLAP_CLOCK } : {}),
 			width: picture.width,
 			height: picture.height,
 			measured_in_i: Number(m.input_i),
@@ -472,6 +465,8 @@ async function main() {
 				throw new Error('master_render_evidence_missing');
 			if (plan.digest !== evidence.planDigest)
 				throw new Error('master_render_plan_changed');
+			if (!matchesRenderClock(plan, evidence))
+				throw new Error('master_render_clock_mismatch');
 			const result = await masterOne(input, output, title, targetName, videoMode, evidence, async () => { await readCurrent(); });
 			const entry = {
 				comp: comp.id, title, ...result,

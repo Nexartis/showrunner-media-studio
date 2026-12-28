@@ -10,6 +10,7 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Program, ProgramMedia, ProgramPlan } from './dj-sets-program.mts';
 import { readSavedProduction } from './dj-sets-production-gate.mts';
+import { BROADCAST_MASTER, EXACT_OVERLAP_CLOCK, compositeClock } from './dj-sets-runtime.mjs';
 import {
 	acquireProductionLock,
 	pruneSegments,
@@ -25,7 +26,7 @@ const OUT = resolve(
 );
 const WIDTH = Number(process.env.DJ_SETS_WIDTH ?? 1920);
 const HEIGHT = Number(process.env.DJ_SETS_HEIGHT ?? 1080);
-const SAMPLE_RATE = 48_000;
+const SAMPLE_RATE = BROADCAST_MASTER.sampleRate;
 const ENCODER =
 	process.env.DJ_SETS_VIDEO_ENCODER ??
 	(process.platform === 'darwin' ? 'h264_videotoolbox' : 'libx264');
@@ -318,6 +319,7 @@ export async function renderComp(
 	if (plan.segments.some(({ kind }) => kind === 'generated')) {
 		throw new Error('review_video_missing: cannot render a programme with a placeholder');
 	}
+	const { media: edits, hasVisualXfade, totalFrames: expectedVideoFrames } = compositeClock(plan);
 	const usedMedia = new Set(
 		plan.segments.filter(({ kind }) => kind === 'clip' || kind === 'bumper').map(({ id }) => id)
 	);
@@ -371,10 +373,8 @@ export async function renderComp(
 		const renderedEntries: Array<{
 			videoPath: string;
 			audioPath: string;
-			frames: number;
 			transitionOut?: {
 				visualEffect?: string;
-				xfadeFrames?: number;
 				audioCurve?: string;
 			};
 		}> = [];
@@ -386,12 +386,10 @@ export async function renderComp(
 		const { stdout: ffmpegBuild } = await run(FFMPEG_BIN, ['-version']);
 		let reused = 0;
 		let rendered = 0;
-		const totalMediaSegments = plan.segments.filter((s) => s.kind !== 'pause').length;
+		const totalMediaSegments = edits.length;
 		let completedMediaSegments = 0;
-		for (const [index, segment] of plan.segments.entries()) {
-			if (segment.kind === 'pause') continue;
-			const next = plan.segments[index + 1];
-			const pauseFrames = next?.kind === 'pause' ? next.frameCount : 0;
+		for (const { index, pauseFrames } of edits) {
+			const segment = plan.segments[index];
 			const videoPath = join(scratch, `${index}.mp4`);
 			const audioPath = join(scratch, `${index}.wav`);
 			const gainDb = mix?.gainByStartFrame[String(segment.startFrame)] ?? 0;
@@ -465,33 +463,18 @@ export async function renderComp(
 				console.log(`segment ${completedMediaSegments}/${totalMediaSegments} rendered: ${segLabel}`);
 				if (key && keepSegmentCache) await saveSegment(cacheRoot, key, videoPath, audioPath);
 			}
-			const usesXfadeOut = Boolean(
-				segTransitionOut?.visualEffect && segTransitionOut.visualEffect !== 'none'
-			);
-			const segTotalFrames = segment.frameCount + (usesXfadeOut ? 0 : pauseFrames);
-			const seconds = segTotalFrames / plan.fps;
+			const seconds = (segment.frameCount + pauseFrames) / plan.fps;
 			videoList.push(concatEntry(videoPath, seconds));
 			audioList.push(concatEntry(audioPath, seconds));
 			renderedEntries.push({
 				videoPath,
 				audioPath,
-				frames: segTotalFrames,
 				transitionOut: segTransitionOut
 			});
 		}
-		const hasVisualXfade =
-			renderedEntries.length > 1 &&
-			renderedEntries
-				.slice(0, -1)
-				.some(
-					(entry) =>
-						entry.transitionOut?.visualEffect &&
-						entry.transitionOut.visualEffect !== 'none' &&
-						(entry.transitionOut.xfadeFrames ?? 0) > 0
-				);
 		const pcm = join(scratch, 'programme-audio.wav');
 		const draft = join(scratch, 'draft.mp4');
-		let expectedVideoFrames = plan.totalFrames;
+		const sampleCount = Math.round((expectedVideoFrames * SAMPLE_RATE) / plan.fps);
 		if (hasVisualXfade) {
 			const inputArgs: string[] = [];
 			for (const entry of renderedEntries) {
@@ -508,7 +491,6 @@ export async function renderComp(
 			}
 			let curV = 'vin0';
 			let curA = 'ain0';
-			let curFrames = renderedEntries[0].frames;
 			for (let i = 1; i < renderedEntries.length; i += 1) {
 				const vIn = `vin${i}`;
 				const aIn = `ain${i}`;
@@ -516,26 +498,18 @@ export async function renderComp(
 				const nextA = `ax${i}`;
 				const prevTr = renderedEntries[i - 1].transitionOut;
 				const fx = prevTr?.visualEffect;
-				const rawXfade = prevTr?.xfadeFrames ?? 0;
-				if (fx && fx !== 'none' && rawXfade > 0) {
-					const overlap = Math.max(
-						1,
-						Math.min(
-							rawXfade,
-							Math.floor(curFrames / 2),
-							Math.floor(renderedEntries[i].frames / 2)
-						)
-					);
-					const durSec = (overlap / plan.fps).toFixed(4);
-					const offsetSec = ((curFrames - overlap) / plan.fps).toFixed(4);
+				const { overlapFrames, startFrame } = edits[i];
+				if (overlapFrames > 0) {
+					const durSec = (overlapFrames / plan.fps).toFixed(8);
+					const offsetSec = (startFrame / plan.fps).toFixed(8);
+					const overlapSamples = Math.round((overlapFrames * SAMPLE_RATE) / plan.fps);
 					const curve = prevTr?.audioCurve ?? 'qsin';
 					filters.push(
 						`[${curV}][${vIn}]xfade=transition=${fx}:duration=${durSec}:offset=${offsetSec},fps=${plan.fps},settb=1/${plan.fps},format=yuv420p,setsar=1[${nextV}]`
 					);
 					filters.push(
-						`[${curA}][${aIn}]acrossfade=d=${durSec}:c1=${curve}:c2=${curve}[${nextA}]`
+						`[${curA}][${aIn}]acrossfade=ns=${overlapSamples}:c1=${curve}:c2=${curve}[${nextA}]`
 					);
-					curFrames = curFrames + renderedEntries[i].frames - overlap;
 				} else {
 					filters.push(
 						`[${curV}][${curA}][${vIn}][${aIn}]concat=n=2:v=1:a=1[${nextV}_raw][${nextA}]`
@@ -543,19 +517,16 @@ export async function renderComp(
 					filters.push(
 						`[${nextV}_raw]fps=${plan.fps},settb=1/${plan.fps},format=yuv420p,setsar=1[${nextV}]`
 					);
-					curFrames = curFrames + renderedEntries[i].frames;
 				}
 				curV = nextV;
 				curA = nextA;
 			}
-			expectedVideoFrames = curFrames;
-			const expectedAudioSamples = Math.round((expectedVideoFrames * SAMPLE_RATE) / plan.fps);
 			await ffmpegWithHardwareFallback((activeEncoder) => {
 				const enc = buildVideoEncodeOptions(activeEncoder);
 				const finalFilters = [
 					...filters,
 					`[${curV}]tpad=stop_mode=clone:stop_duration=1,trim=end_frame=${expectedVideoFrames},setpts=PTS-STARTPTS${enc.filterSuffix}[v_final]`,
-					`[${curA}]aresample=${SAMPLE_RATE},apad,atrim=end_sample=${expectedAudioSamples},asetpts=N/SR/TB,asplit=2[a_pcm][a_mp4]`
+					`[${curA}]aresample=${SAMPLE_RATE},apad,atrim=end_sample=${sampleCount},asetpts=N/SR/TB,asplit=2[a_pcm][a_mp4]`
 				];
 				return [
 					...enc.preInputArgs,
@@ -657,54 +628,60 @@ export async function renderComp(
 			nb_read_packets: string;
 			duration_ts: number;
 			time_base: string;
+			sample_rate: string;
 			start_pts: number;
 			width: number;
 			height: number;
 		}>(draft, ['-count_packets']);
 		const video = streams.find((stream) => stream.codec_type === 'video');
 		const audio = streams.find((stream) => stream.codec_type === 'audio');
-		const sampleCount = (expectedVideoFrames * SAMPLE_RATE) / plan.fps;
 		if (
 			!video ||
 			video.width !== WIDTH ||
 			video.height !== HEIGHT ||
-			(!hasVisualXfade &&
-				(Number(video.nb_read_packets) !== plan.totalFrames ||
-					video.duration_ts !== plan.targetFrames ||
-					audio?.duration_ts !== sampleCount)) ||
-			(hasVisualXfade && Math.abs(Number(video.nb_read_packets) - expectedVideoFrames) > 4) ||
+			Number(video.nb_read_packets) !== expectedVideoFrames ||
+			video.duration_ts !== expectedVideoFrames ||
+			audio?.duration_ts !== sampleCount ||
 			video.time_base !== `1/${plan.fps}` ||
 			video.start_pts !== 0 ||
 			!audio ||
 			audio.time_base !== `1/${SAMPLE_RATE}` ||
+			audio.sample_rate !== String(SAMPLE_RATE) ||
 			audio.start_pts !== 0
 		) {
 			throw new Error(
-				`dj_sets_target_duration_mismatch: ${JSON.stringify({ targetFrames: plan.targetFrames, video, audio })}`
+				`dj_sets_target_duration_mismatch: ${JSON.stringify({ targetFrames: expectedVideoFrames, video, audio })}`
 			);
 		}
 		const { size, mtimeMs } = await stat(draft);
 		const pcmInfo = await stat(pcm);
-		const pcmStreams = await probeStreams<{ codec_type: string; duration_ts: number }>(pcm);
+		const pcmStreams = await probeStreams<{
+			codec_type: string;
+			duration_ts: number;
+			time_base: string;
+			sample_rate: string;
+		}>(pcm);
 		const pcmStream = pcmStreams.find((stream) => stream.codec_type === 'audio');
-		const effectiveTargetFrames = hasVisualXfade ? expectedVideoFrames : plan.targetFrames;
-		const effectivePcmSamples = hasVisualXfade
-			? (pcmStream?.duration_ts ?? sampleCount)
-			: audio.duration_ts;
+		if (
+			pcmStream?.duration_ts !== sampleCount ||
+			pcmStream.time_base !== `1/${SAMPLE_RATE}` ||
+			pcmStream.sample_rate !== String(SAMPLE_RATE)
+		) throw new Error('render_pcm_clock_mismatch');
 		const evidence = {
 			schema: 'aimvs-compilation/v1',
 			compId: comp.id,
 			title: plan.title,
-			targetSeconds: effectiveTargetFrames / plan.fps,
+			targetSeconds: expectedVideoFrames / plan.fps,
 			fps: plan.fps,
 			totalFrames: Number(video.nb_read_packets),
-			targetFrames: effectiveTargetFrames,
+			targetFrames: expectedVideoFrames,
 			hasVisualXfade,
+			...(hasVisualXfade ? { clockMeasurement: EXACT_OVERLAP_CLOCK } : {}),
 			generatedSeconds: plan.generatedSeconds,
 			planDigest: plan.digest,
 			pcm: {
 				path: 'programme-audio.wav',
-				samples: effectivePcmSamples,
+				samples: pcmStream.duration_ts,
 				sampleRate: SAMPLE_RATE,
 				format: 'pcm_s24le',
 				bytes: pcmInfo.size,
@@ -717,7 +694,7 @@ export async function renderComp(
 				mtimeMs,
 				width: WIDTH,
 				height: HEIGHT,
-				audioSamples: effectivePcmSamples
+				audioSamples: audio.duration_ts
 			}
 		};
 		const sidecar = join(scratch, 'render-plan.json');
@@ -736,7 +713,7 @@ export async function renderComp(
 		await pruneSegments(cacheRoot, retained);
 		console.log(`segments reused=${reused} rendered=${rendered}`);
 		console.log(
-			`rendered ${basename(finalPath)} frames=${Number(video.nb_read_packets)} target=${effectiveTargetFrames} exact=${!hasVisualXfade} digest=${plan.digest}`
+			`rendered ${basename(finalPath)} frames=${Number(video.nb_read_packets)} target=${expectedVideoFrames} exact=true digest=${plan.digest}`
 		);
 		return finalPath;
 	} finally {
