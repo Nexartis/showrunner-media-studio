@@ -95,7 +95,7 @@ export function probeVideo(file) {
 		'-v',
 		'error',
 		'-show_entries',
-		'stream=codec_type,codec_name,width,height,start_time,duration,avg_frame_rate,nb_frames:stream_disposition=attached_pic:format=start_time,duration',
+		'stream=codec_type,codec_name,width,height,start_time,duration,avg_frame_rate,r_frame_rate,nb_frames:stream_disposition=attached_pic:format=start_time,duration',
 		'-of',
 		'json',
 		file
@@ -130,7 +130,7 @@ export function probeVideo(file) {
 		throw new Error(`ffprobe_failed: ${reason}`);
 	}
 	const parsed = JSON.parse(result.stdout);
-	/** @type {Array<{codec_type: string, codec_name: string, disposition?: {attached_pic?: number}, width?: number, height?: number, start_time?: string, duration?: string, avg_frame_rate?: string, nb_frames?: string}>} */
+	/** @type {Array<{codec_type: string, codec_name: string, disposition?: {attached_pic?: number}, width?: number, height?: number, start_time?: string, duration?: string, avg_frame_rate?: string, r_frame_rate?: string, nb_frames?: string}>} */
 	const streams = parsed.streams ?? [];
 	const video = streams.find((s) => s.codec_type === 'video' && !s.disposition?.attached_pic);
 	if (!video?.width || !video.height) throw new Error('branding_picture_missing');
@@ -145,15 +145,67 @@ export function probeVideo(file) {
 		codec: stream.codec_name
 	});
 	const [num, den] = (video.avg_frame_rate ?? '').split('/').map(Number);
+	const [rNum, rDen] = (video.r_frame_rate ?? '').split('/').map(Number);
 	return {
+		sourcePath: file,
 		width: video.width,
 		height: video.height,
 		durationSeconds,
 		video: clock(video),
 		frameCount: Number(video.nb_frames),
 		fps: num / den,
+		rFps: rDen > 0 ? rNum / rDen : num / den,
 		audio: streams.filter((s) => s.codec_type === 'audio').map(clock)
 	};
+}
+
+/**
+ * Count video packets with non-negative presentation timestamps. QuickTime
+ * edit lists (`elst`) clip negative-PTS pre-roll packets before t=0 while
+ * `ffprobe`'s stream `nb_frames` still counts every raw packet in the track.
+ * Called only when `verifyBrandedOutput` detects a frame-count shortfall.
+ * @param {string} file
+ * @returns {number | null}
+ */
+function countPresentedVideoPackets(file) {
+	if (!file || !existsSync(file)) return null;
+	const ffprobeBin = resolveBinary('MEDIA_STUDIO_FFPROBE_PATH', 'ffprobe');
+	const result = spawnSync(
+		ffprobeBin,
+		[
+			'-v',
+			'error',
+			'-select_streams',
+			'v:0',
+			'-show_entries',
+			'packet=pts_time',
+			'-of',
+			'csv=p=0',
+			file
+		],
+		{ encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 30_000 }
+	);
+	if (result.status !== 0) return null;
+	let presented = 0;
+	for (const line of (result.stdout ?? '').split(/\r?\n/u)) {
+		const trimmed = line.trim();
+		if (!trimmed) continue;
+		const pts = Number(trimmed);
+		if (!Number.isFinite(pts) || pts >= -0.0005) presented += 1;
+	}
+	return presented;
+}
+
+/**
+ * Count non-picture access units (e.g. trailing 5-byte H.264 EOS/AUD NALs)
+ * reported by FFmpeg during decode so `nb_frames` packet counts match
+ * actual decoded pictures.
+ * @param {string | null | undefined} stderr
+ */
+function countNonPictureAccessUnits(stderr) {
+	if (!stderr) return 0;
+	const matches = stderr.match(/missing picture in access unit/giu);
+	return matches ? matches.length : 0;
 }
 
 /**
@@ -173,8 +225,9 @@ function requireSourceDurations(source) {
  * @param {ReturnType<typeof probeVideo>} source
  * @param {string} file
  * @param {boolean} preserveCadence
+ * @param {{ nonPictureAccessUnits?: number }} [options]
  */
-export function verifyBrandedOutput(source, file, preserveCadence) {
+export function verifyBrandedOutput(source, file, preserveCadence, options = {}) {
 	requireSourceDurations(source);
 	const output = probeVideo(file);
 	if (!Number.isFinite(output.fps) || output.fps <= 0 || output.video.codec !== 'h264')
@@ -190,11 +243,44 @@ export function verifyBrandedOutput(source, file, preserveCadence) {
 		after.duration > 0 &&
 		Math.abs(before.start - after.start) <= limit &&
 		Math.abs(before.start + before.duration - (after.start + after.duration)) <= limit;
-	if (
-		!aligned(source.video, output.video, tolerance) ||
-		(preserveCadence && source.frameCount > 0 && source.frameCount !== output.frameCount)
-	)
-		throw new Error('branding_picture_clock_mismatch');
+
+	// VFR inputs (e.g. iPhone/QuickTime 60/120 Hz timebase with ~30 fps average)
+	// can round the final packet duration by tens of milliseconds when remuxed
+	// to MP4 even though every single picture is preserved verbatim.
+	const isVfrExactFrameMatch =
+		Number.isFinite(source.rFps) &&
+		source.rFps > 0 &&
+		Math.abs(source.rFps - source.fps) > 0.5 &&
+		source.frameCount > 0 &&
+		output.frameCount === source.frameCount;
+	const videoEndTolerance = isVfrExactFrameMatch ? Math.max(tolerance, 0.15) : tolerance;
+	const videoClockOk =
+		Number.isFinite(output.video.duration) &&
+		output.video.duration > 0 &&
+		Math.abs(source.video.start - output.video.start) <= tolerance &&
+		Math.abs(
+			source.video.start + source.video.duration - (output.video.start + output.video.duration)
+		) <= videoEndTolerance;
+
+	let frameCountOk =
+		!preserveCadence || !(source.frameCount > 0) || source.frameCount === output.frameCount;
+	if (!frameCountOk && videoClockOk && output.frameCount < source.frameCount) {
+		const nonPictureAus = Number.isFinite(options.nonPictureAccessUnits)
+			? Math.max(0, Math.floor(Number(options.nonPictureAccessUnits)))
+			: 0;
+		const presentedPackets = source.sourcePath
+			? countPresentedVideoPackets(source.sourcePath)
+			: null;
+		const expectedFrames =
+			(presentedPackets !== null && presentedPackets <= source.frameCount
+				? presentedPackets
+				: source.frameCount) - nonPictureAus;
+		if (output.frameCount === expectedFrames) {
+			frameCountOk = true;
+		}
+	}
+
+	if (!videoClockOk || !frameCountOk) throw new Error('branding_picture_clock_mismatch');
 	// Allow AAC packet rounding, but never lose or gain a mapped track.
 	if (
 		source.audio.length !== output.audio.length ||
@@ -203,7 +289,7 @@ export function verifyBrandedOutput(source, file, preserveCadence) {
 		)
 	)
 		throw new Error('branding_audio_clock_mismatch');
-	if (Math.abs(source.durationSeconds - output.durationSeconds) > Math.max(tolerance, 0.05))
+	if (Math.abs(source.durationSeconds - output.durationSeconds) > Math.max(videoEndTolerance, 0.05))
 		throw new Error('branding_duration_mismatch');
 	return output;
 }
@@ -945,7 +1031,7 @@ export function brandVideo(options) {
 		try {
 			const built = buildArgs(encoder);
 			const fallbackBuilt = encoder !== 'software-h264' ? buildArgs('software-h264') : null;
-			runFfmpegWithRecovery(
+			const ffmpegRun = runFfmpegWithRecovery(
 				ffmpegBin,
 				built.args,
 				fallbackBuilt?.args ?? null,
@@ -955,7 +1041,9 @@ export function brandVideo(options) {
 			if (!existsSync(tmpOutputFile) || statSync(tmpOutputFile).size <= 0) {
 				throw new Error('ffmpeg_empty_output');
 			}
-			const measured = verifyBrandedOutput(probe, tmpOutputFile, true);
+			const measured = verifyBrandedOutput(probe, tmpOutputFile, true, {
+				nonPictureAccessUnits: countNonPictureAccessUnits(ffmpegRun.stderr)
+			});
 			renameSync(tmpOutputFile, outputFile);
 			const sha256 = sha256File(outputFile);
 			try {
@@ -1053,7 +1141,7 @@ export function brandVideo(options) {
 			}
 			return ['-threads', String(ffmpegThreads), ...cmdArgs];
 		};
-		runFfmpegWithRecovery(
+		const ffmpegRun = runFfmpegWithRecovery(
 			ffmpegBin,
 			withThreads(compiled.args),
 			fallbackCompiled ? withThreads(fallbackCompiled.args) : null,
@@ -1063,7 +1151,9 @@ export function brandVideo(options) {
 		if (!existsSync(tmpOutputFile) || statSync(tmpOutputFile).size <= 0) {
 			throw new Error('ffmpeg_empty_output');
 		}
-		const measured = verifyBrandedOutput(probe, tmpOutputFile, false);
+		const measured = verifyBrandedOutput(probe, tmpOutputFile, false, {
+			nonPictureAccessUnits: countNonPictureAccessUnits(ffmpegRun.stderr)
+		});
 		renameSync(tmpOutputFile, outputFile);
 		const sha256 = sha256File(outputFile);
 		try {
