@@ -148,6 +148,8 @@ export function replaceCompilationItem(catalog, compilation, plan, { target, cur
 }
 
 export const DJ_SETS_FPS = 30;
+// Older dissolve reports could contain the requested totals despite probe drift.
+export const EXACT_OVERLAP_CLOCK = 'ffprobe-exact-overlap-v1';
 export const BROADCAST_MASTER = Object.freeze({
 	id: 'aimvs-broadcast-stereo-v1',
 	integratedLufs: -23,
@@ -182,24 +184,179 @@ export function formatRuntime(seconds) {
 }
 
 /**
- * The compiler's frame intervals drive both Operator surfaces. Pauses stay in
+ * @typedef {{ kind: string, startFrame: number, frameCount: number, transitionOut?: { visualEffect?: string, xfadeFrames?: number } }} ClockSegment
+ * @typedef {{ fps: number, segments: readonly ClockSegment[], totalFrames?: number, targetFrames?: number }} ClockPlan
+ */
+
+/**
+ * Map the sequential, digest-bound edit to the assembled picture. Keep both
+ * contributors at full length. The incoming one starts inside the outgoing
+ * one. Each renderer input includes its following hold/pause, while delivery
+ * keeps that pause as a separate interval on the same clock.
+ * @param {ClockPlan} plan
+ */
+export function compositeClock(plan) {
+	const { segments, fps } = plan;
+	if (!Array.isArray(segments) || !Number.isSafeInteger(fps) || fps < 1)
+		throw new Error('invalid_programme_clock');
+	/** @type {number[]} */
+	const startFrames = [];
+	/** @type {Array<{ index: number, startFrame: number, pauseFrames: number, overlapFrames: number }>} */
+	const media = [];
+	let authored = 0;
+	let totalFrames = 0;
+	let incoming = 0;
+	for (const [index, segment] of segments.entries()) {
+		const { kind, startFrame, frameCount, transitionOut } = segment;
+		if (startFrame !== authored || !Number.isSafeInteger(frameCount) || frameCount < 1)
+			throw new Error('invalid_programme_interval');
+		authored += frameCount;
+		if (kind === 'pause') {
+			if (!index || segments[index - 1].kind === 'pause' || incoming || transitionOut)
+				throw new Error('invalid_programme_pause');
+			startFrames.push(totalFrames);
+			totalFrames += frameCount;
+			continue;
+		}
+		const next = segments[index + 1];
+		const pauseFrames = next?.kind === 'pause' ? next.frameCount : 0;
+		// Neither a long running composite nor a trailing pause can extend
+		// either contributor. A one-frame neighbour cannot sustain an overlap.
+		const overlapFrames = incoming
+			? Math.min(incoming, Math.floor(segments[index - 1].frameCount / 2), Math.floor(frameCount / 2))
+			: 0;
+		totalFrames -= overlapFrames;
+		startFrames.push(totalFrames);
+		media.push({ index, startFrame: totalFrames, pauseFrames, overlapFrames });
+		totalFrames += frameCount;
+		const effect = transitionOut?.visualEffect;
+		incoming = transitionOut?.xfadeFrames ?? 0;
+		if (
+			!Number.isSafeInteger(incoming) ||
+			incoming < 0 ||
+			Boolean(effect && effect !== 'none') !== (incoming > 0) ||
+			(incoming > 0 && !next)
+		)
+			throw new Error('invalid_programme_overlap');
+	}
+	if (
+		!Number.isSafeInteger(authored) ||
+		(plan.totalFrames !== undefined && plan.totalFrames !== authored) ||
+		(plan.targetFrames !== undefined && plan.targetFrames !== authored)
+	)
+		throw new Error('invalid_programme_length');
+	return { media, startFrames, totalFrames, hasVisualXfade: totalFrames !== authored };
+}
+
+/**
+ * A sidecar from a different clock cannot prove a render, even if the saved
+ * edit digest still matches. Older hard-cut drafts can lack overlap metadata.
+ * @param {ClockPlan} plan
+ * @param {any} evidence
+ */
+export function matchesRenderClock(plan, evidence) {
+	try {
+		const { totalFrames, hasVisualXfade } = compositeClock(plan);
+		const samples = (totalFrames * BROADCAST_MASTER.sampleRate) / plan.fps;
+		return (
+			totalFrames > 0 &&
+			evidence?.fps === plan.fps &&
+			evidence.targetFrames === totalFrames &&
+			evidence.totalFrames === totalFrames &&
+			(evidence.targetSeconds === undefined || evidence.targetSeconds === totalFrames / plan.fps) &&
+			(evidence.hasVisualXfade ?? false) === hasVisualXfade &&
+			(!hasVisualXfade ||
+				(evidence.clockMeasurement === EXACT_OVERLAP_CLOCK &&
+					evidence.pcm?.sampleRate === BROADCAST_MASTER.sampleRate &&
+					evidence.pcm.samples === samples &&
+					evidence.artifact?.audioSamples === samples))
+		);
+	} catch {
+		return false;
+	}
+}
+
+/** @param {ClockPlan} plan @param {any} entry */
+export function matchesMasterClock(plan, entry) {
+	const { totalFrames, hasVisualXfade } = compositeClock(plan);
+	return (
+		totalFrames > 0 &&
+		entry?.fps === plan.fps &&
+		entry.frames === totalFrames &&
+		(!hasVisualXfade ||
+			(entry.clockMeasurement === EXACT_OVERLAP_CLOCK &&
+				entry.audioRate === BROADCAST_MASTER.sampleRate &&
+				entry.samples === (totalFrames * BROADCAST_MASTER.sampleRate) / plan.fps))
+	);
+}
+
+/**
+ * Only verified timing can authorize reuse. For an older dissolve draft bound
+ * to the same edit and file, recover editor gains using the current edit's
+ * authored positions. Keep them separate from the render and master binding.
+ * @param {any} plan
+ * @param {any} evidence
+ * @param {{ size: number, mtimeMs: number }} info
+ * @param {(ClockPlan & { digest: string }) | null} [current]
+ */
+export function readRenderEvidence(plan, evidence, info, current) {
+	const bound =
+		plan?.digest &&
+		evidence?.planDigest === plan.digest &&
+		evidence?.artifact?.bytes === info.size &&
+		evidence.artifact.mtimeMs === info.mtimeMs;
+	const verified =
+		bound &&
+		matchesRenderClock(plan, evidence) &&
+		(!current || current.digest !== plan.digest || matchesRenderClock(current, evidence));
+	let editorMix = null;
+	if (
+		bound && !verified && current && current.digest === plan.digest &&
+		evidence.clockMeasurement === undefined && evidence.fps === current.fps &&
+		current.segments.some((segment) => (segment.transitionOut?.xfadeFrames ?? 0) > 0) &&
+		evidence.audioMix && typeof evidence.audioMix === 'object' && !Array.isArray(evidence.audioMix)
+	) {
+		/** @type {Record<string, number>} */
+		const gainByStartFrame = {};
+		for (const segment of current.segments) {
+			if (segment.kind !== 'clip' && segment.kind !== 'bumper') continue;
+			const key = String(segment.startFrame);
+			if (!Object.hasOwn(evidence.audioMix, key)) continue;
+			const gain = evidence.audioMix[key];
+			if (Number.isFinite(gain) && gain >= -24 && gain <= 8) gainByStartFrame[key] = gain;
+		}
+		editorMix = { planDigest: current.digest, gainByStartFrame };
+	}
+	return {
+		plan: verified ? plan : null,
+		audioMix: verified ? (evidence.audioMix ?? {}) : {},
+		artifact: verified ? { bytes: info.size, mtimeMs: info.mtimeMs } : null,
+		editorMix
+	};
+}
+
+/**
+ * The composite intervals drive both Operator surfaces. Pauses stay in
  * the programme clock, but only playable segments appear in the cue list.
  * @template {{ id: string, kind: string, role?: string, startFrame: number, frameCount: number, premiereClipId?: string }} T
  * @param {{ fps: number, segments: T[], premiereBumperIds?: string[], premiereBumperId?: string, explicitStationCues?: boolean }} plan
  */
 export function programmeCues(plan) {
-	const sequence = plan.segments.filter(({ kind }) => kind !== 'pause');
+	const { media } = compositeClock(plan);
 	const premiereIds = plan.premiereBumperIds ?? [plan.premiereBumperId];
-	return sequence.map((segment, index) => {
-		const following = sequence[index + 1];
+	return media.map(({ index, startFrame, pauseFrames }, ordinal) => {
+		const segment = plan.segments[index];
+		const next = media[ordinal + 1];
+		const following = next && plan.segments[next.index];
 		const pinned = segment.role === 'premiere' || (!plan.explicitStationCues && premiereIds.includes(segment.id));
 		return {
 			...segment,
+			startFrame,
 			pinned,
 			premiereClipId: segment.premiereClipId ?? (pinned && following?.kind === 'clip' ? following.id : null),
-			startSeconds: segment.startFrame / plan.fps,
+			startSeconds: startFrame / plan.fps,
 			durationSeconds: segment.frameCount / plan.fps,
-			pauseAfterSeconds: following ? (following.startFrame - segment.startFrame - segment.frameCount) / plan.fps : 0
+			pauseAfterSeconds: pauseFrames / plan.fps
 		};
 	});
 }
