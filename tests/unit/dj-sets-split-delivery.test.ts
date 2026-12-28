@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: MIT
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+import { videoDidBindingRecordPath } from '../../src/lib/did/video-did-binding-store.ts';
 import { djMixDraftSchema } from '../../src/lib/dj-mix/contracts.ts';
 import { compileDjMixDeliverables } from '../../src/lib/dj-mix/deliverables.ts';
 import { computeDjMixSplitSheet } from '../../src/lib/dj-mix/split-sheet.ts';
@@ -342,13 +343,35 @@ describe('DJ Sets finalize routes', () => {
 			expectedRevision: 0,
 			draft
 		}).record;
-		const dir = join(root, 'artifacts', 'dj-mixes', 'fixture');
-		mkdirSync(dir, { recursive: true });
-		artifactPath = join(dir, 'master.mp4');
-		const bytes = Buffer.from('rendered-master-fixture');
-		writeFileSync(artifactPath, bytes);
-		artifactSha = createHash('sha256').update(bytes).digest('hex');
+		artifactPath = renderReceipt('master');
 	});
+
+	function renderReceipt(purpose: string, duration = 600, revision = record.revision) {
+		const request = JSON.stringify({
+			schema: 'aimvs-dj-mix-render-request/v2',
+			verificationVersion: 3,
+			purpose,
+			durationSeconds: duration,
+			plan: {
+				mixId: 'fixture',
+				durationSeconds: 600,
+				sourceRevision: { ...record, revision },
+				video: { fps: 30 }
+			}
+		});
+		const requestSha256 = createHash('sha256').update(request).digest('hex');
+		const dir = join(root, 'artifacts', 'dj-mixes', 'fixture-' + requestSha256.slice(0, 16));
+		mkdirSync(dir, { recursive: true });
+		const path = join(dir, 'output.mp4');
+		const bytes = Buffer.from('rendered-master-fixture');
+		writeFileSync(path, bytes);
+		artifactSha = createHash('sha256').update(bytes).digest('hex');
+		writeFileSync(join(dir, 'render-request.json'), request);
+		writeFileSync(join(dir, 'artifact-evidence.json'), JSON.stringify({
+			requestSha256, byteLength: bytes.length, sha256: artifactSha, durationSeconds: duration
+		}));
+		return path;
+	}
 	afterEach(() => {
 		store.close();
 		rmSync(root, { recursive: true, force: true });
@@ -396,6 +419,33 @@ describe('DJ Sets finalize routes', () => {
 		expect(body.csv).toContain('declared,');
 		expect(body.registryShares.totalIntegerShares).toBe(100);
 	});
+
+	it.each(['proof', 'renamed', 'full-proof', 'proxy', 'stale', 'short-master', 'no-digest'])(
+		'refuses %s before DID binding, upload or submission',
+		async (kind) => {
+			const fetch = vi.fn();
+			vi.stubGlobal('fetch', fetch);
+			const selected = kind === 'renamed' ? join(root, 'artifacts', 'renamed.mp4')
+				: kind === 'proof' ? renderReceipt('proof', 120)
+				: kind === 'full-proof' ? renderReceipt('proof')
+				: kind === 'proxy' ? renderReceipt('proxy')
+				: kind === 'stale' ? renderReceipt('master', 600, record.revision + 1)
+				: kind === 'short-master' ? renderReceipt('master', 120)
+				: artifactPath;
+			if (kind === 'renamed') copyFileSync(renderReceipt('proof', 120), selected);
+			for (const [action, handler] of [['deliver', deliverPOST], ['submit', submitPOST]] as const) {
+				const response = await handler(event('/api/local/dj-mix/' + action, {
+					artifactPath: selected,
+					artifactSha256: kind === 'no-digest' ? undefined : artifactSha,
+					playlistId: 'playlist-1'
+				}));
+				expect(response.status).toBe(409);
+				expect((await response.json()).error).toBe('dj_sets_full_render_required');
+			}
+			expect(fetch).not.toHaveBeenCalled();
+			expect(existsSync(videoDidBindingRecordPath(join(root, 'artifacts'), artifactSha))).toBe(false);
+		}
+	);
 
 	it('refuses delivery loudly with the exact missing Showrunner environment', async () => {
 		const response = await deliverPOST(

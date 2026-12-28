@@ -99,6 +99,14 @@ export function escapeFilterPath(value: string): string {
 	return escaped;
 }
 
+// Keep each still in the graph so FFmpeg can reopen it when the main
+// stream changes metadata or dimensions. Disable image sequence expansion.
+export function logoStillSource(file: string): string {
+	if (file !== stripUnsafeControlChars(file) || file.includes('\n'))
+		throw new Error('finishing_logo_path_invalid');
+	return `movie=filename=${escapeFilterPath(file)}:format_name=image2:format_opts=pattern_type=none:dec_threads=1`;
+}
+
 function normalizedColor(value: string): string {
 	const match = /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/u.exec(
 		value.trim()
@@ -242,15 +250,16 @@ export function compileOverlayStages(
 	for (const [index, overlay] of overlays.entries()) {
 		const output = `layer${index}`;
 		if (overlay.kind === 'logo') {
-			const stream = logoIndex + 1;
-			logoIndex += 1;
+			// Standalone stage callers may still supply pre-bound input labels.
+			const file = runtime.logoFiles?.[overlay.assetId];
+			const source = file ? `${logoStillSource(file)},` : `[${++logoIndex}:v]`;
 			if (runtime.frameWidth === undefined) throw new Error('finishing_logo_frame_width_required');
 			const targetWidth = Math.max(1, Math.round(runtime.frameWidth * overlay.width));
 			const rotation = overlay.rotationDegrees
 				? `,rotate=${fmt(overlay.rotationDegrees)}*PI/180:ow=rotw(iw):oh=roth(ih):c=none`
 				: '';
 			filters.push(
-				`[${stream}:v]loop=loop=-1:size=1:start=0,setpts=N/25/TB,scale=${targetWidth}:-2,` +
+				`${source}loop=loop=-1:size=1:start=0,setpts=N/25/TB,scale=${targetWidth}:-2,` +
 					`format=rgba${rotation},colorchannelmixer=aa=${fmt(overlay.opacity)}${logoFade(overlay)}[logo${index}]`
 			);
 			filters.push(
@@ -381,7 +390,6 @@ export function compileNativeFinishingCommand(
 		'-i',
 		runtime.inputFile
 	];
-	for (const input of logoInputs) args.push('-i', input.file);
 	args.push('-filter_complex', filterComplex, '-map', '[vout]', '-map', '0:a?');
 	args.push('-c:v', plan.encoder === 'mac-hardware-h264' ? 'h264_videotoolbox' : 'libx264');
 	if (plan.encoder === 'software-h264') args.push('-preset', 'slow', '-crf', '17');

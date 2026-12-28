@@ -27,6 +27,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:pat
 import { spawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import Database from 'better-sqlite3';
+import { BRANDING_RENDER_VERSION } from '../finishing/branding-version';
 import { writeJsonAtomicSync } from './atomic-file';
 import { applySqlitePragmas } from './sqlite-pragmas';
 import { checkContainment, resolveMediaRoots, type MediaRoots } from './media-boundary';
@@ -1334,8 +1335,8 @@ function computeRowRenderKey(
 		platform: row.platform,
 		template: row.template,
 		contentTags: [...(row.contentTags ?? [])].sort(),
-		renderSpec:
-			preset === 'short-episodic' ? 'aimvs-short-episodic-v1' : 'aimvs-collection-standard-v3'
+		preset,
+		renderSpec: BRANDING_RENDER_VERSION
 	};
 	return createHash('sha256').update(JSON.stringify({ scope, identity })).digest('hex');
 }
@@ -1687,7 +1688,10 @@ function workerOutcome(
 				: { status: 'failed', completedAt, error: `branding_job_exited: ${exitCode}` };
 		}
 		if (!bytes) return null;
-		const { ok, failed, results } = JSON.parse(bytes.toString('utf8'));
+		const { ok, failed, results, renderVersion } = JSON.parse(bytes.toString('utf8'));
+		// A stale bundled worker can receive a new manifest. Its report remains
+		// historical evidence but cannot promote those files for review or replay.
+		if (outputs && renderVersion !== BRANDING_RENDER_VERSION) return null;
 		if (
 			!Number.isSafeInteger(ok) ||
 			ok < 0 ||

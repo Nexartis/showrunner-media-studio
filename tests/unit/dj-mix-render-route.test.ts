@@ -56,7 +56,7 @@ beforeEach(() => {
 				}
 			]
 		},
-		tracks: [{ id: 'one', index: 1, startSeconds: 0, endSeconds: 10, title: 'One', artist: 'QA' }],
+		tracks: [{ id: 'one', index: 1, startSeconds: 0, endSeconds: 10, title: 'One', artist: 'QA', splits: [{creatorName: 'QA', role: 'artist', sharePercent: 100}] }],
 		branding: {},
 		output: {}
 	});
@@ -127,7 +127,11 @@ it('chunks a full export and keeps a bounded proof single-pass', async () => {
 		chunkSeconds: 300,
 		timeoutMs: 21_600_000
 	});
-	expect((await POST(event({}, { durationLimitSeconds: 2 }))).status).toBe(200);
+	for (const durationLimitSeconds of [2, 10]) {
+		const proof = await POST(event({}, { durationLimitSeconds }));
+		expect(proof.status).toBe(200);
+		expect((await proof.json()).didBinding).toMatchObject({ state: 'proof', effect: 'none' });
+	}
 	expect(vi.mocked(renderNativeDjMix).mock.calls.at(-1)?.[1]?.chunkSeconds).toBeUndefined();
 });
 it('retains native default binary resolution when no override is configured', async () => {

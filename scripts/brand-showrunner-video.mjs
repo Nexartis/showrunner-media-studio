@@ -25,7 +25,10 @@ import { pathToFileURL } from 'node:url';
 
 import { createShowFinishingProfile } from '../src/lib/finishing/presets.ts';
 import { compileFinishingRenderPlan } from '../src/lib/finishing/render-plan.ts';
-import { compileNativeFinishingCommand } from '../src/lib/server/quality/native-finishing.ts';
+import {
+	compileNativeFinishingCommand,
+	logoStillSource
+} from '../src/lib/server/quality/native-finishing.ts';
 import { writeOmarchyMediaSidecarAtomicSync } from '../src/lib/server/omarchy-media-sidecar.ts';
 
 const cwd = process.cwd();
@@ -91,17 +94,17 @@ export function probeVideo(file) {
 	const args = [
 		'-v',
 		'error',
-		'-select_streams',
-		'v:0',
 		'-show_entries',
-		'stream=width,height',
-		'-show_entries',
-		'format=duration',
+		'stream=codec_type,codec_name,width,height,start_time,duration,avg_frame_rate,nb_frames:stream_disposition=attached_pic:format=start_time,duration',
 		'-of',
 		'json',
 		file
 	];
-	let result = spawnSync(ffprobeBin, args, { encoding: 'utf8', timeout: 30_000 });
+	let result = spawnSync(ffprobeBin, args, {
+		encoding: 'utf8',
+		stdio: ['ignore', 'pipe', 'pipe'],
+		timeout: 30_000
+	});
 	/** @type {NodeJS.ErrnoException | undefined} */
 	let err = result.error;
 	if (
@@ -112,7 +115,11 @@ export function probeVideo(file) {
 				result.stderr ?? ''
 			))
 	) {
-		result = spawnSync(ffprobeBin, args, { encoding: 'utf8', timeout: 30_000 });
+		result = spawnSync(ffprobeBin, args, {
+			encoding: 'utf8',
+			stdio: ['ignore', 'pipe', 'pipe'],
+			timeout: 30_000
+		});
 		err = result.error;
 	}
 	if (result.status !== 0) {
@@ -123,11 +130,82 @@ export function probeVideo(file) {
 		throw new Error(`ffprobe_failed: ${reason}`);
 	}
 	const parsed = JSON.parse(result.stdout);
-	const stream = parsed.streams?.[0] ?? {};
+	/** @type {Array<{codec_type: string, codec_name: string, disposition?: {attached_pic?: number}, width?: number, height?: number, start_time?: string, duration?: string, avg_frame_rate?: string, nb_frames?: string}>} */
+	const streams = parsed.streams ?? [];
+	const video = streams.find((s) => s.codec_type === 'video' && !s.disposition?.attached_pic);
+	if (!video?.width || !video.height) throw new Error('branding_picture_missing');
 	const durationSeconds = Number(parsed.format?.duration);
 	if (!Number.isFinite(durationSeconds) || durationSeconds <= 0)
 		throw new Error('source_duration_invalid');
-	return { width: Number(stream.width), height: Number(stream.height), durationSeconds };
+	const origin = Number(parsed.format?.start_time ?? 0);
+	/** @param {typeof streams[number]} stream */
+	const clock = (stream) => ({
+		start: Number(stream.start_time ?? origin) - origin,
+		duration: Number(stream.duration),
+		codec: stream.codec_name
+	});
+	const [num, den] = (video.avg_frame_rate ?? '').split('/').map(Number);
+	return {
+		width: video.width,
+		height: video.height,
+		durationSeconds,
+		video: clock(video),
+		frameCount: Number(video.nb_frames),
+		fps: num / den,
+		audio: streams.filter((s) => s.codec_type === 'audio').map(clock)
+	};
+}
+
+/**
+ * A container end time cannot prove either individual stream's end.
+ * @param {ReturnType<typeof probeVideo>} source
+ */
+function requireSourceDurations(source) {
+	if (!Number.isFinite(source.video.duration) || source.video.duration <= 0)
+		throw new Error('branding_source_picture_duration_unknown');
+	if (source.audio.some((track) => !Number.isFinite(track.duration) || track.duration <= 0))
+		throw new Error('branding_source_audio_duration_unknown');
+}
+
+/**
+ * Verify each mapped stream before replacing an existing review copy. A long
+ * audio track can hide lost video in the MP4's aggregate duration.
+ * @param {ReturnType<typeof probeVideo>} source
+ * @param {string} file
+ * @param {boolean} preserveCadence
+ */
+export function verifyBrandedOutput(source, file, preserveCadence) {
+	requireSourceDurations(source);
+	const output = probeVideo(file);
+	if (!Number.isFinite(output.fps) || output.fps <= 0 || output.video.codec !== 'h264')
+		throw new Error('branding_video_invalid');
+	const tolerance = 1 / output.fps + 0.000001;
+	/**
+	 * @param {typeof source.video} before
+	 * @param {typeof output.video} after
+	 * @param {number} limit
+	 */
+	const aligned = (before, after, limit) =>
+		Number.isFinite(after.duration) &&
+		after.duration > 0 &&
+		Math.abs(before.start - after.start) <= limit &&
+		Math.abs(before.start + before.duration - (after.start + after.duration)) <= limit;
+	if (
+		!aligned(source.video, output.video, tolerance) ||
+		(preserveCadence && source.frameCount > 0 && source.frameCount !== output.frameCount)
+	)
+		throw new Error('branding_picture_clock_mismatch');
+	// Allow AAC packet rounding, but never lose or gain a mapped track.
+	if (
+		source.audio.length !== output.audio.length ||
+		source.audio.some(
+			(audio, i) => output.audio[i].codec !== 'aac' || !aligned(audio, output.audio[i], 0.05)
+		)
+	)
+		throw new Error('branding_audio_clock_mismatch');
+	if (Math.abs(source.durationSeconds - output.durationSeconds) > Math.max(tolerance, 0.05))
+		throw new Error('branding_duration_mismatch');
+	return output;
 }
 
 /**
@@ -315,9 +393,17 @@ function escapeFilterFilePath(value) {
 }
 
 /**
+ * @param {string} path
+ * @param {number} width
+ */
+function stationMark(path, width) {
+	return `${logoStillSource(resolve(path))},scale=${width}:-2:flags=lanczos,format=rgba,colorchannelmixer=aa=0.95[logo]`;
+}
+
+/**
  * @param {string} filePath
  */
-function sha256File(filePath) {
+export function sha256File(filePath) {
 	const hash = createHash('sha256');
 	const fd = openSync(filePath, 'r');
 	const chunk = Buffer.allocUnsafe(1024 * 1024);
@@ -425,13 +511,13 @@ export function buildCollectionStandardArgs(options) {
 	});
 
 	const filterStages = [
-		`[0:V:0]setpts=PTS-STARTPTS,scale=${W}:${H}:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos,pad=${W}:${H}:(ow-iw)/2:(oh-ih)/2:black,setsar=1[base]`
+		`[0:V:0]scale=${W}:${H}:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos,pad=${W}:${H}:(ow-iw)/2:(oh-ih)/2:black,setsar=1[base]`
 	];
 	let current = 'base';
 	const hasLogo = Boolean(logoPath && existsSync(logoPath));
 	if (hasLogo && logoPath) {
 		filterStages.push(
-			`[1:v]scale=${logoWidth}:-2:flags=lanczos,format=rgba,colorchannelmixer=aa=0.95[logo]`,
+			stationMark(logoPath, logoWidth),
 			`[${current}][logo]overlay=x=W-w-${logoRightMargin}:y=${logoTopMargin}[bugged]`
 		);
 		current = 'bugged';
@@ -457,8 +543,10 @@ export function buildCollectionStandardArgs(options) {
 		args.push('-filter_complex_threads', String(ffmpegThreads));
 	}
 	args.push('-i', source);
-	if (hasLogo && logoPath) args.push('-i', logoPath);
 	args.push('-filter_complex', filterStages.join(';'), '-map', '[vout]', '-map', '0:a?');
+	// Keep the demuxer's common clock even when a metadata or format change
+	// reinitializes the video graph. Filter-local STARTPTS would restart at zero.
+	args.push('-fps_mode:v', 'passthrough', '-enc_time_base:v', 'demux');
 	if (ffmpegThreads !== null) {
 		args.push('-threads', String(ffmpegThreads));
 	}
@@ -644,13 +732,13 @@ export function buildShortEpisodicArgs(options) {
 		: '';
 
 	const filterStages = [
-		`[0:V:0]setpts=PTS-STARTPTS,scale=${W}:${H}:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos,pad=${W}:${H}:(ow-iw)/2:(oh-ih)/2:black,setsar=1[base]`
+		`[0:V:0]scale=${W}:${H}:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos,pad=${W}:${H}:(ow-iw)/2:(oh-ih)/2:black,setsar=1[base]`
 	];
 	let current = 'base';
 	const hasLogo = Boolean(logoPath && existsSync(logoPath));
-	if (hasLogo) {
+	if (hasLogo && logoPath) {
 		filterStages.push(
-			`[1:v]scale=${logoWidth}:-2:flags=lanczos,format=rgba,colorchannelmixer=aa=0.95[logo]`,
+			stationMark(logoPath, logoWidth),
 			`[${current}][logo]overlay=x=W-w-${logoRightMargin}:y=${logoTopMargin}[bugged]`
 		);
 		current = 'bugged';
@@ -676,8 +764,10 @@ export function buildShortEpisodicArgs(options) {
 		args.push('-filter_complex_threads', String(ffmpegThreads));
 	}
 	args.push('-i', source);
-	if (hasLogo && logoPath) args.push('-i', logoPath);
 	args.push('-filter_complex', filterStages.join(';'), '-map', '[vout]', '-map', '0:a?');
+	// Keep the demuxer's common clock even when a metadata or format change
+	// reinitializes the video graph. Filter-local STARTPTS would restart at zero.
+	args.push('-fps_mode:v', 'passthrough', '-enc_time_base:v', 'demux');
 	if (ffmpegThreads !== null) {
 		args.push('-threads', String(ffmpegThreads));
 	}
@@ -819,6 +909,7 @@ export function brandVideo(options) {
 	});
 
 	const probe = probeVideo(source);
+	requireSourceDurations(probe);
 	const ffmpegBin = resolveBinary('MEDIA_STUDIO_FFMPEG_PATH', 'ffmpeg');
 	const tmpOutputFile = `${outputFile}.${process.pid}.${randomBytes(4).toString('hex')}.tmp.mp4`;
 
@@ -864,21 +955,22 @@ export function brandVideo(options) {
 			if (!existsSync(tmpOutputFile) || statSync(tmpOutputFile).size <= 0) {
 				throw new Error('ffmpeg_empty_output');
 			}
+			const measured = verifyBrandedOutput(probe, tmpOutputFile, true);
 			renameSync(tmpOutputFile, outputFile);
 			const sha256 = sha256File(outputFile);
 			try {
 				writeOmarchyMediaSidecarAtomicSync(outputFile, {
 					sha256,
-					durationSeconds: probe.durationSeconds,
+					durationSeconds: measured.durationSeconds,
 					mimeType: 'video/mp4',
 					title: basename(outputFile, extname(outputFile)),
 					projectSlug: presetId || 'showrunner-branded',
 					takeGroupId: `tg_${presetId || 'showrunner'}`,
 					takeNumber: 1,
-					width: built.width,
-					height: built.height,
+					width: measured.width,
+					height: measured.height,
 					videoCodec: 'h264',
-					audioCodec: 'aac',
+					audioCodec: measured.audio[0]?.codec ?? null,
 					triageState: 'needs_review',
 					tags: [handleOnly ? 'aimvs-bumper-v1' : 'aimvs-collection-standard-v3'],
 					crateHints: ['showrunner-media-studio']
@@ -889,9 +981,9 @@ export function brandVideo(options) {
 			return {
 				outputFile,
 				sha256,
-				width: built.width,
-				height: built.height,
-				durationSeconds: probe.durationSeconds,
+				width: measured.width,
+				height: measured.height,
+				durationSeconds: measured.durationSeconds,
 				template: isShortEpisodic
 					? 'aimvs-short-episodic-v1'
 					: handleOnly
@@ -934,14 +1026,17 @@ export function brandVideo(options) {
 		});
 		const fallbackCompiled =
 			encoder === 'mac-hardware-h264'
-				? compileNativeFinishingCommand(plan, {
-						inputFile: source,
-						outputFile: tmpOutputFile,
-						mainDimensions: { width: probe.width, height: probe.height },
-						...(logoPath ? { logoFiles: { 'aimvs-channel-mark': logoPath } } : {}),
-						fontFiles,
-						hardwareH264Available: false
-					})
+				? compileNativeFinishingCommand(
+						{ ...plan, encoder: 'software-h264' },
+						{
+							inputFile: source,
+							outputFile: tmpOutputFile,
+							mainDimensions: { width: probe.width, height: probe.height },
+							...(logoPath ? { logoFiles: { 'aimvs-channel-mark': logoPath } } : {}),
+							fontFiles,
+							hardwareH264Available: false
+						}
+					)
 				: null;
 		/** @param {string[]} cmdArgs */
 		const withThreads = (cmdArgs) => {
@@ -968,21 +1063,22 @@ export function brandVideo(options) {
 		if (!existsSync(tmpOutputFile) || statSync(tmpOutputFile).size <= 0) {
 			throw new Error('ffmpeg_empty_output');
 		}
+		const measured = verifyBrandedOutput(probe, tmpOutputFile, false);
 		renameSync(tmpOutputFile, outputFile);
 		const sha256 = sha256File(outputFile);
 		try {
 			writeOmarchyMediaSidecarAtomicSync(outputFile, {
 				sha256,
-				durationSeconds: probe.durationSeconds,
+				durationSeconds: measured.durationSeconds,
 				mimeType: 'video/mp4',
 				title: basename(outputFile, extname(outputFile)),
 				projectSlug: profile.id || 'showrunner-branded',
 				takeGroupId: `tg_${profile.id || 'showrunner'}`,
 				takeNumber: 1,
-				width: probe.width,
-				height: probe.height,
+				width: measured.width,
+				height: measured.height,
 				videoCodec: 'h264',
-				audioCodec: 'aac',
+				audioCodec: measured.audio[0]?.codec ?? null,
 				triageState: 'needs_review',
 				tags: [profile.id],
 				crateHints: ['showrunner-media-studio']
@@ -993,9 +1089,9 @@ export function brandVideo(options) {
 		return {
 			outputFile,
 			sha256,
-			width: probe.width,
-			height: probe.height,
-			durationSeconds: probe.durationSeconds,
+			width: measured.width,
+			height: measured.height,
+			durationSeconds: measured.durationSeconds,
 			template: profile.id,
 			overlays: plan.overlays.map((overlay) => overlay.id)
 		};

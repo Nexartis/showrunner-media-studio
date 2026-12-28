@@ -10,6 +10,7 @@ import { DjMixSplitSheetError } from '$lib/dj-mix/split-sheet';
 import { DjSetsSplitExportError } from '$lib/dj-mix/split-sheet-export';
 import { createDjMixDraftService, DjMixDraftError } from '$lib/server/dj-mix-drafts';
 import { resolveMediaRoots } from '$lib/server/media-boundary';
+import { matchesDjMixMaster } from '$lib/server/showrunner-delivery/master-receipt';
 import {
 	MAX_LOCAL_JSON_BYTES,
 	readBoundedJson,
@@ -196,6 +197,18 @@ export const POST: RequestHandler = async (event) => {
 			input.showrunnerFeePercent === undefined
 				? {}
 				: { showrunnerFeePercent: input.showrunnerFeePercent as number }
+		);
+		if (!matchesDjMixMaster({
+			artifactRoot,
+			artifactPath: input.artifactPath,
+			artifactSha256: input.artifactSha256,
+			record,
+			durationSeconds: bundle.durationSeconds,
+			fps: draft.output.fps
+		})) return refuse(
+			'dj_sets_full_render_required',
+			409,
+			'Select a verified full export of the current revision. Proofs and previews cannot be delivered.'
 		);
 		const result = await submitDjSetToBroadcaster({
 			env: runtime,
