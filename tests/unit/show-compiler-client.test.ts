@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { compositeClock } from '../../scripts/dj-sets-runtime.mjs';
 import {
 	deliveryChannelStatus,
 	effectiveCatalogItem,
@@ -167,6 +168,29 @@ describe('show-compiler client helpers', () => {
 		expect(programmeSeek(ruler, 11)).toEqual({ index: 1, offset: 0 });
 		const raw = programmeRuler([...items].reverse(), segments, 30, 21);
 		expect(programmeSeek(raw, 10.5)).toEqual({ index: 1, offset: 0.5 });
+	});
+
+	it('keeps the operator view available when the requested slot differs from the draft', () => {
+		const draft: CompilationPlan = {
+			title: 'Draft', fps: 30, totalFrames: 600, targetFrames: 108000, digest: 'draft',
+			segments: [
+				{ kind: 'clip', id: 'A', startFrame: 0, frameCount: 300 },
+				{ kind: 'clip', id: 'B', startFrame: 300, frameCount: 300 }
+			]
+		};
+		expect(programmeMediaSegments(draft).map((s) => s.startFrame)).toEqual([0, 300]);
+		expect(programmeRuntimeSeconds(draft)).toBe(20);
+		expect(() => compositeClock(draft)).toThrow('invalid_programme_length');
+		// A stale reported duration must not stretch the preview beyond the edit.
+		draft.totalFrames = 185 * 30;
+		expect(programmeRuntimeSeconds(draft)).toBe(20);
+		expect(() => compositeClock(draft)).toThrow('invalid_programme_length');
+		draft.segments[0].transitionOut = { visualEffect: 'fade', xfadeFrames: 30 };
+		expect(programmeMediaSegments(draft).map((s) => s.startFrame)).toEqual([0, 270]);
+		expect(programmeRuntimeSeconds(draft)).toBe(19);
+		draft.segments[1].startFrame = -1;
+		expect(programmeMediaSegments(draft)).toEqual([]);
+		expect(programmeRuntimeSeconds(draft)).toBeNull();
 	});
 
 	it('filters programme media segments cleanly and maps human cue role labels', () => {

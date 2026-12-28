@@ -1148,14 +1148,28 @@ export function humanCueRoleLabel(role?: string): string {
 	}
 }
 
-export function programmeRuntimeSeconds(plan: CompilationPlan): number {
-	return compositeClock(plan).totalFrames / plan.fps;
+// Drafts may describe a target slot longer than the current programme.
+// Project the edit for display. Render and delivery still require exact evidence.
+function previewClock({ fps, segments }: CompilationPlan) {
+	try {
+		return compositeClock({ fps, segments });
+	} catch {
+		return null;
+	}
+}
+
+export function programmeRuntimeSeconds(plan: CompilationPlan): number | null {
+	const clock = previewClock(plan);
+	if (!clock) return null;
+	return clock.totalFrames / plan.fps;
 }
 
 export function programmeMediaSegments(plan: CompilationPlan | null | undefined): PlanSegment[] {
 	if (!plan?.segments) return [];
 	// Both playback surfaces use composite time. Keep the saved edit and its gain keys intact.
-	return compositeClock(plan).media.flatMap(({ index, startFrame }) => {
+	const clock = previewClock(plan);
+	if (!clock) return [];
+	return clock.media.flatMap(({ index, startFrame }) => {
 		const segment = plan.segments[index];
 		return segment.kind === 'clip' || segment.kind === 'bumper'
 			? [{ ...segment, startFrame }]
