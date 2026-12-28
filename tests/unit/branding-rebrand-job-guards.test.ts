@@ -44,6 +44,7 @@ import {
 	reapStalledRebrandJobs,
 	startRebrandJob
 } from '../../src/lib/server/branding-service';
+import { BRANDING_RENDER_VERSION } from '../../src/lib/finishing/branding-version';
 import { BrandingReviewError } from '../../src/lib/server/branding-reviews';
 
 const roots: string[] = [];
@@ -255,8 +256,10 @@ describe('detached worker after Studio exits', () => {
 			const outputFile = join(job.outDir, `clip__${entry.preset}.mp4`);
 			writeFileSync(outputFile, bytes);
 			// Exercise the real CLI's resume and final receipt paths.
-			writeFileSync(job.resultsPath, JSON.stringify({ results: [{
-				...entry, status: 'branded', outputFile,
+			const manifest = readFileSync(job.manifestPath, 'utf8');
+			const batchKey = createHash('sha256').update(JSON.stringify({ manifest })).digest('hex');
+			writeFileSync(job.resultsPath, JSON.stringify({ renderVersion: BRANDING_RENDER_VERSION, batchKey, results: [{
+				...entry, status: 'branded', outputFile, durationSeconds: 10,
 				sha256: createHash('sha256').update(bytes).digest('hex')
 			}] }));
 		} else {
@@ -315,6 +318,20 @@ describe('detached worker after Studio exits', () => {
 		expect(startRebrandJob(runtime()).id).toBe(job.id);
 		expect(spawnState.spawn).toHaveBeenCalledTimes(1);
 		expect(getActiveRebrandProtectedPaths()).toEqual([]);
+	});
+
+	it('does not review or replay a stale worker even when its result digest matches', () => {
+		const job = detachedRun('completed');
+		const path = join(jobsRoot, job.id, 'worker-exit.json');
+		const proof = JSON.parse(readFileSync(path, 'utf8'));
+		const report = JSON.parse(readFileSync(job.resultsPath, 'utf8'));
+		const bytes = JSON.stringify({ ...report, renderVersion: 'old' });
+		writeFileSync(job.resultsPath, bytes);
+		proof.resultsSha256 = createHash('sha256').update(bytes).digest('hex');
+		writeFileSync(path, JSON.stringify(proof));
+		expect(listBrandingReviews(runtime()).items[0].brandedPath).toBeNull();
+		expect(startRebrandJob(runtime()).id).not.toBe(job.id);
+		expect(readFileSync(report.results[0].outputFile, 'utf8')).toBe('fixture');
 	});
 
 	it('approves only the preview that was reviewed and retains it across restarts', () => {

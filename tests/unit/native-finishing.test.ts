@@ -95,7 +95,8 @@ describe('native finishing adapter', () => {
 		expect(command.filterComplex).toContain('drawtext=fontfile=inter-700.ttf');
 		expect(command.filterComplex).toContain('text=AIMVS\\\\: 100%%');
 		expect(command.filterComplex).toContain('box=1:boxcolor=black@0.78:boxborderw=18');
-		expect(command.args).toContain('/media/channel-mark.png');
+		expect(command.filterComplex).toContain('movie=filename=/media/channel-mark.png:');
+		expect(command.args.filter((arg) => arg === '-i')).toHaveLength(1);
 	});
 
 	it('resolves an italic drawtext face by its italic key and never falls back to roman', () => {

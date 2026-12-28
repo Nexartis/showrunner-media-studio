@@ -53,6 +53,9 @@
 		knowledgeGraphSearch,
 		missingMetadataFields,
 		programmeMediaSegments,
+		programmeRuntimeSeconds,
+		programmeRuler,
+		programmeSeek,
 		saveSessionDrafts,
 		saveWorkingCrates,
 		showCompilerApi,
@@ -1101,17 +1104,17 @@
 		);
 	});
 
+	const ruler = $derived(programmeRuler(
+		activeItems.map(({ id }) => ({ id, durationSeconds: catalogById.get(id)?.durationSeconds })),
+		activeMediaSegments,
+		activeSummary?.plan?.fps ?? 30,
+		programmeTotalSeconds
+	));
+
 	const programmeElapsedSeconds = $derived.by(() => {
 		if (auditionItem) return playerCurrentTime;
 		if (playerSource === 'review' || playerSource === 'rendered') return playerCurrentTime;
-		const fps = activeSummary?.plan?.fps || 30;
-		const seg = activeMediaSegments[playerIndex];
-		const base = seg
-			? seg.startFrame / fps
-			: activeItems
-					.slice(0, playerIndex)
-					.reduce((sum, cue) => sum + (catalogById.get(cue.id)?.durationSeconds ?? 0), 0);
-		return base + playerCurrentTime;
+		return (ruler[playerIndex]?.start ?? 0) + playerCurrentTime;
 	});
 
 	$effect(() => {
@@ -2094,7 +2097,7 @@
 									refusal: res.data.refusal,
 									planned: Boolean(res.data.plan),
 									runtimeSeconds: res.data.plan
-										? res.data.plan.totalFrames / res.data.plan.fps
+										? programmeRuntimeSeconds(res.data.plan)
 										: null,
 									technicalIssues: res.data.technicalIssues ?? [],
 									deliveryReadiness: res.data.deliveryReadiness ?? entry.deliveryReadiness
@@ -3399,21 +3402,14 @@
 			return;
 		}
 		auditionItem = null;
-		let cursor = 0;
-		for (let i = 0; i < activeItems.length; i++) {
-			const dur = Math.max(1, catalogById.get(activeItems[i].id)?.durationSeconds ?? 10);
-			if (clamped <= cursor + dur || i === activeItems.length - 1) {
-				const offset = Math.max(0, Math.min(dur, clamped - cursor));
-				if (playerIndex !== i) {
-					playerIndex = i;
-					pendingSeekSeconds = offset;
-				} else if (videoEl) {
-					videoEl.currentTime = offset;
-					playerCurrentTime = offset;
-				}
-				return;
-			}
-			cursor += dur;
+		const seek = programmeSeek(ruler, clamped);
+		if (!seek) return;
+		if (playerIndex !== seek.index) {
+			playerIndex = seek.index;
+			pendingSeekSeconds = seek.offset;
+		} else if (videoEl) {
+			videoEl.currentTime = seek.offset;
+			playerCurrentTime = seek.offset;
 		}
 	}
 
@@ -4878,14 +4874,14 @@
 									<div class="sc-timeline-blocks">
 										{#each activeItems as cue, cueIdx (`${cue.id}-${cueIdx}`)}
 											{@const item = catalogById.get(cue.id)}
-											{@const dur = Math.max(1, item?.durationSeconds ?? 10)}
-											{@const widthPct = (dur / Math.max(1, programmeTotalSeconds)) * 100}
+											{@const dur = ruler[cueIdx].duration}
+											{@const widthPct = (ruler[cueIdx].span / programmeTotalSeconds) * 100}
 											<button
 												type="button"
 												class="sc-tl-block"
 												class:bumper={cue.kind === 'bumper'}
 												class:active={activeChapterIndex === cueIdx && !auditionItem}
-												style={`flex: 0 0 ${widthPct.toFixed(3)}%;`}
+												style={`flex: 0 1 ${widthPct.toFixed(3)}%;`}
 												title={`#${cueIdx + 1} ${item?.title || item?.name || cue.id} (${formatDuration(dur)})`}
 												onclick={() => {
 													auditionItem = null;

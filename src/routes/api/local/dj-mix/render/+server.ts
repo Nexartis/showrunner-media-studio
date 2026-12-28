@@ -200,11 +200,11 @@ export const POST: RequestHandler = async (event) => {
 				.map((region) => region.sha256)
 				.filter((value): value is string => typeof value === 'string')
 		];
-		// The binding is generated as soon as the artifact digest is known. An
-		// unresolved split sheet cannot produce a binding (no allocations); the
-		// response says so explicitly and delivery will refuse it.
+		// Proofs remain private even when the limit covers the full programme.
 		const didBinding =
-			bundle.splitSheet.status === 'declared' && bundle.splitSheet.balanced
+			durationLimitSeconds !== undefined
+				? { state: 'proof' as const, digest: null, path: null, effect: 'none' as const }
+				: bundle.splitSheet.status === 'declared' && bundle.splitSheet.balanced
 				? await ensureVideoBinding({
 						artifactPath: artifact.outputPath,
 						artifactSha256: artifact.sha256,

@@ -3,6 +3,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { constants, createReadStream } from 'node:fs';
 import { copyFile, link, lstat, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { compositeClock } from './dj-sets-runtime.mjs';
 
 const didPattern = /^did:[a-z0-9-]+:[^\s]+$/u;
 const forbiddenApexDid = /^did:webvh:(?:www\.)?ocmeregistry\.com:/iu;
@@ -28,12 +29,14 @@ export class DeliveryPackageError extends Error {
 
 /** @param {any} plan @param {any} catalog @param {Record<string, any>} corrections */
 function buildCueSheet(plan, catalog, corrections) {
+	const { startFrames, totalFrames } = compositeClock(plan);
 	const items = new Map(catalog.items.map((/** @type {any} */ item) => [item.id, item]));
 	let order = 0;
 	/** @type {any[]} */
 	const issues = [];
-	const cues = plan.segments.map((/** @type {any} */ seg) => {
-		const { id, kind, role, startFrame, frameCount, sourceStartFrame, premiereClipId } = seg;
+	const cues = plan.segments.map((/** @type {any} */ seg, /** @type {number} */ index) => {
+		const { id, kind, role, frameCount, sourceStartFrame, premiereClipId } = seg;
+		const startFrame = startFrames[index];
 		const item = items.get(id);
 		const correction =
 			Object.hasOwn(corrections, id) && corrections[id]?.sha256 === item?.sha256 && item?.sha256
@@ -105,7 +108,7 @@ function buildCueSheet(plan, catalog, corrections) {
 			message: 'The wheel has no music videos.'
 		});
 	}
-	return { cues, issues };
+	return { cues, issues, totalFrames };
 }
 
 /** @param {any} plan @param {any} catalog @param {Record<string, any>} corrections */
@@ -135,7 +138,7 @@ export function buildRegisteredTrackList(plan, catalog, corrections) {
 			'A compiled programme plan is required.'
 		);
 	}
-	const { cues, issues } = buildCueSheet(plan, catalog, corrections);
+	const { cues, issues, totalFrames } = buildCueSheet(plan, catalog, corrections);
 	const omittedByOrder = new Map(
 		issues
 			.filter((issue) => issue.code === 'delivery_clip_identity_unresolved' && issue.missing?.includes('content DID'))
@@ -159,7 +162,7 @@ export function buildRegisteredTrackList(plan, catalog, corrections) {
 			frameCount: entry.frameCount,
 			missing: omittedByOrder.get(entry.order).missing
 		}));
-	return { entries, omitted, advisories: issues, timecodedProgramme: cues };
+	return { totalFrames, entries, omitted, advisories: issues, timecodedProgramme: cues };
 }
 
 /** @param {string} title @param {any[]} entries */
@@ -204,29 +207,22 @@ function unchangedDuringRecheck(before, after) {
 	);
 }
 
-/** @param {{ out: string; compId: string; revision: number; correctionsRevision: number; plan: any; catalog: any; corrections: Record<string, any>; master: any }} params */
-export async function prepareDeliveryPackage({
-	out,
-	compId,
-	revision,
-	correctionsRevision,
-	plan,
-	catalog,
-	corrections,
-	master
-}) {
-	const { cues, issues } = buildCueSheet(plan, catalog, corrections);
+/** @typedef {{ compId: string; correctionsRevision: number; plan: any; catalog: any; corrections: Record<string, any>; master: any }} DeliveryInputs */
+
+/** @param {DeliveryInputs} params */
+export function deliveryVersionBasis({ compId, correctionsRevision, plan, catalog, corrections, master }) {
+	const { cues, issues, totalFrames } = buildCueSheet(plan, catalog, corrections);
 	const entries = cues.filter((/** @type {any} */ entry) => entry.order !== undefined);
 	// Exclude editorRevision from the content-addressed version hash so editing
 	// an unrelated compilation does not force re-copying a multi-GB master.
-	const versionBasis = {
+	return {
 		schema: 'aimvs-dj-sets-delivery/v1',
 		compId,
 		title: plan.title,
 		correctionsRevision,
 		planDigest: plan.digest,
 		fps: plan.fps,
-		targetFrames: plan.targetFrames,
+		targetFrames: totalFrames,
 		advisories: issues,
 		master: {
 			sha256: master.sha256,
@@ -237,6 +233,12 @@ export async function prepareDeliveryPackage({
 		entries,
 		timecodedProgramme: cues
 	};
+}
+
+/** @param {DeliveryInputs & { out: string; revision: number }} params */
+export async function prepareDeliveryPackage(params) {
+	const { out, compId, revision, plan, master } = params;
+	const versionBasis = deliveryVersionBasis(params);
 	const proof = { ...versionBasis, editorRevision: revision };
 	const versionBasisJson = JSON.stringify(versionBasis);
 	const version = createHash('sha256').update(versionBasisJson).digest('hex');
@@ -244,7 +246,7 @@ export async function prepareDeliveryPackage({
 	const destination = join(collection, version);
 	const filename = `dj-sets-${compId}-${version.slice(0, 12)}-broadcast.mp4`;
 	const masterPath = join(destination, filename);
-	const playlistCsv = showrunnerPlaylistCsv(plan.title, entries);
+	const playlistCsv = showrunnerPlaylistCsv(plan.title, versionBasis.entries);
 	const cueJson = JSON.stringify({ ...proof, version, master: { ...proof.master, filename } }, null, 2) + '\n';
 	const result = {
 		version,

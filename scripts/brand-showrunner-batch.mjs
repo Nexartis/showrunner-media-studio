@@ -7,10 +7,16 @@
 // manifest so a run is resumable and auditable.
 
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 
-import { brandVideo, brandedOutputPath, titleFromFileName } from './brand-showrunner-video.mjs';
+import { BRANDING_RENDER_VERSION } from '../src/lib/finishing/branding-version.ts';
+import {
+	brandVideo,
+	brandedOutputPath,
+	sha256File,
+	titleFromFileName
+} from './brand-showrunner-video.mjs';
 
 const cwd = process.cwd();
 
@@ -69,28 +75,33 @@ function planOutputs(entries, outDir, presetOverride) {
 	return plans;
 }
 
-/** Prior successful records keyed by resolved source, so an interrupted batch resumes. */
-function loadPriorResults(resultsPath, force) {
-	const priorBySource = new Map();
-	if (force || !existsSync(resultsPath)) return priorBySource;
-	let parsed;
+// Never accept files on existence alone. The report is produced after clock
+// verification. Bind it to the exact batch and re-hash the bytes on resume.
+function loadPriorResults(path, batchKey, targets) {
+	const records = new Map();
+	if (!lstatSync(path, { throwIfNoEntry: false })?.isFile()) return records;
 	try {
-		parsed = JSON.parse(readFileSync(resultsPath, 'utf8'));
-	} catch (error) {
-		console.error(
-			`warning: could not read prior results ${resultsPath}: ${error?.message ?? error}`
-		);
-		return priorBySource;
+		const prior = JSON.parse(readFileSync(path, 'utf8'));
+		if (
+			prior.renderVersion !== BRANDING_RENDER_VERSION ||
+			prior.batchKey !== batchKey ||
+			!Array.isArray(prior.results)
+		)
+			return records;
+		// Unvisited receipts are candidates only. Check them again exactly like
+		// completed entries before counting them or adding them to results.
+		if (prior.pending !== undefined && !Array.isArray(prior.pending)) return records;
+		for (const record of [...(prior.pending ?? []), ...prior.results]) {
+			if (
+				(record?.status === 'branded' || record?.status === 'already_branded') &&
+				targets.has(record.outputFile)
+			)
+				records.set(record.outputFile, record);
+		}
+	} catch {
+		// A malformed receipt cannot authorize reuse or replacement.
 	}
-	const priorResults = Array.isArray(parsed) ? parsed : parsed?.results;
-	if (!Array.isArray(priorResults)) return priorBySource;
-	for (const record of priorResults) {
-		if (!record || typeof record !== 'object' || !record.source) continue;
-		if (record.status !== 'branded' && record.status !== 'already_branded') continue;
-		if (!record.outputFile || !existsSync(record.outputFile)) continue;
-		priorBySource.set(resolve(cwd, record.source), record);
-	}
-	return priorBySource;
+	return records;
 }
 
 const args = parseArgs(process.argv.slice(2));
@@ -136,7 +147,33 @@ if (/^[a-f0-9]{64}$/.test(args['studio-run'] ?? '')) {
 }
 
 const outputPlans = planOutputs(entries, outDir, args.preset);
-const priorBySource = loadPriorResults(resultsPath, force);
+// Studio already snapshots its selected watermark and font into renderKey.
+// Also bind CLI overrides and assets when running outside Studio.
+const batchKey = createHash('sha256')
+	.update(
+		JSON.stringify({
+			manifest,
+			preset: args.preset,
+			platform: args.platform,
+			handle: args.handle,
+			...(!args['studio-run']
+				? {
+						logo: process.env.SHOWRUNNER_WATERMARK_LOGO_PATH?.trim()
+							? sha256File(process.env.SHOWRUNNER_WATERMARK_LOGO_PATH.trim())
+							: null,
+						font: process.env.SHOWRUNNER_BRANDING_FONT_PATH?.trim()
+							? sha256File(process.env.SHOWRUNNER_BRANDING_FONT_PATH.trim())
+							: null
+					}
+				: {})
+		})
+	)
+	.digest('hex');
+const priorByOutput = loadPriorResults(
+	resultsPath,
+	batchKey,
+	new Set([...outputPlans.values()].map((plan) => plan.target))
+);
 
 const results = [];
 let ok = 0;
@@ -147,7 +184,16 @@ const startedAt = new Date().toISOString();
 function writeResults() {
 	const temp = `${resultsPath}.${process.pid}.tmp`;
 	const payload = JSON.stringify(
-		{ startedAt, updatedAt: new Date().toISOString(), ok, failed, results },
+		{
+			renderVersion: BRANDING_RENDER_VERSION,
+			batchKey,
+			startedAt,
+			updatedAt: new Date().toISOString(),
+			ok,
+			failed,
+			pending: [...priorByOutput.values()],
+			results
+		},
 		null,
 		2
 	);
@@ -159,16 +205,10 @@ function writeResults() {
 for (const [index, entry] of entries.entries()) {
 	const label = `[${index + 1}/${entries.length}]`;
 	const plan = outputPlans.get(index);
-
-	const prior = entry.source ? priorBySource.get(resolve(cwd, entry.source)) : undefined;
-	if (prior) {
-		ok += 1;
-		resumed += 1;
-		results.push({ ...prior, status: 'already_branded', resumed: true });
-		console.log(`${label} = ${prior.outputFile.split('/').pop()} (resumed)`);
-		writeResults();
-		continue;
-	}
+	const prior = priorByOutput.get(plan?.target);
+	// Each atomic progress write keeps all receipts beyond this entry so
+	// another interruption during replay cannot strand later output files.
+	priorByOutput.delete(plan?.target);
 
 	if (!entry.source || !existsSync(resolve(cwd, entry.source))) {
 		failed += 1;
@@ -178,15 +218,34 @@ for (const [index, entry] of entries.entries()) {
 		continue;
 	}
 
-	const existing = plan.target;
-	if (!force && existsSync(existing)) {
-		ok += 1;
-		results.push({ ...entry, status: 'already_branded', outputFile: existing });
-		console.log(`${label} = ${existing.split('/').pop()} (already branded)`);
-		writeResults();
-		continue;
-	}
 	try {
+		const source = resolve(cwd, entry.source);
+		const sourceSha256 = sha256File(source);
+		if (entry.sourceSha256 !== undefined && entry.sourceSha256 !== sourceSha256)
+			throw new Error('branding_source_changed');
+		const file = lstatSync(plan.target, { throwIfNoEntry: false });
+		if (!force && file) {
+			if (
+				!file.isFile() ||
+				file.size === 0 ||
+				!prior ||
+				prior.source !== entry.source ||
+				prior.sourceSha256 !== sourceSha256 ||
+				prior.renderKey !== entry.renderKey ||
+				!Number.isFinite(prior.durationSeconds) ||
+				prior.durationSeconds <= 0 ||
+				sha256File(plan.target) !== prior.sha256
+			)
+				throw new Error(
+					'branding_resume_unverified: keep the existing file and use a new output directory'
+				);
+			ok += 1;
+			resumed += 1;
+			results.push({ ...prior, status: 'already_branded', resumed: true });
+			console.log(`${label} = ${prior.outputFile.split('/').pop()} (resumed)`);
+			writeResults();
+			continue;
+		}
 		const result = brandVideo({
 			source: entry.source,
 			outDir,
@@ -201,7 +260,7 @@ for (const [index, entry] of entries.entries()) {
 			}
 		});
 		ok += 1;
-		results.push({ ...entry, status: 'branded', ...result });
+		results.push({ ...entry, sourceSha256, status: 'branded', ...result });
 		console.log(
 			`${label} ✓ ${result.outputFile.split('/').pop()} (${result.durationSeconds.toFixed(1)}s)`
 		);

@@ -87,6 +87,7 @@ export class DjMixRenderError extends Error {
 const MIX_ID_PATTERN = /^[a-z0-9][a-z0-9-]{2,80}$/u;
 
 interface PersistedArtifactEvidence {
+	requestSha256: string;
 	provenanceSha256?: string;
 	byteLength: number;
 	sha256: string;
@@ -120,6 +121,7 @@ function probeRenderedOutput(
 	);
 	const durationSeconds = Number(probe.format?.duration);
 	const audioDurationSeconds = Number(audio?.duration);
+	const videoDurationSeconds = Number(video?.duration);
 	if (
 		video?.pix_fmt !== 'yuv420p' ||
 		video?.color_range !== 'tv' ||
@@ -135,6 +137,8 @@ function probeRenderedOutput(
 		!Number.isFinite(durationSeconds) ||
 		durationSeconds <= 0 ||
 		Math.abs(durationSeconds - expectedDuration) > Math.max(0.15, 2 / plan.video.fps) ||
+		!Number.isFinite(videoDurationSeconds) ||
+		Math.abs(videoDurationSeconds - expectedDuration) > 1 / plan.video.fps + 0.000001 ||
 		!Number.isFinite(audioDurationSeconds) ||
 		Math.abs(audioDurationSeconds - expectedDuration) > 0.05 ||
 		video?.width !== plan.video.width ||
@@ -378,6 +382,7 @@ async function verifyPersistedArtifact(
 	destination: string,
 	outputPath: string,
 	plan: DjMixRenderPlan,
+	requestSha256: string,
 	provenanceJson?: string
 ): Promise<DjMixRenderArtifact> {
 	const evidencePath = join(destination, 'artifact-evidence.json');
@@ -412,7 +417,7 @@ async function verifyPersistedArtifact(
 		);
 	}
 	const sha256 = await sha256File(outputPath);
-	if (sha256 !== evidence.sha256 || stats.size !== evidence.byteLength) {
+	if (evidence.requestSha256 !== requestSha256 || sha256 !== evidence.sha256 || stats.size !== evidence.byteLength) {
 		throw new DjMixRenderError(
 			'dj_mix_render_idempotency_conflict',
 			`Persisted DJ mix artifact does not match its digest evidence: ${plan.mixId}`
@@ -726,7 +731,9 @@ export async function renderNativeDjMix(
 	const renderSpec = {
 		schema: 'aimvs-dj-mix-render-request/v2',
 		// Do not replay artifacts promoted before audio-clock/resource verification.
-		verificationVersion: 2,
+		verificationVersion: 3,
+		// A full-length audition must never replay as a deliverable master.
+		purpose: options.durationLimitSeconds === undefined ? 'master' : 'proof',
 		// Bind explicit SDR color and chapter authority into native-render replay identity.
 		deliveryProfileVersion: 1,
 		...(provenanceSha256 ? { provenanceSha256 } : {}),
@@ -750,7 +757,8 @@ export async function renderNativeDjMix(
 		stationBugSha256
 	};
 	const requestJson = canonicalJson(renderSpec);
-	const renderId = `${plan.mixId}-${createHash('sha256').update(requestJson).digest('hex').slice(0, 16)}`;
+	const requestSha256 = createHash('sha256').update(requestJson).digest('hex');
+	const renderId = `${plan.mixId}-${requestSha256.slice(0, 16)}`;
 	mkdirSync(artifactRoot, { recursive: true, mode: 0o700 });
 	const destination = join(artifactRoot, 'dj-mixes', renderId);
 	const outputPath = join(destination, 'output.mp4');
@@ -765,7 +773,7 @@ export async function renderNativeDjMix(
 				'dj_mix_render_idempotency_conflict',
 				'Existing render identity has incomplete or mismatched evidence'
 			);
-		return await verifyPersistedArtifact(destination, outputPath, plan, provenanceJson);
+		return await verifyPersistedArtifact(destination, outputPath, plan, requestSha256, provenanceJson);
 	}
 
 	const work = `${destination}.work-${process.pid}-${randomUUID()}`;
@@ -1150,6 +1158,7 @@ export async function renderNativeDjMix(
 			join(work, 'artifact-evidence.json'),
 			canonicalJson({
 				...(provenanceSha256 ? { provenanceSha256 } : {}),
+				requestSha256,
 				byteLength: stats.size,
 				sha256: await sha256File(workOutput),
 				...measured
@@ -1175,7 +1184,7 @@ export async function renderNativeDjMix(
 			}
 		}
 		if (chunkPrep) discardChunkState(chunkPrep.dir);
-		return await verifyPersistedArtifact(destination, outputPath, plan, provenanceJson);
+		return await verifyPersistedArtifact(destination, outputPath, plan, requestSha256, provenanceJson);
 	} finally {
 		rmSync(work, { recursive: true, force: true });
 	}

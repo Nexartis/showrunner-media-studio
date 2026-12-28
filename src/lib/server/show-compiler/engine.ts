@@ -39,7 +39,14 @@ import {
 	listRenderJobs,
 	recoverActiveJobs
 } from '../../../../scripts/dj-sets-job-evidence.mjs';
-import { BROADCAST_MASTER, DJ_SETS_FPS, targetFramesForMinutes } from '../../../../scripts/dj-sets-runtime.mjs';
+import {
+	BROADCAST_MASTER,
+	DJ_SETS_FPS,
+	compositeClock,
+	matchesMasterClock,
+	readRenderEvidence,
+	targetFramesForMinutes
+} from '../../../../scripts/dj-sets-runtime.mjs';
 import {
 	assessDeliveryPackage,
 	buildRegisteredTrackList,
@@ -2049,7 +2056,11 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 		}
 	}
 
-	async function readRenderedPlan(compId: string, review = false) {
+	async function readRenderedPlan(
+		compId: string,
+		review = false,
+		current?: ReturnType<typeof compileProgram> | null
+	) {
 		const draft = compDraftPath(compId, review);
 		if (!draft) return { rendered: false, plan: null as any, audioMix: {} as Record<string, number>, artifact: null as any };
 		const dir = dirname(draft);
@@ -2061,70 +2072,7 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 			readJson(join(dir, 'render-plan.json')),
 			readJson(join(dir, 'compilation.json'))
 		]);
-		const info = statSync(draft);
-		const expectedFrames = expectedCompositeFrames(plan);
-		const hasXfade = Boolean(evidence?.hasVisualXfade) || expectedFrames !== Number(plan?.totalFrames ?? 0);
-		const frameTol = hasXfade ? 4 : 0;
-		const framesMatch =
-			evidence?.totalFrames === plan?.totalFrames ||
-			(typeof evidence?.totalFrames === 'number' &&
-				Math.abs(evidence.totalFrames - expectedFrames) <= frameTol);
-		const targetMatch =
-			evidence?.targetFrames === plan?.targetFrames || evidence?.targetFrames === expectedFrames;
-		const verified =
-			plan?.digest &&
-			evidence?.planDigest === plan.digest &&
-			evidence?.artifact?.bytes === info.size &&
-			evidence.artifact.mtimeMs === info.mtimeMs &&
-			framesMatch &&
-			targetMatch;
-		return {
-			rendered: true,
-			plan: verified ? plan : null,
-			audioMix: verified ? (evidence.audioMix ?? {}) : {},
-			artifact: verified ? { bytes: info.size, mtimeMs: info.mtimeMs } : null
-		};
-	}
-
-	/**
-	 * Exact post-xfade composite frame count for a render plan.
-	 * When cues use visual xfade transitions, adjacent clips overlap by `overlap` frames
-	 * (matching scripts/dj-sets-render-state.mts), so the mastered MP4 has fewer frames
-	 * than the un-overlapped sum `plan.totalFrames`.
-	 */
-	function expectedCompositeFrames(plan: any): number {
-		const segs = Array.isArray(plan?.segments) ? plan.segments : [];
-		if (segs.length === 0) return Number(plan?.totalFrames ?? 0);
-		// Mirror scripts/dj-sets-render-state.mts: skip pause segments and attach
-		// their frames to the preceding non-pause segment unless it uses visual xfade.
-		const entries: Array<{ frames: number; transitionOut: any }> = [];
-		for (let i = 0; i < segs.length; i += 1) {
-			const seg = segs[i];
-			if (seg?.kind === 'pause') continue;
-			const next = segs[i + 1];
-			const pauseFrames = next?.kind === 'pause' ? Number(next?.frameCount ?? 0) : 0;
-			const trOut = seg?.transitionOut;
-			const usesXfadeOut = Boolean(trOut?.visualEffect && trOut.visualEffect !== 'none');
-			entries.push({
-				frames: Number(seg?.frameCount ?? 0) + (usesXfadeOut ? 0 : pauseFrames),
-				transitionOut: trOut
-			});
-		}
-		if (entries.length === 0) return Number(plan?.totalFrames ?? 0);
-		let cur = entries[0]!.frames;
-		for (let i = 1; i < entries.length; i += 1) {
-			const f = entries[i]!.frames;
-			const prevTr = entries[i - 1]!.transitionOut;
-			const fx = prevTr?.visualEffect;
-			const rawXfade = Number(prevTr?.xfadeFrames ?? 0);
-			if (fx && fx !== 'none' && rawXfade > 0 && cur > 1 && f > 1) {
-				const overlap = Math.max(1, Math.min(rawXfade, Math.floor(cur / 2), Math.floor(f / 2)));
-				cur = cur + f - overlap;
-			} else {
-				cur += f;
-			}
-		}
-		return cur > 0 ? cur : Number(plan?.totalFrames ?? 0);
+		return { rendered: true, ...readRenderEvidence(plan, evidence, statSync(draft), current) };
 	}
 
 	async function readMaster(compId: string, rendered: any, target = 'broadcast', review = false) {
@@ -2151,8 +2099,6 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 			binding.mtimeMs === artifact.mtimeMs &&
 			JSON.stringify(binding.audioMix) === JSON.stringify(audioMix) &&
 			entry.mtimeMs === masterStat.mtimeMs;
-		const expectedFrames = expectedCompositeFrames(plan);
-		const framesMatch = entry?.frames === plan.totalFrames || entry?.frames === expectedFrames;
 		if (
 			(binding && !bound) ||
 			entry?.planDigest !== plan.digest ||
@@ -2160,8 +2106,7 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 			masterStat.mtimeMs < statSync(draft).mtimeMs ||
 			entry.bytes !== masterStat.size ||
 			!/^[a-f0-9]{64}$/u.test(entry.sha256) ||
-			!framesMatch ||
-			entry.fps !== plan.fps ||
+			!matchesMasterClock(plan, entry) ||
 			!Number.isFinite(entry.verified_i) ||
 			Math.abs(entry.verified_i - targetLufs) > 0.5 ||
 			!Number.isFinite(entry.verified_tp) ||
@@ -2247,17 +2192,17 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 		const comps = await Promise.all(
 			state.comps.map(async (comp: any) => {
 				const { plan, refusal } = currentPlan(comp, inputs);
-				const previous = await readRenderedPlan(comp.id);
+				const previous = await readRenderedPlan(comp.id, false, plan);
 				const { rendered, plan: renderedPlan } = previous;
 				const [master, renderJob, reviewRender] = await Promise.all([
 					readMaster(comp.id, previous),
 					activeRender(comp.id),
-					readRenderedPlan(comp.id, true)
+					readRenderedPlan(comp.id, true, plan)
 				]);
 				const reviewMaster = reviewRender.plan
 					? await readMaster(comp.id, reviewRender, 'broadcast', true)
 					: null;
-				const runtimeSeconds = plan ? plan.totalFrames / plan.fps : null;
+				const runtimeSeconds = plan ? compositeClock(plan).totalFrames / plan.fps : null;
 				return {
 					compId: comp.id,
 					name: comp.name,
@@ -2567,6 +2512,7 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 	}
 
 	function carryAudioMix(previous: any, plan: any) {
+		if (previous.editorMix?.planDigest === plan.digest) return previous.editorMix;
 		const gains = new Map<string, number>();
 		const occurrences = new Map<string, number>();
 		const keyFor = (segment: any) =>
@@ -2686,7 +2632,7 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 		const comp = state.comps.find(({ id }: any) => id === compId);
 		if (!comp) return;
 		const current = currentPlan(comp, inputs);
-		const rendered = await readRenderedPlan(compId);
+		const rendered = await readRenderedPlan(compId, false, current.plan);
 		const master = await readMaster(compId, rendered);
 		if (!current.plan || current.plan.digest !== rendered.plan?.digest || !master?.profileCurrent) {
 			return;
@@ -5934,7 +5880,7 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 				if (state.revision !== revision && (!body.expectedDigest || body.expectedDigest !== current.plan?.digest)) {
 					return jsonResponse(409, { ok: false, error: 'state_revision_mismatch', revision: state.revision });
 				}
-				const rendered = await readRenderedPlan(compId);
+				const rendered = await readRenderedPlan(compId, false, current.plan);
 				const master = await readMaster(compId, rendered);
 				if (
 					!current.plan ||
@@ -6327,7 +6273,7 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 					if (format === 'json') {
 						let wheel = null;
 						if (url.searchParams.get('handoff') === '1') {
-							const production = await readRenderedPlan(compId!);
+							const production = await readRenderedPlan(compId!, false, plan);
 							const exactProduction =
 								production.plan?.digest === digest ? await readMaster(compId!, production) : null;
 							const master =
@@ -6357,7 +6303,6 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 							correctionsRevision: corrected.revision,
 							planDigest: plan.digest,
 							fps: plan.fps,
-							totalFrames: plan.totalFrames,
 							...selection,
 							...(wheel ? { wheel } : {})
 						});
@@ -6408,7 +6353,7 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 				if (expectedDigest !== undefined && expectedDigest !== current.plan?.digest) {
 					return jsonResponse(409, { ok: false, error: 'delivery_plan_changed' });
 				}
-				const rendered = await readRenderedPlan(compId);
+				const rendered = await readRenderedPlan(compId, false, current.plan);
 				const master = await readMaster(compId, rendered);
 				if (!current.plan || current.plan.digest !== rendered.plan?.digest || !master?.profileCurrent) {
 					return jsonResponse(409, {
@@ -6544,8 +6489,8 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 				const target = !review && body?.target === 'publication' ? 'publication' : 'broadcast';
 				const jobs = await Promise.all(
 					comps.map(async (compId) => {
-						const previous = await readRenderedPlan(compId, review);
 						const plan = plans.get(compId)!.plan;
+						const previous = await readRenderedPlan(compId, review, plan);
 						const digestMatches = previous.plan?.digest === plan.digest;
 						const master =
 							digestMatches && (audio || video) ? await readMaster(compId, previous, target, review) : null;

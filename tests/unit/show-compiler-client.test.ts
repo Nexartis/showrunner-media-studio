@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { compositeClock } from '../../scripts/dj-sets-runtime.mjs';
 import {
 	deliveryChannelStatus,
 	effectiveCatalogItem,
@@ -10,6 +11,9 @@ import {
 	matchesCatalogSearch,
 	missingMetadataFields,
 	programmeMediaSegments,
+	programmeRuntimeSeconds,
+	programmeRuler,
+	programmeSeek,
 	stageLocalDelivery,
 	synthesizedTags,
 	type CatalogItem,
@@ -133,6 +137,60 @@ describe('show-compiler client helpers', () => {
 		expect(
 			effectiveCatalogItem(item, { ...correction, sha256: 'e'.repeat(64) }).creatorName
 		).toBeUndefined();
+	});
+
+	it('seeks into the dissolved programme while preserving authored edit positions', () => {
+		const plan: CompilationPlan = {
+			title: 'Synthetic programme',
+			fps: 30,
+			totalFrames: 3300,
+			digest: 'clock',
+			segments: Array.from({ length: 11 }, (_, i) => ({
+				kind: 'clip', id: String(i), startFrame: i * 300, frameCount: 300,
+				transitionOut: i < 10 ? { visualEffect: 'fade', xfadeFrames: 30 } : undefined
+			}))
+		};
+		expect(programmeRuntimeSeconds(plan)).toBe(100);
+		expect(programmeMediaSegments(plan).map((s) => s.startFrame))
+			.toEqual(Array.from({ length: 11 }, (_, i) => i * 270));
+		expect(plan.segments.at(-1)?.startFrame).toBe(3000);
+		const ruler = programmeRuler(plan.segments, programmeMediaSegments(plan), 30, 100);
+		expect(ruler.map((r) => r.span)).toEqual([...Array(10).fill(9), 10]);
+		expect(programmeSeek(ruler, 90)).toEqual({ index: 10, offset: 0 });
+		expect(programmeSeek(ruler, 95)).toEqual({ index: 10, offset: 5 });
+	});
+
+	it('bounds seeks inside a pause and discards a stale chapter mapping', () => {
+		const items = [{ id: 'A', durationSeconds: 10 }, { id: 'B', durationSeconds: 10 }];
+		const segments = items.map(({ id }, i) => ({ kind: 'clip', id, startFrame: i * 330, frameCount: 300 }));
+		const ruler = programmeRuler(items, segments, 30, 21);
+		expect(programmeSeek(ruler, 10.5)).toEqual({ index: 0, offset: 10 });
+		expect(programmeSeek(ruler, 11)).toEqual({ index: 1, offset: 0 });
+		const raw = programmeRuler([...items].reverse(), segments, 30, 21);
+		expect(programmeSeek(raw, 10.5)).toEqual({ index: 1, offset: 0.5 });
+	});
+
+	it('keeps the operator view available when the requested slot differs from the draft', () => {
+		const draft: CompilationPlan = {
+			title: 'Draft', fps: 30, totalFrames: 600, targetFrames: 108000, digest: 'draft',
+			segments: [
+				{ kind: 'clip', id: 'A', startFrame: 0, frameCount: 300 },
+				{ kind: 'clip', id: 'B', startFrame: 300, frameCount: 300 }
+			]
+		};
+		expect(programmeMediaSegments(draft).map((s) => s.startFrame)).toEqual([0, 300]);
+		expect(programmeRuntimeSeconds(draft)).toBe(20);
+		expect(() => compositeClock(draft)).toThrow('invalid_programme_length');
+		// A stale reported duration must not stretch the preview beyond the edit.
+		draft.totalFrames = 185 * 30;
+		expect(programmeRuntimeSeconds(draft)).toBe(20);
+		expect(() => compositeClock(draft)).toThrow('invalid_programme_length');
+		draft.segments[0].transitionOut = { visualEffect: 'fade', xfadeFrames: 30 };
+		expect(programmeMediaSegments(draft).map((s) => s.startFrame)).toEqual([0, 270]);
+		expect(programmeRuntimeSeconds(draft)).toBe(19);
+		draft.segments[1].startFrame = -1;
+		expect(programmeMediaSegments(draft)).toEqual([]);
+		expect(programmeRuntimeSeconds(draft)).toBeNull();
 	});
 
 	it('filters programme media segments cleanly and maps human cue role labels', () => {
