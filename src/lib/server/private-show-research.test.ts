@@ -137,25 +137,33 @@ describe('local private research selection', () => {
 	});
 
 	it('returns no projection for a refused or unavailable authority', () => {
-		const { input, authority } = researchExample();
-		expect(prepareSignalResearch(input, authority, (_): _ is never => false)).toBeNull();
+		const { input, authority, expected } = researchExample();
+		const inspected: unknown[] = [];
 		expect(
-			prepareSignalResearch(input, authority, (_): _ is never => {
+			prepareSignalResearch(input, authority, (value): value is never => {
+				inspected.push(value);
+				return false;
+			})
+		).toBeNull();
+		expect(
+			prepareSignalResearch(input, authority, (value): value is never => {
+				inspected.push(value);
 				throw new Error('unavailable');
 			})
 		).toBeNull();
+		expect(inspected).toEqual([expected, expected]);
 	});
 });
 
 function expectLocalHold(mutate: (input: SignalResearchInput) => void) {
 	const { input, authority } = researchExample();
 	mutate(input);
-	let invoked = false;
+	const inspected: unknown[] = [];
 	expect(
 		prepareSignalResearch(input, authority, (value): value is never => {
-			invoked = true;
+			inspected.push(value);
 			return false;
 		})
 	).toBeNull();
-	expect(invoked).toBe(false);
+	expect(inspected).toHaveLength(0);
 }
