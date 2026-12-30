@@ -181,6 +181,16 @@ describe('Contextual Catalog & Concept-to-Compilation Architect', () => {
 		expect(matches.some((m) => m.item.availability === 'remote_downloadable')).toBe(true);
 	});
 
+	it('keeps unavailable airing evidence out of draft notes without changing the proposal', () => {
+		const item = makeItem({ airingCount: 0, neverAired: false });
+		const draft = draftCompilationFromConcept(makeStore([item]), { concept: 'Opening reel' });
+		expect(draft.slots).toHaveLength(1);
+		expect(draft.slots[0]?.localCatalogId).toBe(item.localCatalogId);
+		expect(draft.stats).toMatchObject({ neverAiredCount: 0, restedCount: 0 });
+		expect(draft.concept.curatorialNotes).toContain('History unknown');
+		expect(draft.concept.curatorialNotes).not.toContain('0 never-aired');
+	});
+
 	it('drafts three non-overlapping Movie Night companions honoring play history, arc pacing, and remote gems', () => {
 		const store = makeStore([
 			makeItem({

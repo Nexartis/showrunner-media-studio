@@ -25,7 +25,13 @@ type DesktopSession = NonNullable<ReturnType<typeof readStoredDesktopSession>>;
 
 export const BROADCAST_HISTORY_SCHEMA = 'aimvs-broadcast-history/v1' as const;
 const DEFAULT_TTL_MS = 15 * 60 * 1000;
-const refreshes = new Map<string, Promise<BroadcastHistorySnapshot>>();
+interface InventoryRead {
+	callers: number;
+	cache: Promise<BroadcastHistorySnapshot | null>;
+	request?: Promise<BroadcastHistorySnapshot>;
+}
+
+const refreshes = new Map<string, InventoryRead>();
 
 export interface HistoricalTrackEntry {
 	contentDid: string;
@@ -317,26 +323,31 @@ export async function getBroadcastHistory(
 	const channel = session ? companionOrigin(session, options.channelOrigin) : '';
 	const scope = session && inventoryScope(session, channel);
 	if (!session || !scope) return refreshInventory(options, session, channel, null, null);
-	const cached = await readCachedBroadcastHistory(options.outDir, session, channel);
-	if (!sessionStillCurrent(options, scope)) return refreshInventory(options, null, channel, null, null);
-	if (!options.forceRefresh && cached && !denied(options.outDir, scope) &&
-		cached.inventoryStamp === inventoryStamp(options.outDir, scope)) {
-		const ageMs = Date.now() - Date.parse(cached.fetchedAt);
-		if (ageMs >= 0 && ageMs < (options.ttlMs ?? DEFAULT_TTL_MS)) {
-			return { ...cached, source: 'cache' };
-		}
-	}
-
-	// Apply cache policy per caller. Only share actual requests within a session revision.
+	// Join before disk I/O. A fast failure can otherwise finish between two
+	// concurrent cache reads and trigger a new inventory request for each one.
 	const key = JSON.stringify([options.outDir, scope, session.updatedAt]);
-	const pending = refreshes.get(key);
-	if (pending) return pending;
-	const request = refreshInventory(options, session, channel, scope, cached);
-	refreshes.set(key, request);
+	let read = refreshes.get(key);
+	if (!read) {
+		read = { callers: 0, cache: readCachedBroadcastHistory(options.outDir, session, channel) };
+		refreshes.set(key, read);
+	}
+	read.callers++;
 	try {
-		return await request;
+		const cached = await read.cache;
+		if (!sessionStillCurrent(options, scope)) return refreshInventory(options, null, channel, null, null);
+		// Each caller still decides whether its own TTL permits a cache hit.
+		if (!options.forceRefresh && cached && !denied(options.outDir, scope) &&
+			cached.inventoryStamp === inventoryStamp(options.outDir, scope)) {
+			const ageMs = Date.now() - Date.parse(cached.fetchedAt);
+			if (ageMs >= 0 && ageMs < (options.ttlMs ?? DEFAULT_TTL_MS)) {
+				return { ...cached, source: 'cache' };
+			}
+		}
+
+		read.request ??= refreshInventory(options, session, channel, scope, cached);
+		return await read.request;
 	} finally {
-		refreshes.delete(key);
+		if (--read.callers === 0) refreshes.delete(key);
 	}
 }
 

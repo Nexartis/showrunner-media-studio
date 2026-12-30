@@ -14,6 +14,7 @@
 		type ConceptDraftProposal,
 		type ContextualCatalogItem
 	} from '$lib/show-compiler/client';
+	import { formatDraftFreshness } from '$lib/show-compiler/draft-freshness';
 
 	interface Props {
 		comps: CompilationRecord[];
@@ -1198,7 +1199,7 @@
 					<div class="option-header">
 						<strong>{activeOption.proposal.title}</strong>
 						<span class="meta-dot">
-							{activeOption.proposal.slots.length} tracks · {activeOption.proposal.estimatedMinutes}m · {activeOption.proposal.stats.neverAiredCount} fresh
+							{activeOption.proposal.slots.length} tracks · {activeOption.proposal.estimatedMinutes}m · {formatDraftFreshness(activeOption.proposal.slots)}
 						</span>
 						<button
 							type="button"

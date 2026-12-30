@@ -45,16 +45,7 @@
 	let activeTab = $state<InsightsTab>('flow');
 
 	const clipCurve = $derived(analytics.pacing.energyCurve.filter((pt) => pt.kind === 'clip'));
-	const freshTotal = $derived(
-		Math.max(
-			1,
-			analytics.freshness.premiereCount +
-				analytics.freshness.unplayedCount +
-				analytics.freshness.unknownCount +
-				analytics.freshness.restedCount +
-				analytics.freshness.recentRepeatCount
-		)
-	);
+	const freshTotal = $derived(Math.max(1, analytics.runtime.clipCount));
 	const freshPct = $derived(analytics.freshness.freshRatio === null ? null : Math.round(analytics.freshness.freshRatio * 100));
 
 	const relevantCrossShow = $derived(
@@ -138,7 +129,7 @@
 						activeTab = 'balance';
 						if (!expanded) onToggleExpanded?.();
 					}}
-					title="Premieres, unplayed gems, and rotation freshness"
+					title="Stars count clips marked as premieres. Freshness uses clips with known history."
 				>
 					{analytics.freshness.premiereCount > 0 ? `${analytics.freshness.premiereCount}★ · ` : ''}{freshPct === null ? 'History unknown' : `${freshPct}% fresh${analytics.freshness.unknownCount ? ' (known clips)' : ''}`}
 				</button>
@@ -359,19 +350,12 @@
 						<div class="group-head">
 							<h4>Freshness &amp; Rotation Mix</h4>
 							<span class="muted">
-								{analytics.freshness.premiereCount} premieres · {analytics.freshness.unplayedCount} unplayed ·
+								{analytics.freshness.unplayedCount} unplayed ·
 								{analytics.freshness.restedCount} rested · {analytics.freshness.recentRepeatCount} recent ·
 								{analytics.freshness.unknownCount} unknown
 							</span>
 						</div>
 						<div class="stacked-bar" aria-label="Freshness distribution">
-							{#if analytics.freshness.premiereCount > 0}
-								<span
-									class="seg premiere"
-									style:width={`${(analytics.freshness.premiereCount / freshTotal) * 100}%`}
-									title={`${analytics.freshness.premiereCount} World Premieres`}
-								></span>
-							{/if}
 							{#if analytics.freshness.unplayedCount > 0}
 								<span
 									class="seg unplayed"
@@ -391,6 +375,13 @@
 									class="seg recent"
 									style:width={`${(analytics.freshness.recentRepeatCount / freshTotal) * 100}%`}
 									title={`${analytics.freshness.recentRepeatCount} Recent Airings`}
+								></span>
+							{/if}
+							{#if analytics.freshness.unknownCount > 0}
+								<span
+									class="seg unknown"
+									style:width={`${(analytics.freshness.unknownCount / freshTotal) * 100}%`}
+									title={`${analytics.freshness.unknownCount} with unknown history`}
 								></span>
 							{/if}
 						</div>
@@ -800,8 +791,8 @@
 		overflow: hidden;
 		background: var(--color-surface-inset);
 	}
-	.seg.premiere {
-		background: var(--color-accent-signal);
+	.seg.unknown {
+		background: var(--color-border-strong);
 	}
 	.seg.unplayed {
 		background: var(--color-accent-interactive);
