@@ -4,6 +4,7 @@
 interface AiringEvidence {
 	airingCount: number;
 	neverAired: boolean;
+	lastAiredAt?: string | null;
 }
 
 interface DraftHistory extends AiringEvidence {
@@ -11,9 +12,33 @@ interface DraftHistory extends AiringEvidence {
 }
 
 // Inventory without verified history carries zero airings and neverAired=false.
-function airingState({ airingCount, neverAired }: AiringEvidence) {
-	if (neverAired === true && airingCount === 0) return 'fresh';
-	if (neverAired === false && Number.isSafeInteger(airingCount) && airingCount > 0) return 'aired';
+function airingState({ airingCount, neverAired, lastAiredAt }: Partial<AiringEvidence>) {
+	if (neverAired === true && airingCount === 0 && lastAiredAt == null) return 'fresh';
+	if (
+		neverAired === false &&
+		typeof airingCount === 'number' &&
+		Number.isSafeInteger(airingCount) &&
+		airingCount > 0
+	) {
+		// Older summaries may omit the timestamp. Reject invalid or future evidence when supplied.
+		if (lastAiredAt != null) {
+			if (typeof lastAiredAt !== 'string') return 'unknown';
+			const last = Date.parse(lastAiredAt);
+			if (!Number.isFinite(last) || last > Date.now()) return 'unknown';
+		}
+		return 'aired';
+	}
+	return 'unknown';
+}
+
+export function rotationState(item: Partial<DraftHistory> | undefined, restedMinDays?: number) {
+	if (!item) return 'unknown';
+	const state = airingState(item);
+	const age = item.daysSinceLastAired;
+	if (state === 'fresh' && age === null) return 'fresh';
+	if (state === 'aired' && typeof age === 'number' && Number.isFinite(age) && age >= 0) {
+		return restedMinDays !== undefined && age >= restedMinDays ? 'rested' : 'recent';
+	}
 	return 'unknown';
 }
 
@@ -37,15 +62,10 @@ export function formatDraftFreshness(
 	let rested = 0;
 	let unknown = 0;
 	for (const slot of slots) {
-		const state = airingState(slot);
-		const age = slot.daysSinceLastAired;
-		if (state === 'fresh' && age === null) {
-			fresh++;
-		} else if (state === 'aired' && age !== null && Number.isFinite(age) && age >= 0) {
-			if (restedMinDays !== undefined && age >= restedMinDays) rested++;
-		} else {
-			unknown++;
-		}
+		const state = rotationState(slot, restedMinDays);
+		if (state === 'fresh') fresh++;
+		else if (state === 'rested') rested++;
+		else if (state === 'unknown') unknown++;
 	}
 
 	if (unknown === slots.length) return 'History unknown';

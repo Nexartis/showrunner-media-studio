@@ -46,6 +46,9 @@ describe('airing evidence labels', () => {
 	it('rejects contradictory and invalid values', () => {
 		for (const item of [
 			{ ...fresh, airingCount: 1 },
+			{ ...fresh, lastAiredAt: '2025-01-01T00:00:00Z' },
+			{ ...repeat, lastAiredAt: 'invalid' },
+			{ ...repeat, lastAiredAt: '2999-01-01T00:00:00Z' },
 			{ ...repeat, airingCount: -1 },
 			{ ...repeat, airingCount: 1.5 }
 		]) {

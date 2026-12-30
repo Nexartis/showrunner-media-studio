@@ -16,6 +16,7 @@ import type {
 	TransitionSuggestion
 } from './transition-templates';
 import { suggestCompilationTransitions } from './transition-templates';
+import { rotationState } from './draft-freshness';
 
 export type AdvisorySeverity = 'insight' | 'advisory';
 
@@ -101,6 +102,7 @@ export interface AnalyticsCatalogCue {
 	isPremiere?: boolean;
 	neverAired?: boolean;
 	airingCount?: number;
+	lastAiredAt?: string | null;
 	daysSinceLastAired?: number | null;
 	isFavorite?: boolean;
 	bpm?: number;
@@ -439,20 +441,13 @@ export function analyzeShow(input: {
 		if (lufs !== null) lufsValues.push(lufs);
 		else unmeasuredCount += 1;
 
-		// Freshness classification (mutually exclusive primary bucket for stacked bar)
-		const airingCount = Number(item?.airingCount ?? 0);
-		const daysAgo = item?.daysSinceLastAired ?? null;
-		if (premiere) {
-			premiereCount += 1;
-		} else if (item?.neverAired === true && airingCount === 0) {
-			unplayedCount += 1;
-		} else if (!(airingCount > 0) || daysAgo === null) {
-			unknownCount += 1;
-		} else if (daysAgo !== null && daysAgo >= RESTED_MIN_DAYS) {
-			restedCount += 1;
-		} else {
-			recentRepeatCount += 1;
-		}
+		// Editorial premiere designations are independent of verified airing history.
+		if (premiere) premiereCount++;
+		const rotation = rotationState(item, RESTED_MIN_DAYS);
+		if (rotation === 'fresh') unplayedCount++;
+		else if (rotation === 'rested') restedCount++;
+		else if (rotation === 'recent') recentRepeatCount++;
+		else unknownCount++;
 		if (item?.isFavorite) favoritesCount += 1;
 
 		// Intra-show duplicate detection (advisory, never blocking)
@@ -853,9 +848,7 @@ export function analyzeShow(input: {
 			? Number((energies.reduce((a, b) => a + b, 0) / energies.length).toFixed(2))
 			: null;
 	const freshRatio =
-		clipCount > unknownCount
-			? Number(((premiereCount + unplayedCount) / (clipCount - unknownCount)).toFixed(3))
-			: null;
+		clipCount > unknownCount ? Number((unplayedCount / (clipCount - unknownCount)).toFixed(3)) : null;
 
 	const openAdvisoryCount = insights.filter((n) => n.severity === 'advisory' && !n.kept).length;
 	const keptAdvisoryCount = insights.filter((n) => n.kept).length;

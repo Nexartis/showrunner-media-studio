@@ -274,3 +274,56 @@ it('cannot fall back to a removed playlist after a newer revision commits', asyn
 	expect((await old).source).toBe('offline');
 	expect((await readCachedBroadcastHistory(options.outDir, session))?.episodes).toEqual([]);
 });
+
+describe('concurrent refreshes with a warm inventory', () => {
+	it.each([401, 403, 429, 503])('shares a fast HTTP %i failure before disk reads can fan out', async status => {
+		const options = { ...fixture(), channelOrigin: 'https://channel.example.test' };
+		options.fetchImpl.mockResolvedValueOnce(Response.json(inventory))
+			.mockResolvedValueOnce(Response.json({ broadcasts: [] }));
+		expect((await getBroadcastHistory(options)).episodes).toHaveLength(40);
+
+		renew.mockResolvedValue({ ok: false });
+		options.fetchImpl.mockClear().mockImplementation(async () => new Response(null, { status }));
+		const results = await Promise.all(Array.from({ length: 12 }, () => getBroadcastHistory(options)));
+		expect(options.fetchImpl.mock.calls.map(([url]) => url)).toEqual([playlistUrl]);
+		expect(renew).toHaveBeenCalledTimes(status === 401 ? 1 : 0);
+		const denied = status === 401 || status === 403;
+		for (const result of results) {
+			expect(result.source).toBe(denied ? 'offline' : 'cache');
+			expect(result.episodes).toHaveLength(denied ? 0 : 40);
+			expect(result.totals.totalVerifiedAirings).toBeNull();
+		}
+
+		options.fetchImpl.mockResolvedValueOnce(Response.json({ data: [] }))
+			.mockResolvedValueOnce(Response.json({ broadcasts: [] }));
+		expect((await getBroadcastHistory(options)).episodes).toEqual([]);
+		expect(options.fetchImpl.mock.calls.map(([url]) => url)).toEqual([
+			playlistUrl, playlistUrl, 'https://channel.example.test/api/broadcasts'
+		]);
+	});
+
+	it('keeps cache eligibility per caller during a forced request', async () => {
+		const options = fixture();
+		await getBroadcastHistory(options);
+		const response = Promise.withResolvers<Response>();
+		const started = Promise.withResolvers<void>();
+		options.fetchImpl.mockClear().mockImplementation(() => {
+			started.resolve();
+			return response.promise;
+		});
+		const normal = { ...options, forceRefresh: false };
+		const hit = getBroadcastHistory(normal);
+		const force = getBroadcastHistory(options);
+		await started.promise;
+		expect((await hit).source).toBe('cache');
+		expect((await getBroadcastHistory(normal)).episodes).toHaveLength(40);
+		const expired = getBroadcastHistory({ ...normal, ttlMs: 0 });
+		const repeat = getBroadcastHistory(options);
+		response.resolve(Response.json({ data: [] }));
+		for (const result of await Promise.all([force, expired, repeat])) {
+			expect(result.source).toBe('live');
+			expect(result.episodes).toEqual([]);
+		}
+		expect(options.fetchImpl.mock.calls.map(([url]) => url)).toEqual([playlistUrl]);
+	});
+});

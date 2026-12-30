@@ -42,6 +42,8 @@ function sampleCatalog(): AnalyticsCatalogCue[] {
 			durationSeconds: 195,
 			sha256: 'b'.repeat(64),
 			neverAired: true,
+			airingCount: 0,
+			daysSinceLastAired: null,
 			bpm: 82,
 			energy: 0.3,
 			energyBand: 'chill',
@@ -93,6 +95,55 @@ describe('Programming Intelligence & Compilation Analytics Service', () => {
 		});
 	});
 
+	it('keeps incomplete and contradictory history unknown even for editorial premieres', () => {
+		const cases = [
+			{ airingCount: 0, neverAired: false, daysSinceLastAired: null },
+			{ neverAired: true, daysSinceLastAired: null },
+			{ airingCount: 0, neverAired: true },
+			{ airingCount: 0, neverAired: true, daysSinceLastAired: 1 },
+			{ airingCount: 0, neverAired: true, daysSinceLastAired: null, lastAiredAt: '2026-12-01T00:00:00Z' },
+			{ airingCount: 1, neverAired: true, daysSinceLastAired: 1 },
+			{ airingCount: 1, daysSinceLastAired: 2 },
+			{ airingCount: 1, neverAired: false, daysSinceLastAired: null },
+			{ airingCount: 2, neverAired: false, daysSinceLastAired: -1 },
+			{ airingCount: 2, neverAired: false, daysSinceLastAired: 30, lastAiredAt: 'invalid' },
+			{ airingCount: 2, neverAired: false, daysSinceLastAired: 30, lastAiredAt: '2999-01-01T00:00:00Z' },
+			{ airingCount: 1.5, neverAired: false, daysSinceLastAired: 7 }
+		];
+		const catalog = cases.map((history, index): AnalyticsCatalogCue => ({
+			id: String(index), kind: 'clip', durationSeconds: 60, isPremiere: true, ...history
+		}));
+		const report = analyzeShow({
+			comp: { id: 'draft', title: 'Draft', items: catalog.map(({ id, kind }) => ({ id, kind })) },
+			catalogById: new Map(catalog.map((item) => [item.id, item]))
+		});
+		expect(report.freshness).toMatchObject({
+			premiereCount: cases.length, unknownCount: cases.length, unplayedCount: 0,
+			restedCount: 0, recentRepeatCount: 0, freshRatio: null
+		});
+	});
+
+	it('counts each clip once in rotation and computes freshness only among known clips', () => {
+		const catalog: AnalyticsCatalogCue[] = [
+			{ id: 'unknown', kind: 'clip', durationSeconds: 60, tags: ['premiere'] },
+			{ id: 'first', kind: 'clip', durationSeconds: 60, isPremiere: true,
+				airingCount: 0, neverAired: true, daysSinceLastAired: null },
+			{ id: 'repeat', kind: 'clip', durationSeconds: 60, tags: ['world_premiere'],
+				airingCount: 3, neverAired: false, daysSinceLastAired: 2 },
+			{ id: 'rested', kind: 'clip', durationSeconds: 60,
+				airingCount: 1, neverAired: false, daysSinceLastAired: 30, lastAiredAt: '2025-01-01T00:00:00Z' }
+		];
+		const night = analyzeNightLineup({
+			comps: [{ id: 'mix', title: 'Mix', items: catalog.map(({ id, kind }) => ({ id, kind })) }],
+			catalog
+		});
+		expect(night.totals).toMatchObject({ totalPremieres: 3, totalUnplayed: 1 });
+		expect(night.shows[0].freshness).toMatchObject({
+			premiereCount: 3, unknownCount: 1, unplayedCount: 1,
+			restedCount: 1, recentRepeatCount: 1, freshRatio: 0.333
+		});
+	});
+
 	it('computes live energy/BPM/loudness/freshness/diversity analytics strictly as non-blocking advisories', () => {
 		const catalog = sampleCatalog();
 		const comp: AnalyticsCompInput = {
@@ -116,6 +167,8 @@ describe('Programming Intelligence & Compilation Analytics Service', () => {
 		expect(report.runtime.clipCount).toBe(3);
 		expect(report.runtime.bumperCount).toBe(1);
 		expect(report.freshness.premiereCount).toBe(1);
+		expect(report.freshness.unknownCount).toBe(1);
+		expect(report.freshness.freshRatio).toBe(0.5);
 		expect(report.freshness.unplayedCount).toBe(1);
 		expect(report.freshness.restedCount).toBe(1);
 		expect(report.diversity.uniqueArtists).toBe(2);
