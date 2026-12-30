@@ -53,6 +53,40 @@ beforeEach(() => {
 afterEach(() => rmSync(bundle, { recursive: true, force: true }));
 
 describe('Linux ARM64 desktop load layout', () => {
+	it('pins the Linux ARM64 release compiler and verifies the extracted package', () => {
+		const workflow = readFileSync('.github/workflows/release.yml', 'utf8').split('  linux-bundle:')[1];
+		expect(workflow).toMatch(/arch: arm64\s+deno: v2\.9\.9\s/);
+		expect(workflow).toContain('deno-version: ${{ matrix.deno }}');
+		expect(workflow).toContain('node scripts/verify-linux-arm64.mjs --portable "${BUNDLE_DIR}/bin"');
+	});
+
+	it.skipIf(process.platform !== 'linux')(
+		'rejects compiler drift before building and keeps the plan read-only',
+		() => {
+			function stub(name: string, body: string) {
+				writeFileSync(join(bundle, name), '#!/bin/sh\n' + body + '\n', { mode: 0o755 });
+			}
+			stub('uname', 'if [ "$1" = -m ]; then echo aarch64; else echo Linux; fi');
+			stub('deno', 'echo "deno $TEST_DENO (stable, release, aarch64-unknown-linux-gnu)"');
+			// Stop at the first build command so this test never generates assets.
+			stub('node', 'if [ "$1" = -p ]; then echo 1.0.0; else exit 42; fi');
+			function build(version: string, ...args: string[]) {
+				return spawnSync('bash', ['desktop/package/build-linux.sh', ...args], {
+					encoding: 'utf8',
+					env: { PATH: `${bundle}:/usr/bin:/bin`, TEST_DENO: version }
+				});
+			}
+			expect(build('2.9.10', '--plan').status).toBe(0);
+			for (const version of ['2.9.10', '2.9.9-rc.1', '']) {
+				const result = build(version);
+				expect(result.status).toBe(3);
+				expect(result.stderr).toContain('ms_linux_deno_version');
+				expect(result.stdout).not.toContain('== Step 1');
+			}
+			expect(build('2.9.9').status).toBe(42);
+		}
+	);
+
 	it('checks both files at both supported package page sizes', () => {
 		writeFileSync(join(bundle, launcher + '.so'), image());
 		const result = check();

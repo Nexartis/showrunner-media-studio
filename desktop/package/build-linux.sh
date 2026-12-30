@@ -57,9 +57,14 @@ case "${HOST_ARCH}" in
 	*) ARCH="${HOST_ARCH}" ;;
 esac
 
+# Deno 2.9.10 QuickJS placed the final read-only mapping over a writable
+# page on 16 KiB hosts. Keep this in sync with the Linux ARM64 release job.
+DENO_REQUIREMENT="2.x"
 BUILD_TASK="build:linux"
 if [ "${ARCH}" = "aarch64" ]; then
 	BUILD_TASK="build:linux:arm64"
+	DENO_REQUIREMENT="2.9.9"
+	printf 'Linux ARM64 packaging requires Deno %s (QuickJS)\n' "${DENO_REQUIREMENT}"
 fi
 
 BUNDLE_BASE="${APP_NAME}-${VERSION}-linux-${ARCH}"
@@ -107,9 +112,19 @@ if [ "${HOST_OS}" != "Linux" ]; then
 		"run 'pnpm run desktop:package:linux' on a Linux or Omarchy machine (or Linux CI runner)"
 fi
 
-command -v deno >/dev/null 2>&1 || refuse "ms_linux_deno_absent" "deno is not on PATH" "install deno 2.x (pacman -S deno or curl -fsSL https://deno.land/install.sh | sh)"
+command -v deno >/dev/null 2>&1 || refuse "ms_linux_deno_absent" "deno is not on PATH" "select Deno ${DENO_REQUIREMENT} on PATH"
 command -v node >/dev/null 2>&1 || refuse "ms_linux_node_absent" "node is not on PATH" "install Node.js 22+ (pacman -S nodejs)"
 command -v tar >/dev/null 2>&1 || refuse "ms_linux_tar_absent" "tar is not on PATH"
+
+if [ "${ARCH}" = "aarch64" ]; then
+	# Check in the same directory as the task in case a version manager is in use.
+	deno_info="$(cd "${DESKTOP_DIR}" && deno --version)" || refuse "ms_linux_deno_version" "cannot read the ARM64 Deno version"
+	read -r tool version _ <<<"${deno_info}"
+	if [[ "${tool}" != deno || "${version}" != "${DENO_REQUIREMENT}" ]]; then
+		refuse "ms_linux_deno_version" "Linux ARM64 packaging requires Deno ${DENO_REQUIREMENT}" \
+			"select the release toolchain and rerun the build"
+	fi
+fi
 
 printf '\n== Step 1/5: Generating application icons ==\n'
 (cd "${REPO_DIR}" && node scripts/build-icons.mjs)
@@ -122,7 +137,7 @@ RUNTIME_SRC="${SCRIPT_DIR}/runtime"
 	refuse "ms_linux_runtime_absent" "scripts/desktop-runtime.mjs produced no build/index.js in ${RUNTIME_SRC}"
 
 printf '\n== Step 3/5: Compiling native Deno Desktop Linux binary ==\n'
-rm -rf "${DESKTOP_DIR}/${APP_NAME}"
+rm -rf "${DESKTOP_DIR:?}/${APP_NAME}"
 if [ "${ARCH}" = "aarch64" ]; then
 	# QuickJS avoids V8 page assumptions. Check the generated ELF layout separately.
 	echo "[build-linux] Compiling ARM64 Linux Deno Desktop with --engine quickjs"
