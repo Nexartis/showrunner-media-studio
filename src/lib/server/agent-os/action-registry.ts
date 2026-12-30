@@ -110,6 +110,7 @@ import {
 	type StorageRole
 } from '../storage-locations';
 import { resolveArtifactRoot } from '../media-boundary';
+import { formatDraftFreshness } from '../../show-compiler/draft-freshness';
 import { getOrCreateShowCompilerEngine } from '../show-compiler/engine';
 import { invalidateExternalDriveCache } from '../show-compiler/external-drive';
 import {
@@ -4610,7 +4611,7 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 				return {
 					layer1:
 						args.mode === 'preview'
-							? `Previewed "${prop?.title}": ${prop?.stats?.trackCount ?? 0} tracks (${prop?.estimatedMinutes ?? 0}m), ${prop?.stats?.neverAiredCount ?? 0} fresh, ${prop?.remoteRecommendations?.length ?? 0} remote gem(s).`
+							? `Previewed "${prop?.title}": ${prop?.stats?.trackCount ?? 0} tracks (${prop?.estimatedMinutes ?? 0}m), ${formatDraftFreshness(prop?.slots ?? [])}, ${prop?.remoteRecommendations?.length ?? 0} remote gem(s).`
 							: `${args.mode === 'create' ? 'Created' : 'Updated'} ${data.compilation?.id} ("${prop?.title}") with ${prop?.stats?.trackCount ?? 0} tracks (${prop?.estimatedMinutes ?? 0}m) at rev ${data.revision}.`,
 					data: {
 						mode: data.mode,
