@@ -307,6 +307,9 @@ describe('deep visual analysis, living metadata library, and 3-round V4 refineme
 		expect(result.refinementTrace.totalNewChallengersEvaluated).toBe(18);
 		expect(result.refinementTrace.finalScore).toBeGreaterThan(result.refinementTrace.initialScore);
 		expect(result.proposal.concept.refinementTrace?.version).toBe(4);
+		expect(result.proposal.concept.curatorialNotes).toContain(
+			`${result.proposal.stats.neverAiredCount} never-aired, 0 rested (30d+)`
+		);
 
 		// Verify Living Enriched Metadata Library persisted cumulative review logs
 		const lib = readEnrichedMetadataLibrary(dir);

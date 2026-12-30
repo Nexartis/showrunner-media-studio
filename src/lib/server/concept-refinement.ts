@@ -22,6 +22,7 @@ import {
 	type EnrichedMetadataPatch
 } from './enriched-metadata-store';
 import { contextualCatalogPath } from './contextual-catalog';
+import { formatDraftFreshness } from '../show-compiler/draft-freshness';
 import { runBatchIsolated } from './resilience';
 import {
 	draftCompilationFromConcept,
@@ -389,7 +390,7 @@ export async function refineConceptToV4(
 	const curatorialNotes = [
 		`V4 after 3 review rounds (${initialScore} → ${finalScoreBreakdown.overall}/100 · ${totalNewChallengersEvaluated} fresh challengers · ${totalSwaps} upgrade${totalSwaps === 1 ? '' : 's'})`,
 		`${currentSlots.length} tracks (${Math.floor(estimatedSeconds / 60)}m ${estimatedSeconds % 60}s) across ${uniqueArtists} unique creators`,
-		`${neverAiredCount} never-aired, ${restedCount} rested (${restedMinDays}d+)`,
+		formatDraftFreshness(currentSlots, restedMinDays),
 		totalClipsAnalyzed > 0 ? `${totalClipsAnalyzed} clips deep-analyzed (v2 visual)` : null
 	]
 		.filter(Boolean)

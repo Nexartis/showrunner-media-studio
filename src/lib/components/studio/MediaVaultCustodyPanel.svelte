@@ -4,6 +4,7 @@
 	import { SvelteSet, SvelteURLSearchParams } from 'svelte/reactivity';
 	import { clearOperatorContext, publishOperatorContext } from '$lib/agent/telemetry';
 	import { formatDuration } from '$lib/show-compiler/client';
+	import { formatCustodyHistory } from '$lib/show-compiler/draft-freshness';
 
 	interface CustodyItem {
 		key: string;
@@ -613,11 +614,7 @@
 								{#if item.energyBand}
 									<span class="muted">· {item.energyBand}</span>
 								{/if}
-								{#if item.airingCount > 0}
-									<span class="muted">· Aired {item.airingCount}×</span>
-								{:else}
-									<span class="muted">· Never aired</span>
-								{/if}
+								<span class="muted">· {formatCustodyHistory(item)}</span>
 							</div>
 							{#if item.oneLinePitch}
 								<p class="pitch">{item.oneLinePitch}</p>

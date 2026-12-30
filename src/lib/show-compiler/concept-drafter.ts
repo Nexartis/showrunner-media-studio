@@ -5,6 +5,7 @@
 // multi-source relevance scoring, and Concept-to-Compilation Drafting Engine.
 // Shared cleanly by the Show Compiler server, Agent OS MCP tools, and UI.
 
+import { formatDraftFreshness } from './draft-freshness.ts';
 import type {
 	BroadcastTransitionTemplateId,
 	EndingCadence,
@@ -1620,7 +1621,7 @@ export function draftCompilationFromConcept(
 	const title = req.title?.trim() || defaultTitleForArc(arcStyle, conceptText);
 	const curatorialNotes = [
 		`${slots.length} tracks (${Math.round(estimatedSeconds / 60)}m ${estimatedSeconds % 60}s) across ${uniqueArtists} unique creators`,
-		`${neverAiredCount} never-aired, ${restedCount} rested (${restedMinDays}d+)`,
+		formatDraftFreshness(slots, restedMinDays),
 		narrativeCount > 0 ? `${narrativeCount} narrative/cinematic pieces` : null,
 		remoteRecommendations.length > 0
 			? `${remoteRecommendations.length} remote gem(s) staged for 1-click pull`
