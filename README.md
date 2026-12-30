@@ -55,6 +55,13 @@ For a blank window, run `showrunner-studio --status` from the same session.
 Verify both elements with `gst-inspect-1.0 autoaudiosink` and
 `gst-inspect-1.0 scaletempo`, then relaunch Studio.
 
+For Linux ARM64 package builds, use Deno 2.9.9 with `pnpm run package:linux`.
+The QuickJS output from 2.9.10 overlapped writable memory on a 16 KiB host.
+When changing the toolchain, update the builder and release matrix together.
+Check the extracted archive with
+`node scripts/verify-linux-arm64.mjs --portable <bundle>/bin` and launch the
+same archive on native 4 KiB and 16 KiB hosts before distribution.
+
 ### 1-Command Binary Install on Linux / Omarchy
 
 ```bash
