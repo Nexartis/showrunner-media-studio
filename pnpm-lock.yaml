@@ -26,7 +26,7 @@ overrides:
   semver@>=7.0.0 <7.8.6: 7.8.6
   cross-spawn@<7.1.1: 7.1.1
   undici: 8.12.4
-  ws@>=8.0.0 <8.23.0: 8.23.0
+  ws@>=8.0.0 <8.23.4: 8.23.4
   zod: 4.6.6
   body-parser: 2.4.0
 
@@ -2386,8 +2386,8 @@ packages:
   wrappy@1.0.2:
     resolution: {integrity: sha512-l4Sp/DRseor9wL6EvV2+TuQn63dMkPjZ/sp9XkghTEbV9KlPS1xUsZ3u7/IQO4wxtcFB4bgpQPRcR3QCvezPcQ==}
 
-  ws@8.23.0:
-    resolution: {integrity: sha512-wCkmX8QMOrKjgO8HW2WyDbTSGeqkocxgDzS9iR79rEAexty6/2qzilx3Ag8Tqf9ykop3irLKle0MtVn5qjVnoQ==}
+  ws@8.23.4:
+    resolution: {integrity: sha512-fCvBW950sCPQdxt9hnxMvBNfEuoVX+yoX47AfFV1lrNkH2UVa51ek9M44MbNYqJ8yL6akB3JNdzSYGjeDv3DMw==}
     engines: {node: '>=10.0.0'}
     peerDependencies:
       bufferutil: ^4.0.1
@@ -3866,7 +3866,7 @@ snapshots:
       sharp: 0.35.5(@types/node@26.6.11)
       undici: 8.12.4
       workerd: 1.20260815.1
-      ws: 8.23.0
+      ws: 8.23.4
       youch: 4.1.0-beta.10
     transitivePeerDependencies:
       - '@types/node'
@@ -3879,7 +3879,7 @@ snapshots:
       sharp: 0.35.5(@types/node@26.6.11)
       undici: 8.12.4
       workerd: 1.20260820.1
-      ws: 8.23.0
+      ws: 8.23.4
       youch: 4.1.0-beta.10
     transitivePeerDependencies:
       - '@types/node'
@@ -4458,7 +4458,7 @@ snapshots:
 
   wrappy@1.0.2: {}
 
-  ws@8.23.0: {}
+  ws@8.23.4: {}
 
   y-protocols@1.0.7(yjs@13.6.33):
     dependencies:
