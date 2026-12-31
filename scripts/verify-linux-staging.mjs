@@ -385,7 +385,11 @@ export function verifyStagingDirectory(options) {
 				`Expected ${requiredTargets.length} detached signature records, got ${manifest.signatures?.length ?? 0}`
 			);
 		}
-		const byTarget = new Map(manifest.signatures.map((s) => [s.target, s]));
+		const byTarget = new Map(
+			/** @type {Array<{ target: string; signature: string; bytes: number; sha256: string }>} */ (
+				manifest.signatures
+			).map((s) => /** @type {const} */ ([s.target, s]))
+		);
 		for (const target of requiredTargets) {
 			const record = byTarget.get(target);
 			if (!record || record.signature !== `${target}${ext}`) {
