@@ -179,5 +179,29 @@ archive and the `.dmg` and validates both staples. A green run ends with
 
 macOS is one lane. Windows is Azure Trusted Signing (Authenticode on
 `.exe`/`.msi`, `pnpm run desktop:install:win` is the install path, not a signing
-path); Linux is GPG detached signatures plus packaging. Neither has a
-Gatekeeper analogue and neither is covered by a green macOS staple.
+path); Linux is detached signatures plus packaging. Neither has a Gatekeeper
+analogue and neither is covered by a green macOS staple.
+
+### Detached Linux signing and provenance staging
+
+`.github/workflows/release.yml` separates Linux signing and SLSA provenance
+staging (`stage-linux-release`, `contents: read`, `id-token: write`,
+`attestations: write`) from public GitHub Release publication
+(`publish-release`, `contents: write`):
+
+- Dispatch `.github/workflows/release.yml` with `tag` blank to stage
+  `staged-linux-release` with exact-bytes checksums (`SHA256SUMS.linux.txt`),
+  `linux-staging-manifest.json`, optional managed detached signatures
+  (`LINUX_GPG_PRIVATE_KEY` + `LINUX_GPG_KEY_ID`, or
+  `LINUX_MINISIGN_SECRET_KEY` + `LINUX_MINISIGN_PUBLIC_KEY`), and
+  `actions/attest-build-provenance` without creating a tag or publishing a
+  public release.
+- Set `require_linux_signing=true` on dispatch to fail closed unless a managed
+  detached signer is configured and `package.json` is strictly greater than the
+  protected `1.3.1` baseline. Never generate ad-hoc signing keys or overwrite
+  `v1.3.1`.
+- Pass `expected_linux_arm64_sha256` / `expected_linux_x64_sha256` when
+  publishing to enforce that the published Linux bundles match the exact
+  tested bytes from native 4 KiB and 16 KiB ARM64 qualification.
+- Verify two increasing staged versions above `1.3.1` locally with
+  `node scripts/verify-linux-staging.mjs --verify-pair <dir-vA> <dir-vB> --require-signed`.
