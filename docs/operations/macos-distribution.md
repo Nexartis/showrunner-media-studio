@@ -179,5 +179,35 @@ archive and the `.dmg` and validates both staples. A green run ends with
 
 macOS is one lane. Windows is Azure Trusted Signing (Authenticode on
 `.exe`/`.msi`, `pnpm run desktop:install:win` is the install path, not a signing
-path); Linux is GPG detached signatures plus packaging. Neither has a
-Gatekeeper analogue and neither is covered by a green macOS staple.
+path); Linux is detached signatures plus packaging. Neither has a Gatekeeper
+analogue and neither is covered by a green macOS staple.
+
+### Detached Linux signing, provenance staging, and immutable promotion
+
+`.github/workflows/release.yml` strictly separates immutable staging
+(`stage-linux-release`, `contents: read`, `id-token: write`,
+`attestations: write`) from public GitHub Release promotion
+(`publish-release`, `contents: write`, `actions: read`, `id-token: write`,
+`attestations: write`):
+
+- **Stage (immutable signed artifacts, never publishes):** push a `v*` tag or
+  dispatch `.github/workflows/release.yml` with all promotion inputs blank.
+  Staging fails closed unless `package.json` is strictly greater than the
+  protected `1.3.1` baseline and a managed detached signer is configured
+  (`LINUX_GPG_PRIVATE_KEY` + `LINUX_GPG_KEY_ID` + `LINUX_GPG_PUBLIC_KEY`, or
+  `LINUX_MINISIGN_SECRET_KEY` + `LINUX_MINISIGN_PUBLIC_KEY`). Never generate
+  ad-hoc signing keys or overwrite `v1.3.1`. Staging produces
+  `staged-linux-release` with exact-bytes checksums (`SHA256SUMS.linux.txt`),
+  `linux-staging-manifest.json`, verified detached signatures, and SLSA build
+  provenance (`actions/attest-build-provenance`).
+- **Promote (zero rebuild, exact qualified bytes only):** after verifying the
+  staged pair on native 4 KiB and 16 KiB ARM64 Linux hosts, dispatch
+  `.github/workflows/release.yml` with all four required promotion inputs:
+  `tag`, `staging_run_id`, `expected_linux_arm64_sha256`, and
+  `expected_linux_x64_sha256`. Promotion skips all build jobs, downloads the
+  already-qualified immutable artifacts from `staging_run_id`, verifies the
+  detached signatures cryptographically against the trusted public key without
+  private signing credentials, enforces both pinned SHA-256 digests, verifies
+  SLSA provenance via `gh attestation verify`, and publishes the exact bytes.
+- Verify two increasing signed staged versions above `1.3.1` locally with
+  `node scripts/verify-linux-staging.mjs --verify-pair <dir-vA> <dir-vB> --first-arm64-sha256 <hex> --first-x64-sha256 <hex> --second-arm64-sha256 <hex> --second-x64-sha256 <hex> (--gpg-public-key <pub.asc> | --minisign-public-key <pub>)`.

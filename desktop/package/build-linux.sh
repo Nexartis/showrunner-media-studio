@@ -878,6 +878,10 @@ cp "${TARBALL}" "${RELEASE_LINUX_DIR}/showrunner-media-studio-${VERSION}-linux-$
 cp "${TARBALL}" "${RELEASE_LINUX_DIR}/showrunner-media-studio-linux-${RELEASE_ARCH}.tar.gz"
 printf '%s  showrunner-media-studio-%s-linux-%s.tar.gz\n' "${DIGEST}" "${VERSION}" "${RELEASE_ARCH}" > "${RELEASE_LINUX_DIR}/showrunner-media-studio-${VERSION}-linux-${RELEASE_ARCH}.tar.gz.sha256"
 printf '%s  showrunner-media-studio-linux-%s.tar.gz\n' "${DIGEST}" "${RELEASE_ARCH}" > "${RELEASE_LINUX_DIR}/showrunner-media-studio-linux-${RELEASE_ARCH}.tar.gz.sha256"
+if [ "${SIGNED}" = "true" ] && [ -f "${TARBALL}.minisig" ]; then
+	cp "${TARBALL}.minisig" "${RELEASE_LINUX_DIR}/showrunner-media-studio-${VERSION}-linux-${RELEASE_ARCH}.tar.gz.minisig"
+	cp "${TARBALL}.minisig" "${RELEASE_LINUX_DIR}/showrunner-media-studio-linux-${RELEASE_ARCH}.tar.gz.minisig"
+fi
 cp "${PKGBUILD_OUT}" "${RELEASE_LINUX_DIR}/PKGBUILD"
 
 node - "${RECEIPT}" "${VERSION}" "${ARCH}" "${DIGEST}" "${BYTES}" "${TARBALL}" "${SIGNED}" <<'JSON'
