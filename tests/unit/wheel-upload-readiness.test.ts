@@ -4,6 +4,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as atomicFile from '../../src/lib/server/atomic-file';
 import { wheelBinding } from '../fixtures/wheel-session-binding';
 import { getShowrunnerWheelPublishManager, readBroadcastStateFile } from '../../src/lib/server/showrunner-wheel-publish';
 
@@ -129,16 +130,22 @@ function harness(opts: {
 		},
 		attachments: () => calls.filter(p => p.endsWith('/add-to-channel')),
 		async run(publishToBroadcaster: boolean | null = true) {
-			await manager.startPublish({ outDir: dir, compId, title: 'Fixture', entries: [],
-				channelId, channelName: 'Chosen channel', publishToBroadcaster: publishToBroadcaster ?? undefined, fetchFn,
-				planDigest: 'a'.repeat(64), masterPath, masterSha256: createHash('sha256').update(bytes).digest('hex')
-			});
-			await vi.waitFor(() => {
+			// A ready record can be visible while the upload still owns the attachment lock.
+			const finished = Promise.withResolvers<void>();
+			const unsubscribe = manager.onUploadFinished(finished.resolve);
+			try {
+				await manager.startPublish({ outDir: dir, compId, title: 'Fixture', entries: [],
+					channelId, channelName: 'Chosen channel', publishToBroadcaster: publishToBroadcaster ?? undefined, fetchFn,
+					planDigest: 'a'.repeat(64), masterPath, masterSha256: createHash('sha256').update(bytes).digest('hex')
+				});
+				await finished.promise;
 				const record = readBroadcastStateFile(dir)[compId];
 				expect(['failed', 'published_to_broadcaster', 'ready_for_broadcast', 'encoding_hls'])
 					.toContain(record?.phase);
-			});
-			return readBroadcastStateFile(dir)[compId];
+				return record;
+			} finally {
+				unsubscribe();
+			}
 		},
 		async poll(next: Record<string, unknown>) {
 			status = next;
@@ -372,6 +379,37 @@ describe('wheel upload and channel readiness', () => {
 			expect(h.calls.some(p => /airings|remove-from-channel|refresh/u.test(p))).toBe(false);
 		}
 	);
+
+	it('refuses early attachment while a ready write finishes, then holds an invalid receipt', async () => {
+		const ready = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		const write = atomicFile.writeJsonAtomic;
+		const spy = vi.spyOn(atomicFile, 'writeJsonAtomic').mockImplementation(async (...args) => {
+			await write(...args);
+			if (args[0] === join(dir, 'broadcast-publish-state.json') && state().phase === 'ready_for_broadcast') {
+				ready.resolve();
+				await release.promise;
+			}
+		});
+		const h = harness({ link, onAdd: () => Response.json({
+			...receipt, data: { ...receipt.data, broadcast: { id: 'opaque-id' } }
+		}) });
+		const publishing = h.run();
+		try {
+			await Promise.race([ready.promise, publishing]);
+			expect(state().phase).toBe('ready_for_broadcast');
+			await expect(h.attach()).rejects.toMatchObject({ status: 409, message: expect.stringContaining('busy') });
+			expect(h.attachments()).toHaveLength(0);
+		} finally {
+			release.resolve();
+			spy.mockRestore();
+			await publishing;
+		}
+		await expect(h.attach()).rejects.toMatchObject({ status: 502, code: 'attach_channel_unconfirmed' });
+		expect(h.attachments()).toHaveLength(1);
+		expect(state()).toMatchObject({ channelAttachStatus: 'failed', channelAttachRetryable: false });
+		expect(state().broadcastDid).toBeUndefined();
+	});
 
 	it.each([
 		{ playlistId: 'other' }, { channelId: 'other' }, { broadcasterDid: base + 'broadcaster:other' },
