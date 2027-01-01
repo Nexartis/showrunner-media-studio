@@ -472,7 +472,7 @@ describe('showrunner-wheel-publish cross-tenant session isolation (R1-P0-5)', ()
 		};
 
 		const mgr = getShowrunnerWheelPublishManager();
-		const started = await mgr.startPublish({
+		const start = () => mgr.startPublish({
 			outDir,
 			compId: 'comp-06',
 			title: 'Shared Compilation Title',
@@ -483,6 +483,23 @@ describe('showrunner-wheel-publish cross-tenant session isolation (R1-P0-5)', ()
 			fetchFn: mockFetch
 		});
 
+		const prior = readBroadcastStateFile(outDir, true)['comp-06'];
+		await expect(start()).rejects.toMatchObject({ status: 409, code: 'attach_channel_unconfirmed' });
+		expect(readBroadcastStateFile(outDir, true)['comp-06']).toEqual(prior);
+		expect(calls).toEqual([]);
+
+		// Legacy ready records cannot distinguish a manual Add lost after dispatch.
+		const legacy = { ...prior, phase: 'ready_for_broadcast', channelAttachStatus: 'none' } as const;
+		seedStateFile(outDir, { 'comp-06': legacy });
+		await expect(start()).rejects.toMatchObject({ status: 409, code: 'attach_channel_unconfirmed' });
+		expect(readBroadcastStateFile(outDir, true)['comp-06']).toEqual(legacy);
+		expect(calls).toEqual([]);
+
+		// An unregistered draft can still start under the new tenant.
+		seedStateFile(outDir, {
+			'comp-06': { ...legacy, phase: 'failed', playlistId: null, playlistDid: null }
+		});
+		const started = await start();
 		expect(started.showrunnerBaseUrl).toBe('https://mythosengine.link');
 		expect(started.playlistId).toBeNull();
 		expect(started.playlistDid).toBeNull();

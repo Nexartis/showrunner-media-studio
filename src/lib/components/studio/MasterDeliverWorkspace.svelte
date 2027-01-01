@@ -6,6 +6,7 @@
 	import './show-compiler/studio-controls.css';
 	import {
 		deliveryChannelStatus,
+		canConfirmAttachment,
 		formatDuration,
 		isBroadcastRecordCurrent,
 		masterReviewStatus,
@@ -146,7 +147,19 @@
 	let plan = $state<PlanStatusResponse | null>(null);
 	let broadcastRecords = $state<Record<string, CompilationBroadcastRecord>>({});
 	let broadcastChannels = $state<BroadcastChannelSummary[]>([]);
-	let selectedChannelId = $state('');
+	let choice = $state<{ generation: string; channel: BroadcastChannelSummary } | null>(null);
+
+	function selectedId(record: CompilationBroadcastRecord | null) {
+		if (!choice || choice.generation !== record?.attachmentGeneration) return '';
+		const { channel } = choice;
+		return broadcastChannels.some(c => c.id === channel.id &&
+			(c.broadcasterDID ?? c.broadcasterDid) === (channel.broadcasterDID ?? channel.broadcasterDid))
+			? channel.id : '';
+	}
+
+	$effect(() => {
+		if (activeTab !== 'wheels') choice = null;
+	});
 	let publishingCompId = $state<string | null>(null);
 	let attachingCompId = $state<string | null>(null);
 	let destroyed = false;
@@ -186,8 +199,7 @@
 			record.phase === 'publishing_registry' ||
 			record.phase === 'linking_wheel' ||
 			record.phase === 'encoding_hls' ||
-			record.phase === 'attaching_channel' ||
-			(record.channelAttachStatus === 'failed' && record.channelAttachRetryable === true)
+			record.phase === 'attaching_channel'
 		);
 	}
 
@@ -251,9 +263,7 @@
 				const anyWaitingHls = comps.some((comp) => {
 					const rec = currentBroadcastRecord(comp);
 					return (
-						rec?.phase === 'encoding_hls' ||
-						rec?.channelAttachStatus === 'deferred_pending_hls' ||
-						(rec?.channelAttachStatus === 'failed' && rec?.channelAttachRetryable === true)
+						rec?.phase === 'encoding_hls'
 					);
 				});
 				// Never block status polls with remote Showrunner HTTP calls during active uploads;
@@ -490,10 +500,6 @@
 			const chanRes = await showCompilerApi.fetchBroadcastChannels();
 			if (chanRes.ok && Array.isArray(chanRes.data.channels)) {
 				broadcastChannels = chanRes.data.channels;
-				const preferred = selectedChannelId || chanRes.data.defaultChannelId;
-				selectedChannelId =
-					broadcastChannels.find((channel) => channel.id === preferred)?.id ??
-					(broadcastChannels.length === 1 ? broadcastChannels[0].id : '');
 			}
 		} catch {
 			// Best-effort channel list
@@ -593,67 +599,32 @@
 		}
 	}
 
-	async function publishWheel(comp: CompPlanSummary) {
-		if (!plan || !comp.plan || loading || publishingCompId) return;
-		const record = currentBroadcastRecord(comp);
-		const { channel, isLive, needsAttachment } = deliveryChannelStatus(
-			record,
-			broadcastChannels,
-			selectedChannelId
-		);
-		if (!channel || isLive || needsAttachment || isPublishActive(record)) return;
-		publishingCompId = comp.compId;
-		statusMessage = `Starting publish for ${comp.title || comp.name}${channel ? ` → ${channel.name}` : ''}…`;
-		try {
-			const res = await showCompilerApi.publishToBroadcast({
-				compId: comp.compId,
-				revision: plan.revision,
-				expectedDigest: comp.plan?.digest,
-				channelId: channel.id,
-				channelName: channel.name,
-				publishToBroadcaster: true,
-				syncBrandedLibrary: false
-			});
-			if (!res.ok) {
-				statusMessage = res.data.message ?? res.data.error ?? 'Publish to channel could not start.';
-				return;
-			}
-			if (res.data.package) {
-				deliveries = { ...deliveries, [comp.compId]: res.data.package };
-			}
-			if (res.data.record) {
-				broadcastRecords = { ...broadcastRecords, [comp.compId]: res.data.record };
-				statusMessage = `Publishing ${comp.title || comp.name}${channel ? ` to ${channel.name}` : ''} — ${res.data.record.message || formatBroadcastPhase(res.data.record.phase)}`;
-			}
-			ensureBroadcastPolling();
-		} finally {
-			publishingCompId = null;
-		}
-	}
-
 	async function attachChannelDirectly(comp: CompPlanSummary) {
 		if (!plan || !comp.plan || loading || attachingCompId || publishingCompId) return;
 		const record = currentBroadcastRecord(comp);
-		const { channel } = deliveryChannelStatus(record, broadcastChannels, selectedChannelId);
-		const targetChannelId = channel?.id || record?.channelId || '';
-		const targetChannelName = channel?.name || record?.channelName || targetChannelId;
-		if (!targetChannelId) {
-			statusMessage = 'Select a broadcast channel before attaching.';
-			return;
-		}
+		const { channel } = deliveryChannelStatus(record, broadcastChannels, selectedId(record));
+		if (!canConfirmAttachment(record) || !record?.attachmentGeneration || !channel) return;
+		choice = null;
+		// Only a fresh status read may offer another confirmation after an uncertain reply.
+		broadcastRecords = {
+			...broadcastRecords, [comp.compId]: { ...record, attachmentGeneration: undefined }
+		};
 		attachingCompId = comp.compId;
-		statusMessage = `Reconciling & attaching ${comp.title || comp.name} → ${targetChannelName}…`;
+		statusMessage = `Attaching ${comp.title || comp.name} to ${channel.name}…`;
 		try {
 			const res = await showCompilerApi.attachBroadcastChannel({
 				compId: comp.compId,
-				channelId: targetChannelId,
-				channelName: targetChannelName
+				channelId: channel.id,
+				revision: plan.revision,
+				generation: record.attachmentGeneration,
+				broadcasterDid: channel.broadcasterDID ?? channel.broadcasterDid ?? '',
+				confirmAttachment: true
 			});
 			if (!res.ok || !res.data.record) {
 				statusMessage =
 					res.data.message ??
 					res.data.error ??
-					'Channel attach did not confirm yet. You can retry without re-uploading.';
+					'Attachment unconfirmed. Inspect Showrunner before making changes.';
 				const latest = await showCompilerApi.fetchBroadcastStatus({ compId: comp.compId });
 				if (latest.ok && latest.data.records?.[comp.compId]) {
 					broadcastRecords = {
@@ -665,8 +636,11 @@
 			}
 			broadcastRecords = { ...broadcastRecords, [comp.compId]: res.data.record };
 			statusMessage =
-				res.data.record.message || `Attached ${comp.title || comp.name} to ${targetChannelName}.`;
+				res.data.record.message || `Attached ${comp.title || comp.name} to ${channel.name}.`;
 			ensureBroadcastPolling();
+		} catch {
+			await refresh();
+			statusMessage = 'Attachment unconfirmed. Refresh status and inspect Showrunner.';
 		} finally {
 			attachingCompId = null;
 		}
@@ -1064,9 +1038,7 @@
 										{#if !pub}
 											Local only
 										{:else if pub.channelAttachStatus === 'failed'}
-											{pub.channelAttachRetryable
-												? 'Reconciling channel attach…'
-												: 'Channel attach failed'}
+											Attachment needs review
 										{:else}
 											{pub.phase.replaceAll('_', ' ')}
 										{/if}
@@ -1325,7 +1297,7 @@
 					isLive,
 					needsAttachment,
 					channel: targetChannel
-				} = deliveryChannelStatus(bcast, broadcastChannels, selectedChannelId)}
+				} = deliveryChannelStatus(bcast, broadcastChannels, selectedId(bcast))}
 				{@const attachFailed = bcast?.channelAttachStatus === 'failed'}
 				<div
 					class="delivery-card-slot"
@@ -1335,9 +1307,9 @@
 					<DeliveryPanel
 						title={`${comp.compId} · ${comp.title || comp.name}`}
 						status={isLive
-							? 'Broadcast live'
+							? 'Attached to channel'
 							: attachFailed
-								? 'Channel attach failed'
+								? 'Attachment needs review'
 								: needsAttachment
 									? 'Channel attachment needed'
 									: activePublish
@@ -1388,27 +1360,15 @@
 							? 'Render in Show Compiler →'
 							: isLive
 								? 'Published to channel'
-								: attachingCompId === comp.compId
-									? 'Reconciling & attaching…'
-									: activePublish
-										? 'Publishing…'
-										: needsAttachment
-											? targetChannel || bcast?.channelId
-												? 'Reconcile & Retry Channel Attach'
-												: 'Select a channel'
-											: !targetChannel
-												? 'Select a channel'
-												: bcast?.phase === 'failed'
-													? 'Retry publish to channel'
-													: 'Publish to channel'}
-						disabled={isLive ||
-							activePublish ||
-							busyCompId === comp.compId ||
-							(isMastered &&
-								((!targetChannel && !(needsAttachment && bcast?.channelId)) ||
-									loading ||
-									Boolean(publishingCompId) ||
-									Boolean(attachingCompId)))}
+								: activePublish
+									? 'Working…'
+									: needsAttachment
+										? !canConfirmAttachment(bcast) ? 'Inspect in Showrunner'
+											: targetChannel ? `Attach to ${targetChannel.name}` : 'Select a channel'
+										: 'Upload to Showrunner'}
+						disabled={isLive || activePublish || busyCompId === comp.compId ||
+							(isMastered && (loading || Boolean(publishingCompId) || Boolean(attachingCompId) ||
+								(needsAttachment && (!targetChannel || !canConfirmAttachment(bcast)))))}
 						onPrimary={() => {
 							if (!isMastered) {
 								onNavigateStation?.('compiler');
@@ -1418,56 +1378,43 @@
 								void attachChannelDirectly(comp);
 								return;
 							}
-							void publishWheel(comp);
+							void publishWheelToShowrunnerOnly(comp);
 						}}
 					>
-						{#if isMastered && !activePublish}
-							<div class="showrunner-only-row">
-								<button
-									type="button"
-									class="btn-ghost"
-									disabled={loading || Boolean(publishingCompId) || Boolean(attachingCompId)}
-									onclick={() => void publishWheelToShowrunnerOnly(comp)}
-								>
-									Upload to Showrunner Only (Playlists)
-								</button>
-							</div>
-						{/if}
-						{#if isMastered && !isLive && broadcastChannels.length > 0}
+						{#if isMastered && canConfirmAttachment(bcast) && !activePublish}
 							<div class="bcast-channel-row">
 								<label for={`bcast-ch-${comp.compId}`}>Channel</label>
-								{#if broadcastChannels.length === 1}
-									<span class="bcast-channel-name">{targetChannel?.name}</span>
-								{:else}
-									<select
-										id={`bcast-ch-${comp.compId}`}
-										bind:value={selectedChannelId}
-										disabled={activePublish ||
-											Boolean(publishingCompId) ||
-											Boolean(attachingCompId)}
-									>
-										<option value="" disabled>Select a channel</option>
-										{#each broadcastChannels as ch (ch.id)}
-											<option value={ch.id}>{ch.name}</option>
-										{/each}
-									</select>
-								{/if}
+								<select id={`bcast-ch-${comp.compId}`}
+									value={selectedId(bcast)}
+									disabled={Boolean(publishingCompId) || Boolean(attachingCompId)}
+									onchange={event => {
+										const channel = broadcastChannels.find(c => c.id === event.currentTarget.value);
+										choice = bcast?.attachmentGeneration && channel
+											? { generation: bcast.attachmentGeneration, channel } : null;
+									}}
+								>
+									<option value="">Select a channel</option>
+									{#each broadcastChannels as ch (ch.id)}
+										<option value={ch.id} disabled={Boolean(bcast?.attachmentOwner && ch.id !== bcast.channelId)}>{ch.name}</option>
+									{/each}
+								</select>
 							</div>
-						{:else if isMastered && !isLive && !loading && !activePublish}
-							<p class="bcast-note">
-								No channel is available. Check the Showrunner connection and refresh.
-							</p>
+							{#if !broadcastChannels.length}
+								<p class="bcast-note">Check the Showrunner connection and refresh the channel list.</p>
+							{/if}
 						{/if}
 						{#if needsAttachment && !activePublish}
 							<div class="bcast-progress" role="status">
 								<span class="bcast-progress-label">
 									Steps 1–4 complete (HLS ready) · Step 5 {attachFailed
-										? 'failed'
+										? 'held for review'
 										: 'pending channel attach'}
 								</span>
 								<p class="bcast-note">
 									{bcast?.error ||
-										'Wheel is already uploaded & HLS encoded. Click Reconcile & Retry Channel Attach — no re-upload needed.'}
+										(canConfirmAttachment(bcast)
+											? 'HLS ready. Select the destination and confirm attachment.'
+											: 'Inspect the original publication in Showrunner.')}
 								</p>
 							</div>
 						{/if}
@@ -1859,15 +1806,6 @@
 		margin-bottom: 0.45rem;
 		font-size: var(--text-2xs);
 		color: var(--color-text-muted);
-	}
-	.showrunner-only-row {
-		display: flex;
-		align-items: center;
-		margin-bottom: 0.5rem;
-	}
-	.bcast-channel-name {
-		color: var(--color-text-secondary);
-		font-weight: var(--weight-medium);
 	}
 	.bcast-channel-row select {
 		background: var(--color-surface-inset);

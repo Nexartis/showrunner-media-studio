@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -38,8 +38,8 @@ function image(lastOffset = 0x8000) {
 	return data;
 }
 
-function check(mode = '--portable') {
-	return spawnSync(process.execPath, [guard, mode, bundle], {
+function check(mode = '--portable', ...extra: string[]) {
+	return spawnSync(process.execPath, [guard, mode, bundle, ...extra], {
 		encoding: 'utf8',
 		env: { ...process.env, PATH: bundle }
 	});
@@ -54,10 +54,14 @@ afterEach(() => rmSync(bundle, { recursive: true, force: true }));
 
 describe('Linux ARM64 desktop load layout', () => {
 	it('pins the Linux ARM64 release compiler and verifies the extracted package', () => {
-		const workflow = readFileSync('.github/workflows/release.yml', 'utf8').split('  linux-bundle:')[1];
+		const workflow = readFileSync('.github/workflows/release.yml', 'utf8').split(
+			'  linux-bundle:'
+		)[1];
 		expect(workflow).toMatch(/arch: arm64\s+deno: v2\.9\.9\s/);
 		expect(workflow).toContain('deno-version: ${{ matrix.deno }}');
-		expect(workflow).toContain('node scripts/verify-linux-arm64.mjs --portable "${BUNDLE_DIR}/bin"');
+		expect(workflow).toContain(
+			'node scripts/verify-linux-arm64.mjs --portable "${BUNDLE_DIR}/bin" "${BUNDLE_DIR}/StudioRuntime"'
+		);
 	});
 
 	it.skipIf(process.platform !== 'linux')(
@@ -93,6 +97,69 @@ describe('Linux ARM64 desktop load layout', () => {
 		expect(result.status).toBe(0);
 		expect(result.stdout.match(/4096, 16384/g)).toHaveLength(2);
 	});
+
+	function stageRuntime() {
+		const runtime = join(bundle, 'StudioRuntime');
+		mkdirSync(join(runtime, 'native'), { recursive: true });
+		writeFileSync(join(bundle, launcher + '.so'), image());
+		writeFileSync(join(runtime, 'node'), image(), { mode: 0o755 });
+		writeFileSync(join(runtime, 'native', 'addon.node'), image());
+		writeFileSync(join(runtime, 'native', 'libexample.so.1'), image());
+		writeFileSync(join(runtime, 'native', 'helper'), image());
+		writeFileSync(join(runtime, 'code.js'), 'throw new Error("do not execute")');
+		return runtime;
+	}
+
+	it('checks staged Node, addons, versioned libraries and unnamed ELF helpers', () => {
+		const result = check('--portable', stageRuntime());
+		expect(result.status).toBe(0);
+		expect(result.stdout).toContain('Runtime load layouts passed: 4 ELF files');
+	});
+
+	it.each(['node', 'native/addon.node', 'native/libexample.so.1', 'native/helper'])(
+		'rejects a page collision in staged %s even when the shell passes',
+		(name) => {
+			const runtime = stageRuntime();
+			writeFileSync(join(runtime, name), image(0x6000));
+			expect(check().status).toBe(0);
+			const result = check('--portable', runtime);
+			expect(result.status).toBe(3);
+			expect(result.stderr).toContain('conflicting load segments on 16384-byte pages');
+		}
+	);
+
+	it('refuses missing Node or malformed native files', () => {
+		const runtime = stageRuntime();
+		for (const name of ['native/addon.node', 'native/libexample.so.1', 'node']) {
+			writeFileSync(join(runtime, name), 'not a binary');
+			expect(check('--portable', runtime).status).toBe(3);
+			writeFileSync(join(runtime, name), image());
+		}
+		rmSync(join(runtime, 'node'));
+		expect(check('--portable', runtime).status).toBe(3);
+	});
+
+	it.skipIf(process.platform !== 'linux')('refuses a linked runtime subtree', () => {
+		const runtime = stageRuntime();
+		symlinkSync(bundle, join(runtime, 'link'));
+		expect(check('--portable', runtime).status).toBe(3);
+	});
+
+	it.skipIf(process.platform !== 'linux')(
+		'applies the host page size to the staged runtime',
+		() => {
+			const runtime = stageRuntime();
+			writeFileSync(join(runtime, 'native/addon.node'), image(0x6000));
+			for (const [size, status] of [
+				[4096, 0],
+				[16384, 3]
+			]) {
+				writeFileSync(join(bundle, 'getconf'), '#!/bin/sh\necho ' + size + '\n', { mode: 0o755 });
+				expect(check('--host', runtime).status).toBe(status);
+				expect(check('--portable', runtime).status).toBe(3);
+			}
+		}
+	);
 
 	it.each([launcher, launcher + '.so'])('rejects shared pages in %s before staging', (file) => {
 		writeFileSync(join(bundle, launcher + '.so'), image());
@@ -151,6 +218,11 @@ describe('Linux ARM64 desktop load layout', () => {
 		const portable = build.indexOf('verify-linux-arm64.mjs" --portable');
 		const host = installer.indexOf("verify-linux-arm64.mjs'), '--host'");
 		expect(portable).toBeGreaterThan(build.indexOf('deno task build:linux:arm64'));
+		expect(portable).toBeGreaterThan(build.indexOf('stage-portable-node.mjs'));
+		expect(build).toContain('--portable "${STAGE}/bin" "${STAGE}/StudioRuntime"');
+		const staged = installer.lastIndexOf('verify-linux-arm64.mjs');
+		expect(staged).toBeGreaterThan(installer.indexOf('stage-portable-node.mjs'));
+		expect(staged).toBeLessThan(installer.indexOf('await stopOwnedLinuxProcesses('));
 		expect(portable).toBeLessThan(build.indexOf('DIGEST="$(sha256sum'));
 		expect(host).toBeGreaterThan(installer.indexOf('const compiledOut ='));
 		expect(host).toBeLessThan(installer.lastIndexOf('updateLinuxEnvSiteUrl(configDir, siteUrl)'));

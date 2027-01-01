@@ -62,6 +62,7 @@ function cloudPlaneEnv(plane, origin, tenantRef) {
 
 export default defineConfig({
 	testDir: './e2e',
+	globalSetup: './tests/harness/browser-ready.ts',
 	// This config owns ONE spec set; the default config still owns the rest.
 	testMatch: /(auth-harness|auth-env-states)\.spec\.ts/u,
 	fullyParallel: false,

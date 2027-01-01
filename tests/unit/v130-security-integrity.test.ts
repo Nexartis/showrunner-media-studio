@@ -222,7 +222,7 @@ describe('1. ShowrunnerWheelPublishManager race fencing (persistRecordIfUnchange
 		};
 	}
 
-	it('does not clobber a replacement record written while reconcileFromAirings is awaiting /airings (confirmed & backoff paths)', async () => {
+	it('ignores legacy recovery flags and preserves replacements across HLS reads', async () => {
 		const { outDir } = setupPublishFixture();
 		const oldRec = baseRecord();
 		const replacementRec = baseRecord({
@@ -240,66 +240,16 @@ describe('1. ShowrunnerWheelPublishManager race fencing (persistRecordIfUnchange
 			updatedAt: '2026-12-25T01:00:00.000Z'
 		});
 
-		// Case 1: Confirmed /airings response arrives after a replacement was persisted on disk.
-		writeState(outDir, { 'comp-01': oldRec });
 		const mgr = getShowrunnerWheelPublishManager();
-		const statusConfirmed = await mgr.getStatus(outDir, 'comp-01', {
-			pollRemoteHls: true,
-			fetchFn: (async (input: RequestInfo | URL) => {
-				const u = String(input);
-				if (u.includes('/airings')) {
-					writeState(outDir, { 'comp-01': replacementRec });
-					return new Response(
-						JSON.stringify({
-							success: true,
-							data: {
-								playlistDid: oldRec.playlistDid,
-								summary: { publicationState: 'published-never-aired' },
-								records: [
-									{
-										playlistDid: oldRec.playlistDid,
-										channelId: 'ch-01',
-										broadcastDid: 'did:webvh:prod.ocmeregistry.com:broadcast:old'
-									}
-								]
-							}
-						}),
-						{ status: 200, headers: { 'content-type': 'application/json' } }
-					);
-				}
-				return new Response('unexpected', { status: 404 });
-			}) as typeof fetch
-		});
-		expect(statusConfirmed['comp-01']?.playlistId).toBe('pl-new');
-		expect(readBroadcastStateFile(outDir, true)['comp-01']?.playlistId).toBe('pl-new');
+		const fetchFn = vi.fn<typeof fetch>();
+		for (const mode of ['post', 'reconcile_only'] as const) {
+			const prior = { ...oldRec, channelAttachRetryMode: mode };
+			writeState(outDir, { 'comp-01': prior });
+			await mgr.getStatus(outDir, 'comp-01', { pollRemoteHls: true, fetchFn });
+			expect(fetchFn).not.toHaveBeenCalled();
+			expect(readBroadcastStateFile(outDir, true)['comp-01']).toEqual(prior);
+		}
 
-		// Case 2: Unsuccessful /airings backoff path also respects replacement on disk.
-		writeState(outDir, { 'comp-01': oldRec });
-		const statusBackoff = await mgr.getStatus(outDir, 'comp-01', {
-			pollRemoteHls: true,
-			fetchFn: (async (input: RequestInfo | URL) => {
-				const u = String(input);
-				if (u.includes('/airings')) {
-					writeState(outDir, { 'comp-01': replacementRec });
-					return new Response(
-						JSON.stringify({
-							success: true,
-							data: {
-								playlistDid: oldRec.playlistDid,
-								summary: { publicationState: 'not-channel-published' },
-								records: []
-							}
-						}),
-						{ status: 200, headers: { 'content-type': 'application/json' } }
-					);
-				}
-				return new Response('unexpected', { status: 404 });
-			}) as typeof fetch
-		});
-		expect(statusBackoff['comp-01']?.playlistId).toBe('pl-new');
-		expect(readBroadcastStateFile(outDir, true)['comp-01']?.playlistId).toBe('pl-new');
-
-		// Case 3: transcode-status remote fetch respects replacement written while in flight.
 		const encodingOld = baseRecord({
 			phase: 'encoding_hls',
 			hlsStatus: 'pending',
@@ -331,56 +281,60 @@ describe('1. ShowrunnerWheelPublishManager race fencing (persistRecordIfUnchange
 		expect(readBroadcastStateFile(outDir, true)['comp-01']?.playlistId).toBe('pl-new');
 	});
 
-	it('fences attachChannel writes against concurrent replacement publishes', async () => {
+	it('refuses edits and render reservations in a second engine until confirmation returns', async () => {
 		const { outDir } = setupPublishFixture();
-		const oldRec = baseRecord({
-			phase: 'ready_for_broadcast',
-			channelAttachStatus: 'none',
-			channelAttachRetryable: false,
-			channelAttachRetryMode: null,
-			error: null
+		const options = { out: outDir, repoRoot: process.cwd(), fetchFn: vi.fn<typeof fetch>() };
+		const engine = createShowCompilerEngine(options);
+		const second = createShowCompilerEngine(options);
+		writeFileSync(join(outDir, 'state-v2.json'), JSON.stringify({ revision: 0, comps: [] }));
+		const edit = () => second.handle(new Request('http://127.0.0.1/state', {
+			method: 'PUT', body: JSON.stringify({ revision: 0, comps: [] })
+		}), '/state');
+		const render = () => second.handle(new Request('http://127.0.0.1/render', {
+			method: 'POST', body: JSON.stringify({ compId: 'comp-01', revision: 0 })
+		}), '/render');
+		const results: Response[] = [];
+		const manager = getShowrunnerWheelPublishManager();
+		const attach = vi.spyOn(manager, 'attachChannel').mockImplementation(async params => {
+			await params.verifyCurrent!(baseRecord());
+			results.push(await edit(), await render());
+			throw Object.assign(new Error('stale compilation'), { status: 409 });
 		});
-		const replacementRec = baseRecord({
-			playlistId: 'pl-new',
-			planDigest: 'digest-new',
-			masterSha256: 'c'.repeat(64),
-			phase: 'encoding_hls',
-			hlsStatus: 'pending',
-			channelAttachStatus: 'deferred_pending_hls',
-			channelAttachRetryable: false,
-			channelAttachRetryMode: null,
-			error: null,
-			startedAt: '2026-12-25T02:00:00.000Z',
-			updatedAt: '2026-12-25T02:00:00.000Z'
-		});
-		writeState(outDir, { 'comp-01': oldRec });
+		try {
+			const response = await engine.handle(new Request('http://127.0.0.1/broadcast/attach-channel', {
+				method: 'POST', body: JSON.stringify({
+					compId: 'comp-01', channelId: 'chosen', confirmAttachment: true,
+					generation: 'generation', revision: 0, broadcasterDid: 'owner'
+				})
+			}), '/broadcast/attach-channel');
+			expect(response.status, await response.text()).toBe(409);
+			expect(results).toHaveLength(2);
+			for (const result of results) {
+				expect(result.status).toBe(409);
+				expect(await result.json()).toMatchObject({ error: 'channel_attachment_in_progress' });
+			}
+			expect((await edit()).status).toBe(200);
+			expect(options.fetchFn).not.toHaveBeenCalled();
+		} finally {
+			attach.mockRestore();
+		}
+	});
 
-		const mgr = getShowrunnerWheelPublishManager();
-		const returned = await mgr.attachChannel({
-			outDir,
-			compId: 'comp-01',
-			channelId: 'ch-01',
-			channelName: 'CH01',
-			fetchFn: (async () => {
-				// Simulate a concurrent replacement publish taking comp-01 while add-to-channel is in flight.
-				writeState(outDir, { 'comp-01': replacementRec });
-				const broadcastDid = 'did:webvh:prod.ocmeregistry.com:broadcast:race-old-1';
-				return new Response(
-					JSON.stringify({
-						success: true,
-						deferred: false,
-						data: {
-							playlistId: oldRec.playlistId,
-							channelId: 'ch-01',
-							broadcast: { id: broadcastDid, broadcastDid, channelId: 'ch-01' }
-						}
-					}),
-					{ status: 200, headers: { 'content-type': 'application/json' } }
-				);
-			}) as typeof fetch
-		});
-		expect(returned.playlistId).toBe('pl-new');
-		expect(readBroadcastStateFile(outDir, true)['comp-01']?.playlistId).toBe('pl-new');
+	it('refuses old and incomplete channel confirmation requests before remote access', async () => {
+		const { outDir } = setupPublishFixture();
+		const fetchFn = vi.fn<typeof fetch>();
+		const engine = createShowCompilerEngine({ out: outDir, repoRoot: process.cwd(), fetchFn });
+		const request = {
+			compId: 'comp-01', channelId: 'chosen', confirmAttachment: true,
+			generation: 'generation', revision: 3, broadcasterDid: 'owner'
+		};
+		for (const key of Object.keys(request)) {
+			const response = await engine.handle(new Request('http://127.0.0.1/broadcast/attach-channel', {
+				method: 'POST', body: JSON.stringify({ ...request, [key]: undefined })
+			}), '/broadcast/attach-channel');
+			expect(response.status).toBe(400);
+		}
+		expect(fetchFn).not.toHaveBeenCalled();
 	});
 });
 
@@ -765,8 +719,28 @@ describe('3. Studio profile-bundle auth, 413 bound, autopilot disarm, and cache 
 			.update(JSON.stringify(exported.payload))
 			.digest('hex');
 
-		const report = importStudioProfileBundle(exported, { mode: 'replace', runtimeEnv });
-		expect(report.ok).toBe(true);
+		// Restore replaces the saved lineup while retaining revision 1. The final
+		// synchronous guard must observe it even after asynchronous master checks.
+		const identities: boolean[] = [];
+		const attach = vi.spyOn(getShowrunnerWheelPublishManager(), 'attachChannel').mockImplementation(async params => {
+			identities.push(params.inputsUnchanged!());
+			const report = importStudioProfileBundle(exported, { mode: 'replace', runtimeEnv });
+			if (!report.ok) throw new Error('Profile restore failed');
+			identities.push(params.inputsUnchanged!());
+			throw Object.assign(new Error('lineup changed'), { status: 409 });
+		});
+		try {
+			const response = await engine.handle(new Request('http://127.0.0.1/broadcast/attach-channel', {
+				method: 'POST', body: JSON.stringify({
+					compId: 'comp-01', channelId: 'chosen', confirmAttachment: true,
+					generation: 'generation', revision: 1, broadcasterDid: 'owner'
+				})
+			}), '/broadcast/attach-channel');
+			expect(response.status, await response.text()).toBe(409);
+			expect(identities).toEqual([true, false]);
+		} finally {
+			attach.mockRestore();
+		}
 		const snap = getShowrunnerAutopilot().getSnapshot();
 		expect(snap.config.enabled).toBe(false);
 		expect(snap.config.autoUploadBranded).toBe(false);

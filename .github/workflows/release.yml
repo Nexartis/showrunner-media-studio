@@ -180,7 +180,7 @@ jobs:
           BUNDLE_DIR="$(find "${VERIFY_DIR}" -maxdepth 1 -mindepth 1 -type d -name 'Showrunner-MediaStudio-*' | head -n1)"
           test -d "${BUNDLE_DIR}"
           if [[ "${{ matrix.arch }}" == "arm64" ]]; then
-            node scripts/verify-linux-arm64.mjs --portable "${BUNDLE_DIR}/bin"
+            node scripts/verify-linux-arm64.mjs --portable "${BUNDLE_DIR}/bin" "${BUNDLE_DIR}/StudioRuntime"
           fi
 
           bash -n "${BUNDLE_DIR}/install.sh" "${BUNDLE_DIR}/uninstall.sh" "${BUNDLE_DIR}/bin/showrunner-studio" dist/linux/PKGBUILD

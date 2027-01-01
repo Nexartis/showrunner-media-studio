@@ -481,6 +481,23 @@ function serveFileResponse(request: Request, file: string): Response {
 	return new Response(webStream, { status, headers });
 }
 
+// Multiple engine instances (including approval views) can target the same output.
+// A compilation revision covers the entire running order, so fence edits by output.
+class CompilerOutputActivity {
+	attaching = false;
+	catalogWrite: Promise<unknown> = Promise.resolve();
+	correctionWrite: Promise<unknown> = Promise.resolve();
+	stateWrite: Promise<unknown> = Promise.resolve();
+	readonly renders = new Map<string, { log: string | null; local: boolean }>();
+
+	assertEditable() {
+		if (this.attaching) throw new AttachmentInProgress();
+	}
+}
+
+class AttachmentInProgress extends Error {}
+const outputActivity = new Map<string, CompilerOutputActivity>();
+
 export function createShowCompilerEngine(options: ShowCompilerEngineOptions): ShowCompilerEngine {
 	const OUT = resolve(options.out);
 	const REPO = resolve(options.repoRoot);
@@ -624,12 +641,11 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 		return Array.isArray(parsed?.items) ? (parsed.items as Array<Record<string, any>>) : [];
 	}
 
-	let catalogWrite: Promise<unknown> = Promise.resolve();
-	let correctionWrite: Promise<unknown> = Promise.resolve();
-	let stateWrite: Promise<unknown> = Promise.resolve();
+	const activity = outputActivity.get(OUT) ?? new CompilerOutputActivity();
+	outputActivity.set(OUT, activity);
 	let recoveredPromise: Promise<void> | null = null;
 	let recoveredRenders = false;
-	const activeRenders = new Map<string, { log: string | null; local: boolean }>();
+	const activeRenders = activity.renders;
 
 	const jsonCache = new Map<string, { signature: string; value: any }>();
 	async function readJson(file: string): Promise<any> {
@@ -742,7 +758,8 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 			result: T;
 		}>
 	): Promise<T> {
-		const op = catalogWrite
+		activity.assertEditable();
+		const op = activity.catalogWrite
 			.catch(() => undefined)
 			.then(() =>
 				withCatalogFileLock(OUT, async () => {
@@ -757,7 +774,7 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 					return outcome.result;
 				})
 			);
-		catalogWrite = op.catch(() => undefined);
+		activity.catalogWrite = op.catch(() => undefined);
 		return op;
 	}
 
@@ -1618,7 +1635,8 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 	}
 
 	function saveCorrections(body: Record<string, any>) {
-		const operation = correctionWrite.then(async () => {
+		activity.assertEditable();
+		const operation = activity.correctionWrite.then(async () => {
 			const current = await readCorrections();
 			const expected = Number(body.revision);
 			if (!Number.isInteger(expected) || expected !== current.revision) {
@@ -1666,7 +1684,7 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 				}
 			};
 		});
-		correctionWrite = operation.catch(() => {});
+		activity.correctionWrite = operation.catch(() => {});
 		return operation;
 	}
 
@@ -1674,6 +1692,25 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 		if (!/^comp-\d{2}$/u.test(compId)) return null;
 		const root = review ? join(OUT, 'review-renders') : OUT;
 		return join(root, compId, `dj-sets-${compId}-v2.mp4`);
+	}
+
+	// Profile replacement can write a different lineup at the same revision.
+	// Catalog repair and metadata refresh also run outside the engine write queues.
+	function captureAttachmentInputs(compId: string) {
+		const draft = compDraftPath(compId)!;
+		const dir = dirname(draft);
+		const files = [
+			STATE_FILE, CATALOG_FILE, MANIFEST_FILE, METADATA_FILE, CORRECTIONS_FILE,
+			draft, join(dir, 'render-plan.json'), join(dir, 'compilation.json'),
+			join(dir, `dj-sets-${compId}-mastered-broadcast.mp4`),
+			join(OUT, `mastering-report-broadcast-${compId}.json`)
+		];
+		const signature = (path: string) => {
+			const info = statSync(path, { throwIfNoEntry: false });
+			return info ? fileSignature(info) : null;
+		};
+		const original = files.map(signature);
+		return () => files.every((path, index) => signature(path) === original[index]);
 	}
 
 	const catalogKinds = new WeakMap<object, Map<string, string>>();
@@ -2259,8 +2296,9 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 	}
 
 	function queueStateWrite<T>(write: () => Promise<T>): Promise<T> {
-		const operation = stateWrite.then(write);
-		stateWrite = operation.catch(() => {});
+		activity.assertEditable();
+		const operation = activity.stateWrite.then(write);
+		activity.stateWrite = operation.catch(() => {});
 		return operation;
 	}
 
@@ -2673,7 +2711,7 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 			originalCsv: csvText,
 			channelId: opts.channelId ?? null,
 			channelName: opts.channelName ?? null,
-			publishToBroadcaster: true,
+			publishToBroadcaster: false,
 			fetchFn: options.fetchFn
 		});
 	}
@@ -2703,16 +2741,16 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 		if (!recoveredPromise) {
 			recoveredPromise = recoverActiveJobs(OUT)
 				.then(async (recovered: Map<string, string>) => {
-					for (const [compId, log] of recovered) activeRenders.set(compId, { log, local: false });
+					for (const [compId, log] of recovered) {
+						if (!activeRenders.has(compId)) activeRenders.set(compId, { log, local: false });
+					}
 					recoveredRenders = true;
 					if (process.env.MEDIA_STUDIO_DISABLE_AUTOPILOT === '1') return;
 					const publishManager = getShowrunnerWheelPublishManager();
 					await publishManager.reconcileInterruptedJobs(OUT);
 					const pendingHls = Object.values(publishManager.getPersistedRecords?.(OUT) ?? {}).some(
 						(r: any) =>
-							r.phase === 'encoding_hls' ||
-							r.channelAttachStatus === 'deferred_pending_hls' ||
-							(r.channelAttachStatus === 'failed' && r.channelAttachRetryable === true)
+							r.phase === 'encoding_hls'
 					);
 					if (pendingHls) {
 						publishManager.ensureHlsWatcher(OUT, options.fetchFn);
@@ -5945,11 +5983,11 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 						originalCsv: csvText,
 						channelId: typeof body.channelId === 'string' ? body.channelId : null,
 						channelName: typeof body.channelName === 'string' ? body.channelName : null,
-						publishToBroadcaster: body.publishToBroadcaster !== false,
+						publishToBroadcaster: body.publishToBroadcaster === true,
 						fetchFn: options.fetchFn
 					});
 					// Start optional branded sync only after wheel admission succeeds.
-					if (body?.syncBrandedLibrary !== false) {
+					if (body?.syncBrandedLibrary === true) {
 						void getShowrunnerBrandedUploadManager()
 							.startUpload({
 								runtime: { ...process.env },
@@ -5987,15 +6025,44 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 				}
 				const compId = typeof body?.compId === 'string' ? body.compId : '';
 				const channelId = typeof body?.channelId === 'string' ? body.channelId.trim() : '';
-				if (!/^comp-\d{2}$/u.test(compId) || !channelId) {
+				if (!/^comp-\d{2}$/u.test(compId) || !channelId || body.channelId !== channelId ||
+					body.confirmAttachment !== true || !Number.isSafeInteger(body.revision) ||
+					typeof body.generation !== 'string' || !body.generation ||
+					typeof body.broadcasterDid !== 'string' || !body.broadcasterDid) {
 					return jsonResponse(400, { ok: false, error: 'attach_channel_request_invalid' });
 				}
+				let reserved = false;
 				try {
 					const record = await getShowrunnerWheelPublishManager().attachChannel({
 						outDir: OUT,
 						compId,
 						channelId,
-						channelName: typeof body.channelName === 'string' ? body.channelName : null,
+						broadcasterDid: body.broadcasterDid,
+						generation: body.generation,
+						inputsUnchanged: captureAttachmentInputs(compId),
+						verifyCurrent: async receipt => {
+							if (!reserved) {
+								if (activity.attaching) return false;
+								activity.attaching = true;
+								reserved = true;
+								await Promise.all([activity.stateWrite, activity.catalogWrite, activity.correctionWrite]);
+							}
+							if (APPROVAL_PENDING || await activeRender(compId)) return false;
+							// A read begun before the reservation may still contain the previous catalog.
+							await programmingInputsInFlight;
+							const [state, inputs] = await Promise.all([readJson(STATE_FILE), programmingInputs()]);
+							if (state?.revision !== body.revision || !Array.isArray(state.comps)) return false;
+							const comp = state.comps.find(({ id }: any) => id === compId);
+							if (!comp) return false;
+							const { plan } = currentPlan(comp, inputs);
+							if (!plan || plan.digest !== receipt.planDigest) return false;
+							const rendered = await readRenderedPlan(compId, false, plan);
+							const master = await readMaster(compId, rendered);
+							return Boolean(master?.profileCurrent && master.bound === true &&
+								rendered.plan?.digest === plan.digest && master.sha256 === receipt.masterSha256 &&
+								!APPROVAL_PENDING && !await activeRender(compId) &&
+								(await readJson(STATE_FILE))?.revision === body.revision);
+						},
 						fetchFn: options.fetchFn
 					});
 					return jsonResponse(200, { ok: true, record });
@@ -6015,6 +6082,8 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 						...(meta?.needsReconnect === true ? { needsReconnect: true } : {}),
 						message: err instanceof Error ? err.message : String(err)
 					});
+				} finally {
+					if (reserved) activity.attaching = false;
 				}
 			}
 
@@ -6398,7 +6467,7 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 						| { started: true; jobId: string; total: number }
 						| { started: false; reason: string }
 						| undefined;
-					if (body?.syncBrandedLibrary !== false) {
+					if (body?.syncBrandedLibrary === true) {
 						try {
 							const uploadJob = await getShowrunnerBrandedUploadManager().startUpload({
 								runtime: { ...process.env },
@@ -6440,6 +6509,7 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 				} catch {
 					return jsonResponse(400, { ok: false, error: 'invalid_json' });
 				}
+				if (body?.dryRun !== true) activity.assertEditable();
 				const requested: unknown[] = Array.isArray(body?.comps) ? body.comps : body?.compId ? [body.compId] : [];
 				const comps: string[] = [...new Set(requested.map((value) => String(value)))];
 				if (!comps.length) return jsonResponse(400, { ok: false, error: 'render_comps_required' });
@@ -6588,6 +6658,7 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 				}
 				const selectedWork = jobs.filter(({ steps }) => steps.length > 0).map(({ compId }) => compId);
 				await Promise.all(selectedWork.map(activeRender));
+				activity.assertEditable();
 				const busy = selectedWork.filter((compId) => activeRenders.has(compId));
 				if (busy.length) {
 					return jsonResponse(409, {
@@ -6864,6 +6935,12 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 
 			return jsonResponse(404, { ok: false, error: 'show_compiler_route_not_found' });
 		} catch (error) {
+			if (error instanceof AttachmentInProgress) {
+				return jsonResponse(409, {
+					ok: false, error: 'channel_attachment_in_progress',
+					message: 'Channel confirmation is in progress. Wait for the result before editing or rendering.'
+				});
+			}
 			if (error instanceof ShowrunnerLibraryError) {
 				return jsonResponse(error.status, { ok: false, error: error.code, message: error.message });
 			}
@@ -6882,7 +6959,7 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 			jsonCache.clear();
 			catalogCache.signature = '';
 		},
-		canSweep: () => recoveredRenders && activeRenders.size === 0,
+		canSweep: () => recoveredRenders && !activity.attaching && activeRenders.size === 0,
 		getActiveRenders: () =>
 			[...activeRenders.entries()].map(([compId, info]) => ({
 				compId,

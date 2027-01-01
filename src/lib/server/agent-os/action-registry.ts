@@ -187,6 +187,58 @@ export interface StudioActionDefinition {
 
 const DEFAULT_ACTION_TIMEOUT_MS = 30_000;
 
+const correctionsRevision = z
+	.number()
+	.int()
+	.nonnegative()
+	.describe(
+		'The corrections revision returned by compiler_corrections_manage get, not the running order revision.'
+	);
+const correctionFields = z.strictObject({
+	creatorName: z.string().max(300).optional(),
+	creatorDid: z.string().max(300).optional(),
+	contentDid: z.string().max(300).optional(),
+	label: z.string().max(200).optional(),
+	artist: z.string().max(300).optional(),
+	genre: z.string().max(120).optional(),
+	brandingLabel: z.string().max(200).optional(),
+	brandingCatalog: z.string().max(80).optional(),
+	brandingStation: z.string().max(120).optional(),
+	brandingCredits: z.string().max(500).optional(),
+	isrc: z.string().max(32).optional(),
+	key: z.string().max(32).optional(),
+	bpm: z.number().min(20).max(400).optional(),
+	tags: z.array(z.string().max(64)).max(32).optional(),
+	flaggedForReview: z.boolean().optional(),
+	note: z.string().max(2000).optional()
+});
+const nonemptyCorrection = (patch: Record<string, unknown>) =>
+	Object.values(patch).some((value) => value !== undefined);
+const pointCorrection = correctionFields
+	.pick({
+		creatorName: true,
+		creatorDid: true,
+		contentDid: true,
+		label: true,
+		artist: true,
+		genre: true,
+		brandingLabel: true,
+		note: true
+	})
+	.refine(nonemptyCorrection, 'Supply at least one correction field.');
+
+function saveAgentCorrection(
+	ctx: { runtimeEnv: Record<string, unknown> },
+	itemId: string,
+	expectedRevision: number,
+	patch: z.output<typeof correctionFields> | null
+) {
+	return callCompilerEngine(ctx, 'corrections', {
+		method: 'PUT',
+		body: JSON.stringify({ revision: expectedRevision, entries: { [itemId]: patch } })
+	});
+}
+
 function resolveCompilerOutDir(runtimeEnv: Record<string, unknown>): string {
 	return typeof runtimeEnv.DJ_SETS_OUT === 'string' && runtimeEnv.DJ_SETS_OUT.trim()
 		? resolve(runtimeEnv.DJ_SETS_OUT.trim())
@@ -225,6 +277,15 @@ async function callCompilerEngine<T extends Record<string, any> = Record<string,
 		data = null;
 	}
 	if (!res.ok || data?.ok === false) {
+		if (res.status === 409 && data?.error === 'corrections_revision_mismatch') {
+			throw new ClassifiedError({
+				disposition: 'permanent',
+				code: 'corrections_revision_mismatch',
+				httpStatus: 409,
+				message:
+					'Corrections changed. Use compiler_corrections_manage get, review the latest values and resubmit with the new expectedRevision.'
+			});
+		}
 		const err = new Error(
 			String(data?.message ?? data?.error ?? `Show Compiler HTTP ${res.status} on ${subPath}`)
 		) as Error & { status?: number; code?: string; data?: Record<string, any> | null };
@@ -4150,43 +4211,36 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 			name: 'compiler_corrections_manage',
 			family: 'compiler',
 			description:
-				'Read (`get`), update (`set`), or clear (`clear`) Show Compiler per-clip metadata & broadcast custody corrections (creatorName, creatorDid, contentDid, label, genre, brandingLabel, BPM, tags, note).',
+				'Read Show Compiler metadata with get. For set or clear pass itemId and expectedRevision from that read. Set requires a nonempty patch. On conflict read and reconcile before writing again.',
 			authorityTier: 'codrive_safe',
 			drivesUi: true,
-			spotlightTarget: () => ({
-				target: 'station-compiler',
-				caption: 'Managing metadata corrections'
-			}),
-			schema: z.object({
-				action: z.enum(['get', 'set', 'clear']),
-				itemId: z.string().min(1).max(4096).optional(),
-				patch: z
-					.object({
-						creatorName: z.string().max(300).optional(),
-						creatorDid: z.string().max(300).optional(),
-						contentDid: z.string().max(300).optional(),
-						label: z.string().max(200).optional(),
-						artist: z.string().max(300).optional(),
-						genre: z.string().max(120).optional(),
-						brandingLabel: z.string().max(200).optional(),
-						brandingCatalog: z.string().max(80).optional(),
-						brandingStation: z.string().max(120).optional(),
-						brandingCredits: z.string().max(500).optional(),
-						isrc: z.string().max(32).optional(),
-						key: z.string().max(32).optional(),
-						bpm: z.number().min(20).max(400).optional(),
-						tags: z.array(z.string().max(64)).max(32).optional(),
-						flaggedForReview: z.boolean().optional(),
-						note: z.string().max(2000).optional()
-					})
-					.optional()
-			}),
+			spotlightTarget: (args) =>
+				args.action === 'get' ? { target: 'station-compiler', caption: 'Inspecting metadata corrections' } : null,
+			schema: z
+				.strictObject({
+					action: z.enum(['get', 'set', 'clear']),
+					itemId: z.string().trim().min(1).max(4096).optional(),
+					expectedRevision: correctionsRevision.optional(),
+					patch: correctionFields
+						.refine(nonemptyCorrection, 'Supply at least one correction field.')
+						.optional()
+				})
+				.refine(
+					(value) =>
+						value.action === 'get' || (value.itemId && value.expectedRevision !== undefined),
+					{
+						message: 'Set and clear require itemId and expectedRevision from get.'
+					}
+				)
+				.refine((value) => (value.action === 'set') === (value.patch !== undefined), {
+					message: 'Only set accepts and requires a patch.'
+				}),
 			async execute(args, ctx) {
-				const current = await callCompilerEngine<{
-					revision: number;
-					entries: Record<string, any>;
-				}>(ctx, 'corrections');
 				if (args.action === 'get') {
+					const current = await callCompilerEngine<{
+						revision: number;
+						entries: Record<string, any>;
+					}>(ctx, 'corrections');
 					if (args.itemId) {
 						const entry = current.entries?.[args.itemId] ?? null;
 						return {
@@ -4202,20 +4256,20 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 						data: current
 					};
 				}
-				if (!args.itemId) {
-					throw new Error(`itemId is required for action "${args.action}".`);
-				}
-				if (args.action === 'set' && !args.patch) {
-					throw new Error('patch object is required when action is "set".');
-				}
-				const saved = await callCompilerEngine(ctx, 'corrections', {
-					method: 'PUT',
-					body: JSON.stringify({
-						revision: current.revision,
-						entries: {
-							[args.itemId]: args.action === 'clear' ? null : args.patch
-						}
-					})
+				// The engine compares and writes atomically against the revision the agent actually saw.
+				const saved = await saveAgentCorrection(
+					ctx,
+					args.itemId!,
+					args.expectedRevision!,
+					args.action === 'clear' ? null : args.patch!
+				);
+				ctx.hub.setAgentCursor({
+					agentId: ctx.agentId,
+					agentLabel: ctx.agentLabel,
+					target: 'station-compiler',
+					itemId: args.itemId,
+					caption: 'Managing metadata corrections',
+					ttlMs: 6_500
 				});
 				ctx.hub.dispatchUiCommand({
 					agentId: ctx.agentId,
@@ -4939,7 +4993,7 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 				const labels = await Promise.all(args.comps.map((id) => formatCompDisplayLabel(ctx, id)));
 				return {
 					title: `Start ${args.purpose === 'review' ? 'Review' : 'Broadcast'} Render`,
-					question: `Start FFmpeg render${args.audio ? ' + audio mastering' : ''}${args.video ? ' + video re-encode' : ''}${args.autoPublish ? ' + auto-publish' : ''} for ${labels.join(', ')}?`
+					question: `Start FFmpeg render${args.audio ? ' + audio mastering' : ''}${args.video ? ' + video re-encode' : ''} for ${labels.join(', ')}?`
 				};
 			},
 			schema: z
@@ -4949,9 +5003,7 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 					audio: z.boolean().optional().default(true),
 					video: z.boolean().optional().default(false),
 					target: z.enum(['broadcast', 'publication']).optional().default('broadcast'),
-					autoPublish: z.boolean().optional().default(false),
-					channelId: z.string().max(160).optional(),
-					channelName: z.string().max(160).optional()
+					autoPublish: z.literal(false).default(false)
 				})
 				.strict(),
 			async execute(args, ctx) {
@@ -4985,9 +5037,7 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 							audio: args.audio,
 							video: args.video,
 							target: args.target,
-							autoPublish: args.autoPublish,
-							...(args.channelId ? { channelId: args.channelId } : {}),
-							...(args.channelName ? { channelName: args.channelName } : {})
+							autoPublish: false
 						})
 					});
 				let data: Record<string, any>;
@@ -5027,7 +5077,7 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 			name: 'master_prepare_delivery_package',
 			family: 'master',
 			description:
-				'Build the verified broadcast delivery package (playlist CSV, cues, custody manifest, and optional Showrunner branded library sync) for a mastered compilation. Non-destructive; runs directly in Co-Drive and Autopilot modes.',
+				'Build the verified broadcast delivery package (playlist CSV, cues and custody manifest) for a mastered compilation. Non-destructive; runs directly in Co-Drive and Autopilot modes.',
 			authorityTier: 'codrive_safe',
 			timeoutMs: 600_000,
 			drivesUi: true,
@@ -5040,13 +5090,13 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 				const label = await formatCompDisplayLabel(ctx, args.compId);
 				return {
 					title: `Prepare Delivery Package — ${label}`,
-					question: `Prepare the broadcast delivery package for ${label}${args.syncBrandedLibrary ? ' and sync approved branded clips to Showrunner' : ''}?`
+					question: `Prepare the broadcast delivery package for ${label}?`
 				};
 			},
 			schema: z
 				.object({
 					compId: z.string().regex(/^comp-\d{2}$/u),
-					syncBrandedLibrary: z.boolean().optional().default(true)
+					syncBrandedLibrary: z.literal(false).default(false)
 				})
 				.strict(),
 			async execute(args, ctx) {
@@ -5218,80 +5268,49 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 			name: 'master_broadcast_publish',
 			family: 'master',
 			description:
-				'Upload a mastered compilation wheel to Showrunner, trigger HLS encoding & ready-to-schedule broadcaster registration (`publish`), or attach an already-published wheel to a broadcaster channel (`attach_channel`). Wheels do not air until scheduled by an operator; runs directly in Co-Drive and Autopilot modes.',
-			authorityTier: 'codrive_safe',
+				'Upload a mastered compilation to Showrunner for HLS encoding. Confirm channel attachment separately in Studio.',
+			authorityTier: 'operator_confirm',
 			timeoutMs: 600_000,
 			drivesUi: true,
 			spotlightTarget: (args) => ({
 				target: 'station-master',
 				itemId: args.compId,
-				caption:
-					args.action === 'attach_channel'
-						? `Attaching ${args.compId} to channel`
-						: `Publishing ${args.compId} to broadcast`
+				caption: `Uploading ${args.compId} to Showrunner`
 			}),
 			approvalPrompt: async (args, ctx) => {
 				const label = await formatCompDisplayLabel(ctx, args.compId);
 				return {
-					title:
-						args.action === 'attach_channel'
-							? `Attach ${label} to Channel`
-							: `Publish ${label} to Broadcast`,
-					question:
-						args.action === 'attach_channel'
-							? `Attach published wheel ${label} to broadcaster channel ${args.channelName || args.channelId || '(unspecified)'}?`
-							: `Upload mastered wheel ${label} to Showrunner, encode HLS${args.publishToBroadcaster ? `, and publish to broadcaster${args.channelName ? ` (${args.channelName})` : ''}` : ''}?`
+					title: `Upload ${label} to Showrunner`,
+					question: `Upload mastered wheel ${label} and encode HLS? Choose a channel separately in Studio.`
 				};
 			},
 			schema: z
 				.object({
-					action: z.enum(['publish', 'attach_channel']).default('publish'),
+					action: z.literal('publish').default('publish'),
 					compId: z.string().regex(/^comp-\d{2}$/u),
-					channelId: z.string().max(160).optional(),
-					channelName: z.string().max(160).optional(),
 					description: z.string().max(1000).optional(),
-					publishToBroadcaster: z.boolean().optional().default(true),
-					syncBrandedLibrary: z.boolean().optional().default(true)
+					publishToBroadcaster: z.literal(false).default(false),
+					syncBrandedLibrary: z.literal(false).default(false)
 				})
 				.strict(),
 			async execute(args, ctx) {
-				let data: Record<string, any>;
-				let layer1: string;
-				if (args.action === 'attach_channel') {
-					if (!args.channelId?.trim()) {
-						throw new Error('channelId is required when action is "attach_channel".');
-					}
-					data = await callCompilerEngine(ctx, 'broadcast/attach-channel', {
-						method: 'POST',
-						body: JSON.stringify({
-							compId: args.compId,
-							channelId: args.channelId.trim(),
-							...(args.channelName ? { channelName: args.channelName } : {})
-						})
-					});
-					layer1 = `Attached ${args.compId} to channel ${args.channelName || args.channelId}.`;
-				} else {
-					const [state, plan] = await Promise.all([
-						callCompilerEngine<{ revision: number }>(ctx, 'state'),
-						callCompilerEngine<{ comps?: Array<Record<string, any>> }>(ctx, 'plan')
-					]);
-					const planEntry = (plan.comps ?? []).find((p) => p.compId === args.compId);
-					const expectedDigest = planEntry?.plan?.digest;
-					data = await callCompilerEngine(ctx, 'broadcast/publish', {
-						method: 'POST',
-						body: JSON.stringify({
-							compId: args.compId,
-							revision: state.revision,
-							...(typeof expectedDigest === 'string' ? { expectedDigest } : {}),
-							...(args.description ? { description: args.description } : {}),
-							...(args.channelId ? { channelId: args.channelId } : {}),
-							...(args.channelName ? { channelName: args.channelName } : {}),
-							publishToBroadcaster: args.publishToBroadcaster,
-							syncBrandedLibrary: args.syncBrandedLibrary
-						})
-					});
-					layer1 = `Started broadcast publish pipeline for ${args.compId} (phase=${data.record?.phase ?? 'started'}).`;
-				}
+				const [state, plan] = await Promise.all([
+					callCompilerEngine<{ revision: number }>(ctx, 'state'),
+					callCompilerEngine<{ comps?: Array<Record<string, any>> }>(ctx, 'plan')
+				]);
+				const expectedDigest = plan.comps?.find(p => p.compId === args.compId)?.plan?.digest;
+				const data = await callCompilerEngine(ctx, 'broadcast/publish', {
+					method: 'POST',
+					body: JSON.stringify({
+						compId: args.compId,
+						revision: state.revision,
+						expectedDigest,
+						description: args.description,
+						publishToBroadcaster: false,
+						syncBrandedLibrary: false
+					})
+				});
+				const layer1 = `Started Showrunner upload for ${args.compId}. Confirm a channel in Studio once HLS is ready.`;
 				ctx.hub.dispatchUiCommand({
 					agentId: ctx.agentId,
 					agentLabel: ctx.agentLabel,
@@ -5638,57 +5657,55 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 			name: 'studio_workflow_point_and_fix',
 			family: 'workflow',
 			description:
-				'Co-Drive precision macro: navigate to a station, select an item, spotlight it with the virtual Agent Cursor, optionally control the preview player, apply a Branding label fix or Show Compiler metadata correction, and refresh the live UI.',
+				'Navigate, spotlight an item and optionally control playback or apply one fix. Submit brandingFix and compilerFix separately. For compilerFix pass expectedRevision from compiler_corrections_manage get and a nonempty patch.',
 			authorityTier: 'codrive_safe',
 			drivesUi: true,
 			timeoutMs: 120_000,
-			spotlightTarget: (args) => ({
-				target: args.spotlightTarget ?? `station-${args.station}`,
-				itemId: args.selectItemId,
-				caption: args.caption
-			}),
-			schema: z.object({
-				station: z.enum(['inbox', 'branding', 'compiler', 'master', 'signal', 'settings']),
-				selectItemId: z.string().max(200).optional(),
-				spotlightTarget: z.string().max(120).optional(),
-				caption: z.string().trim().min(1).max(140),
-				playerControl: z
-					.object({
-						action: z.enum(['play', 'pause', 'intro', 'outro', 'seek', 'variant']),
-						seconds: z.number().finite().min(-3600).max(14400).optional(),
-						variant: z.enum(['branded', 'original']).optional()
-					})
-					.optional(),
-				brandingFix: z
-					.object({
-						sourceSha256: z.string().regex(/^[a-f0-9]{64}$/u),
-						title: z.string().trim().min(1).max(200).optional(),
-						artist: z.string().trim().min(1).max(200).optional(),
-						handle: z.string().max(160).optional(),
-						template: z.enum(['collection-standard', 'short-episodic', 'music-video', 'bumper']).optional(),
-						isPremiere: z.boolean().optional(),
-						decision: z.enum(BRANDING_DECISIONS).optional(),
-						note: z.string().max(2000).optional()
-					})
-					.optional(),
-				compilerFix: z
-					.object({
-						itemId: z.string().min(1).max(4096),
-						patch: z.object({
-							creatorName: z.string().max(300).optional(),
-							creatorDid: z.string().max(300).optional(),
-							contentDid: z.string().max(300).optional(),
-							label: z.string().max(200).optional(),
-							artist: z.string().max(300).optional(),
-							genre: z.string().max(120).optional(),
-							brandingLabel: z.string().max(200).optional(),
+			schema: z
+				.object({
+					station: z.enum(['inbox', 'branding', 'compiler', 'master', 'signal', 'settings']),
+					selectItemId: z.string().max(200).optional(),
+					spotlightTarget: z.string().max(120).optional(),
+					caption: z.string().trim().min(1).max(140),
+					playerControl: z
+						.object({
+							action: z.enum(['play', 'pause', 'intro', 'outro', 'seek', 'variant']),
+							seconds: z.number().finite().min(-3600).max(14400).optional(),
+							variant: z.enum(['branded', 'original']).optional()
+						})
+						.optional(),
+					brandingFix: z
+						.object({
+							sourceSha256: z.string().regex(/^[a-f0-9]{64}$/u),
+							title: z.string().trim().min(1).max(200).optional(),
+							artist: z.string().trim().min(1).max(200).optional(),
+							handle: z.string().max(160).optional(),
+							template: z
+								.enum(['collection-standard', 'short-episodic', 'music-video', 'bumper'])
+								.optional(),
+							isPremiere: z.boolean().optional(),
+							decision: z.enum(BRANDING_DECISIONS).optional(),
 							note: z.string().max(2000).optional()
 						})
-					})
-					.optional()
-			}),
+						.optional(),
+					compilerFix: z
+						.strictObject({
+							itemId: z.string().trim().min(1).max(4096),
+							expectedRevision: correctionsRevision,
+							patch: pointCorrection
+						})
+						.optional()
+				})
+				.refine((args) => !(args.brandingFix && args.compilerFix), {
+					message: 'Submit brandingFix and compilerFix separately. They use independent stores.'
+				}),
 			async execute(args, ctx) {
 				const { hub, agentId, agentLabel } = ctx;
+				// Fence the correction before navigation, selection, playback or cursor movement.
+				const fix = args.compilerFix;
+				const savedCompilerFix = fix
+					? await saveAgentCorrection(ctx, fix.itemId, fix.expectedRevision, fix.patch)
+					: null;
 				hub.dispatchUiCommand({
 					agentId,
 					agentLabel,
@@ -5718,7 +5735,9 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 						type: 'player_control',
 						payload: {
 							action: args.playerControl.action,
-							...(args.playerControl.seconds !== undefined ? { seconds: args.playerControl.seconds } : {}),
+							...(args.playerControl.seconds !== undefined
+								? { seconds: args.playerControl.seconds }
+								: {}),
 							...(args.playerControl.variant ? { variant: args.playerControl.variant } : {})
 						}
 					});
@@ -5757,18 +5776,6 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 						expectedUpdatedAt: current.updatedAt
 					});
 					savedBranding = projectBrandingReviewRecord(saved) as unknown as Record<string, unknown>;
-				}
-
-				let savedCompilerFix: Record<string, unknown> | null = null;
-				if (args.compilerFix) {
-					const current = await callCompilerEngine<{ revision: number }>(ctx, 'corrections');
-					savedCompilerFix = await callCompilerEngine(ctx, 'corrections', {
-						method: 'PUT',
-						body: JSON.stringify({
-							revision: current.revision,
-							entries: { [args.compilerFix.itemId]: args.compilerFix.patch }
-						})
-					});
 				}
 
 				hub.dispatchUiCommand({

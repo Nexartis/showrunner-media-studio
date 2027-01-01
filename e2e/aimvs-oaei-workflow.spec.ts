@@ -302,7 +302,7 @@ function createShowCompilerFixture() {
 }
 
 test.describe('AIMVS Media Studio — End-to-End 5-Station & OAEI Workflow', () => {
-	test('walks all 5 stations, verifies 18 operator actions, OAEI Co-Pilot L1-L3 guardrails, cross-actor sync, delivery, and a11y', async ({
+	test('checks 21 live operator schemas and walks five stations with simulated compiler edits and accessibility checks', async ({
 		page,
 		request
 	}) => {
@@ -312,7 +312,45 @@ test.describe('AIMVS Media Studio — End-to-End 5-Station & OAEI Workflow', () 
 		const actionsRes = await request.get('/api/local/show-compiler/operator-actions');
 		expect(actionsRes.ok()).toBe(true);
 		const actionsBody = await actionsRes.json();
-		expect(actionsBody.actions.length).toBeGreaterThanOrEqual(21);
+		const reads = [
+			'inspect',
+			'list_catalog',
+			'programming_audit',
+			'bumper_options',
+			'replacement_options',
+			'preview',
+			'render_status',
+			'render_queue_list',
+			'search_showrunner_library',
+			'showrunner_download_status',
+			'export_showrunner_playlist'
+		];
+		const writes: Record<string, string[]> = {
+			sync_local: ['confirm'],
+			save_corrections: ['confirm', 'expectedRevision', 'updates'],
+			replace_bumper: ['compId', 'expectedRevision', 'index', 'currentBumperId', 'replacementId'],
+			replace_item: ['compId', 'target', 'expectedRevision', 'currentId', 'replacementId'],
+			create_compilation: ['confirm', 'expectedRevision', 'title'],
+			save_compilation: ['confirm', 'expectedRevision', 'compilation'],
+			render: ['confirm', 'expectedRevision', 'compId', 'expectedDigest'],
+			remove_render_job: ['log', 'confirm'],
+			download_showrunner_video: ['key', 'confirm'],
+			prepare_delivery: ['confirm', 'expectedRevision', 'compId']
+		};
+		const names = actionsBody.actions.map((action: { name: string }) => action.name);
+		expect(names.sort()).toEqual(
+			[...reads, ...Object.keys(writes)].map((id) => 'dj_sets_' + id).sort()
+		);
+		for (const action of actionsBody.actions) {
+			const id = action.name.slice('dj_sets_'.length);
+			expect(action.annotations.readOnlyHint, action.name).toBe(reads.includes(id));
+			expect(action.inputSchema.additionalProperties, action.name).toBe(false);
+			if (writes[id]) {
+				expect(action.inputSchema.required, action.name).toEqual(
+					expect.arrayContaining(writes[id])
+				);
+			}
+		}
 
 		const fixture = createShowCompilerFixture();
 		await fixture.install(page);

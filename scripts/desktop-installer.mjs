@@ -575,6 +575,14 @@ async function handleLinux(action) {
 				join(REPO_ROOT, 'scripts/stage-portable-node.mjs'),
 				join(stagedRuntime, 'node')
 			]);
+			if (process.arch === 'arm64') {
+				run(process.execPath, [
+					join(SCRIPT_DIR, 'verify-linux-arm64.mjs'),
+					'--host',
+					join(stageDir, 'bin'),
+					stagedRuntime
+				]);
+			}
 
 			// Unified Wayland/Hyprland/Omarchy launcher inside installRoot/bin
 			copyFileSync(LINUX_GSTREAMER_CHECK, join(stageDir, 'bin/check-gstreamer.sh'));

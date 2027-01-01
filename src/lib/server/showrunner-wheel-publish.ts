@@ -11,14 +11,14 @@
 //   6. Broadcaster channel attachment (`POST /api/showrunner/playlists/add-to-channel`)
 
 import { execFile } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, readFileSync, statSync } from 'node:fs';
+import { writeFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { promisify } from 'node:util';
 import {
 	areWebvhDidsEquivalent,
 	deriveFallbackSiteDid,
-	didEquivalenceKey,
 	didMatchesPlane,
 	isCanonicalContentDid,
 	LEGACY_PROD_DID_DOMAIN,
@@ -96,8 +96,11 @@ export interface CompilationBroadcastRecord {
 	hlsEtaLabel: string | null;
 	channelId: string | null;
 	channelName: string | null;
-	/** Pin automatic attachment to the same desktop account and site without storing an address. */
+	/** Pin explicit attachment to the same desktop account and site without storing an address. */
 	attachmentScope?: string;
+	attachmentActor?: string;
+	attachmentGeneration?: string;
+	attachmentOwner?: string;
 	channelAttachStatus: 'none' | 'deferred_pending_hls' | 'published' | 'failed';
 	broadcastDid?: string;
 	channelAttachLastErrorCode?: string | null;
@@ -177,12 +180,9 @@ function normalizeShowrunnerBaseUrl(url: string | null | undefined): string | nu
 // Compare locally against the authorized Showrunner session. This is never a creator DID
 // or a gateway credential. The Registry resolves the creator from the authenticated request.
 function sessionScope(session: StoredDesktopShowrunnerSession): string {
-	const site = session.siteDid?.trim() || deriveFallbackSiteDid(
-		session.showrunnerDid, session.siteSlug || session.showrunnerSlug
-	);
 	return createHash('sha256').update(JSON.stringify([
 		session.plane, session.email.trim().toLowerCase(),
-		didEquivalenceKey(session.showrunnerDid), didEquivalenceKey(site)
+		session.showrunnerDid?.trim(), session.siteDid?.trim()
 	])).digest('hex');
 }
 
@@ -204,7 +204,7 @@ function buildSessionMismatchMessage(
 	action: string
 ): string {
 	const expected = recordBaseUrl ?? '(unknown Showrunner tenant)';
-	return `${SHOWRUNNER_SESSION_MISMATCH_CODE}: Cannot ${action} because this compilation belongs to ${expected}, but the active desktop session is connected to ${activeBaseUrl}. Switch back to ${expected} or re-publish to the current Showrunner.`;
+	return `${SHOWRUNNER_SESSION_MISMATCH_CODE}: Cannot ${action} because this compilation belongs to ${expected}, but the active desktop session is connected to ${activeBaseUrl}. Switch back to ${expected} to review this wheel.`;
 }
 
 function stateFilePath(outDir: string): string {
@@ -549,7 +549,7 @@ export async function fetchBroadcastChannels(
 		return {
 			ok: true,
 			channels,
-			defaultChannelId: defaultChannelId ?? channels[0]?.id ?? null,
+			defaultChannelId,
 			showrunnerBaseUrl: baseUrl
 		};
 	} catch (err) {
@@ -605,25 +605,52 @@ const ACTIVE_UPLOAD_PHASES = new Set<WheelPublishPhase>([
 	'attaching_channel'
 ]);
 
-const MAX_ATTACH_RECOVERY_ATTEMPTS = 6;
-const ATTACH_RECOVERY_BACKOFF_MS = [30_000, 60_000, 120_000, 240_000, 300_000, 300_000] as const;
+interface AttachChannelParams {
+	outDir: string;
+	compId: string;
+	channelId: string;
+	channelName?: string | null;
+	broadcasterDid?: string;
+	generation?: string;
+	/** Synchronous file identity check after the last await, immediately before dispatch. */
+	inputsUnchanged?: () => boolean;
+	/** Recheck the saved compilation revision and master after remote reads. */
+	verifyCurrent?: (record: Readonly<CompilationBroadcastRecord>) => Promise<boolean>;
+	fetchFn?: typeof fetch;
+}
 
-export function needsAttachRecovery(rec: CompilationBroadcastRecord | null | undefined): boolean {
-	if (!rec?.playlistId || !rec.channelId) return false;
-	if (rec.channelAttachStatus !== 'failed') return false;
-	if (rec.channelAttachRetryable !== true) return false;
-	if ((rec.channelAttachAttempts ?? 0) >= MAX_ATTACH_RECOVERY_ATTEMPTS) return false;
-	if (rec.error?.startsWith(SHOWRUNNER_SESSION_MISMATCH_CODE)) return false;
-	return rec.channelAttachRetryMode === 'post' || rec.channelAttachRetryMode === 'reconcile_only';
+const ATTACH_HOLD = 'Channel attachment is unconfirmed. Inspect the original operation in Showrunner before making any changes.';
+
+function attachmentConflict(message = ATTACH_HOLD) {
+	return Object.assign(new Error(message), { status: 409, code: 'attach_channel_unconfirmed' });
+}
+
+function protectsAttachment(rec: CompilationBroadcastRecord): boolean {
+	return Boolean(rec.broadcastDid || rec.attachmentOwner || rec.phase === 'attaching_channel' ||
+		rec.phase === 'published_to_broadcaster' ||
+		(rec.playlistId && rec.channelAttachStatus !== 'none') ||
+		// A pre-marker client could die after Add while the saved status was still "none".
+		(rec.playlistId && !hasUnresolvedPlaylist(rec) &&
+			(!rec.attachmentScope || !rec.attachmentActor || !rec.attachmentGeneration)));
+}
+
+// The in-process lock covers browser tabs. The exclusive marker also covers
+// another Studio process on the same output directory or a stale state restore.
+// Keep it even on failure. Only a proven refusal issues another generation.
+function dispatchMarker(outDir: string, generation: string): string {
+	const key = createHash('sha256').update(generation).digest('hex');
+	return join(outDir, `.channel-dispatch-${key}.json`);
+}
+
+function actorKey(actor: { actorId: string; sub: string; did: string; siteDid: string }): string {
+	// Preserve the full authenticated source, including Registry domain and SCID.
+	return createHash('sha256').update(JSON.stringify([
+		actor.actorId, actor.sub, actor.did.trim(), actor.siteDid.trim()
+	])).digest('hex');
 }
 
 function samePlaylistRef(a: string | null | undefined, b: string | null | undefined): boolean {
 	return Boolean(a && b && (a === b || areWebvhDidsEquivalent(a, b)));
-}
-
-function nextAttachRetryIso(attempts: number): string {
-	const idx = Math.min(Math.max(0, attempts), ATTACH_RECOVERY_BACKOFF_MS.length - 1);
-	return new Date(Date.now() + ATTACH_RECOVERY_BACKOFF_MS[idx]!).toISOString();
 }
 
 function clearAttachRecoveryFields(rec: CompilationBroadcastRecord): void {
@@ -638,7 +665,7 @@ function clearAttachRecoveryFields(rec: CompilationBroadcastRecord): void {
 class ShowrunnerWheelPublishManager {
 	private activeJobs = new Map<string, CompilationBroadcastRecord>();
 	private startingJobs = new Map<string, Promise<CompilationBroadcastRecord>>();
-	private attachLocks = new Map<string, Promise<CompilationBroadcastRecord>>();
+	private attachLocks = new Set<string>();
 	private writeLock: Promise<void> = Promise.resolve();
 	private hlsWatchers = new Map<string, ReturnType<typeof setInterval>>();
 	private hlsPollInFlight = new Set<string>();
@@ -682,10 +709,6 @@ class ShowrunnerWheelPublishManager {
 		}
 	}
 
-	private attachKey(outDir: string, compId: string, channelId: string): string {
-		return `${outDir}::${compId}::${channelId}`;
-	}
-
 	getPersistedRecords(outDir: string): Record<string, CompilationBroadcastRecord> {
 		return readBroadcastStateFile(outDir);
 	}
@@ -704,17 +727,23 @@ class ShowrunnerWheelPublishManager {
 		let reconciled = 0;
 		const now = new Date().toISOString();
 		for (const [compId, rec] of Object.entries(records)) {
-			if (this.activeJobs.has(this.jobKey(outDir, compId))) continue;
+			if (this.activeJobs.has(this.jobKey(outDir, compId)) || this.hasActiveAttachLock(outDir, compId)) continue;
 			if (!transientPhases.has(rec.phase)) continue;
+			const expected = JSON.stringify(rec);
+			if (rec.phase === 'attaching_channel') {
+				rec.channelAttachStatus = 'failed';
+				rec.channelAttachRetryable = false;
+				rec.channelAttachRetryMode = null;
+				rec.completedAt = null;
+			}
 			if (needsCreateReconciliation(rec)) rec.playlistCreateUnconfirmed = true;
 			rec.phase = 'failed';
-			rec.error = rec.playlistCreateUnconfirmed
+			rec.error = protectsAttachment(rec) ? ATTACH_HOLD : rec.playlistCreateUnconfirmed
 				? 'Playlist creation was interrupted. Check Showrunner for the saved row before retrying.'
 				: 'Interrupted by app restart — click Re-sync to resume.';
 			rec.message = rec.error;
 			rec.updatedAt = now;
-			await this.persistRecord(outDir, rec);
-			reconciled += 1;
+			if ((await this.persistRecordIfUnchanged(outDir, expected, rec)).persisted) reconciled += 1;
 		}
 		return reconciled;
 	}
@@ -733,7 +762,8 @@ class ShowrunnerWheelPublishManager {
 		const existing =
 			this.activeJobs.get(this.jobKey(outDir, compId)) ?? readBroadcastStateFile(outDir)[compId];
 		// Each slot has one durable receipt. A refused retry must preserve it across plan changes.
-		if (existing && hasUnresolvedPlaylist(existing)) return;
+		if (this.hasActiveAttachLock(outDir, compId) ||
+			(existing && (existing.playlistId || hasUnresolvedPlaylist(existing) || protectsAttachment(existing)))) return;
 		const samePlan = Boolean(
 			existing &&
 				(!context?.planDigest || !existing.planDigest || existing.planDigest === context.planDigest)
@@ -779,7 +809,7 @@ class ShowrunnerWheelPublishManager {
 						updatedAt: now,
 						completedAt: null
 					};
-		await this.persistRecord(outDir, record);
+		await this.persistRecordIfUnchanged(outDir, JSON.stringify(existing), record);
 	}
 
 	hasActiveHlsWatcher(outDir: string): boolean {
@@ -794,11 +824,7 @@ class ShowrunnerWheelPublishManager {
 		}
 	}
 
-	/**
-	 * Starts a lightweight 30-second background watcher for an output directory so
-	 * any wheel in `encoding_hls` / `deferred_pending_hls` automatically calls
-	 * `add-to-channel` the instant HLS transcoding finishes (zero operator clicks).
-	 */
+	/** Read HLS progress only. An old selection cannot authorize a new Add. */
 	ensureHlsWatcher(outDir: string, fetchFn: typeof fetch = fetch): void {
 		if (process.env.MEDIA_STUDIO_DISABLE_AUTOPILOT === '1' || this.hlsWatchers.has(outDir)) return;
 		const tick = async () => {
@@ -810,8 +836,6 @@ class ShowrunnerWheelPublishManager {
 					(r) =>
 						!r.error?.startsWith(SHOWRUNNER_SESSION_MISMATCH_CODE) &&
 						(r.phase === 'encoding_hls' ||
-							r.channelAttachStatus === 'deferred_pending_hls' ||
-							needsAttachRecovery(r) ||
 							((r.phase === 'attaching_channel' || r.phase === 'published_to_broadcaster') &&
 								r.hlsStatus !== 'ready'))
 				);
@@ -832,11 +856,7 @@ class ShowrunnerWheelPublishManager {
 	}
 
 	private hasActiveAttachLock(outDir: string, compId: string): boolean {
-		const attachPrefix = `${outDir}::${compId}::`;
-		for (const key of this.attachLocks.keys()) {
-			if (key.startsWith(attachPrefix)) return true;
-		}
-		return false;
+		return this.attachLocks.has(this.jobKey(outDir, compId));
 	}
 
 	private async persistRecord(outDir: string, record: CompilationBroadcastRecord): Promise<void> {
@@ -887,63 +907,6 @@ class ShowrunnerWheelPublishManager {
 		return outcome;
 	}
 
-	private async persistAttachUpdate(
-		outDir: string,
-		identity: {
-			compId: string;
-			playlistId: string | null;
-			startedAt: string;
-			showrunnerBaseUrl: string | null;
-		},
-		applyFn: (latest: CompilationBroadcastRecord) => void
-	): Promise<
-		| { status: 'persisted'; record: CompilationBroadcastRecord }
-		| { status: 'deleted' }
-		| { status: 'replaced'; latest: CompilationBroadcastRecord }
-	> {
-		let outcome:
-			| { status: 'persisted'; record: CompilationBroadcastRecord }
-			| { status: 'deleted' }
-			| { status: 'replaced'; latest: CompilationBroadcastRecord } = { status: 'deleted' };
-		const op = this.writeLock
-			.catch(() => undefined)
-			.then(async () => {
-				invalidateBroadcastStateCache(outDir);
-				const all = readBroadcastStateFile(outDir, true);
-				const jobKey = this.jobKey(outDir, identity.compId);
-				const activeJob = this.activeJobs.get(jobKey);
-				const onDisk = all[identity.compId];
-				if (!onDisk) {
-					outcome = { status: 'deleted' };
-					return;
-				}
-				const sameIdentity =
-					onDisk.playlistId === identity.playlistId &&
-					onDisk.startedAt === identity.startedAt &&
-					normalizeShowrunnerBaseUrl(onDisk.showrunnerBaseUrl) ===
-						normalizeShowrunnerBaseUrl(identity.showrunnerBaseUrl);
-				if (!sameIdentity) {
-					outcome = { status: 'replaced', latest: structuredClone(onDisk) };
-					return;
-				}
-				const next = structuredClone(onDisk);
-				applyFn(next);
-				all[identity.compId] = structuredClone(next);
-				await writeBroadcastStateFile(outDir, all);
-				if (
-					activeJob &&
-					activeJob.playlistId === identity.playlistId &&
-					activeJob.startedAt === identity.startedAt
-				) {
-					this.activeJobs.set(jobKey, structuredClone(next));
-				}
-				outcome = { status: 'persisted', record: structuredClone(next) };
-			});
-		this.writeLock = op.catch(() => undefined);
-		await op;
-		return outcome;
-	}
-
 	async getStatus(
 		outDir: string,
 		compId?: string,
@@ -973,8 +936,6 @@ class ShowrunnerWheelPublishManager {
 					}
 					return (
 						rec.phase === 'encoding_hls' ||
-						rec.channelAttachStatus === 'deferred_pending_hls' ||
-						needsAttachRecovery(rec) ||
 						(rec.phase === 'published_to_broadcaster' && rec.hlsStatus !== 'ready')
 					);
 				})
@@ -1031,109 +992,6 @@ class ShowrunnerWheelPublishManager {
 						});
 						rec.error = diagnostic;
 						rec.message = diagnostic;
-						continue;
-					}
-					// Handle failed-but-recoverable channel attachments (bounded backoff, read-only
-					// /airings reconciliation for ambiguous/post-dispatch failures, or bounded POST
-					// retry ONLY for proven preDispatch transient errors).
-					if (needsAttachRecovery(rec) && rec.hlsStatus === 'ready') {
-						const dueMs = rec.channelAttachNextRetryAt ? Date.parse(rec.channelAttachNextRetryAt) : 0;
-						if (Number.isFinite(dueMs) && dueMs > Date.now()) {
-							continue;
-						}
-						try {
-							const expectedJson = JSON.stringify(rec);
-							invalidateBroadcastStateCache(outDir);
-							const activeJob = this.activeJobs.get(this.jobKey(outDir, id));
-							const onDisk = readBroadcastStateFile(outDir)[id];
-							const latest =
-								activeJob && JSON.stringify(activeJob) !== expectedJson ? activeJob : onDisk;
-							if (JSON.stringify(latest) !== expectedJson) {
-								if (latest) stored[id] = structuredClone(latest);
-								else delete stored[id];
-								continue;
-							}
-							assertAttachmentScope(rec, currentSession);
-							if (rec.channelAttachRetryMode === 'reconcile_only') {
-								const reconciled = await this.reconcileFromAirings({
-									baseUrl,
-									session: currentSession,
-									rec,
-									channelId: rec.channelId!,
-									fetchFn
-								});
-								currentSession = reconciled.session;
-								if (reconciled.broadcastDid) {
-									const nextRec = structuredClone(rec);
-									nextRec.error = null;
-									delete nextRec.attachmentScope;
-									clearAttachRecoveryFields(nextRec);
-									nextRec.broadcastDid = reconciled.broadcastDid;
-									nextRec.channelAttachStatus = 'published';
-									nextRec.phase = 'published_to_broadcaster';
-									nextRec.percent = 100;
-									nextRec.completedAt = nextRec.completedAt ?? new Date().toISOString();
-									nextRec.message = `Live on ${nextRec.channelName || nextRec.channelId} (${reconciled.broadcastDid}) and ready to schedule.`;
-									nextRec.updatedAt = new Date().toISOString();
-									const saved = await this.persistRecordIfUnchanged(outDir, expectedJson, nextRec);
-									if (!saved.persisted) {
-										if (saved.latest) stored[id] = structuredClone(saved.latest);
-										else delete stored[id];
-										continue;
-									}
-									stored[id] = structuredClone(nextRec);
-									logger.info('showrunner_wheel_background_reconciled_from_airings', {
-										compId: id,
-										playlistId: nextRec.playlistId,
-										broadcastDid: reconciled.broadcastDid
-									});
-									continue;
-								}
-								const nextRec = structuredClone(rec);
-								const nextAttempts = (nextRec.channelAttachAttempts ?? 0) + 1;
-								nextRec.channelAttachAttempts = nextAttempts;
-								if (
-									reconciled.pubState === 'not-channel-published' ||
-									reconciled.pubState === 'published-never-aired' ||
-									reconciled.pubState === 'aired'
-								) {
-									nextRec.channelAttachRemoteState = reconciled.pubState;
-								}
-								if (nextAttempts >= MAX_ATTACH_RECOVERY_ATTEMPTS) {
-									nextRec.channelAttachRetryable = false;
-									nextRec.channelAttachNextRetryAt = null;
-								} else {
-									nextRec.channelAttachNextRetryAt = nextAttachRetryIso(nextAttempts);
-								}
-								nextRec.updatedAt = new Date().toISOString();
-								const saved = await this.persistRecordIfUnchanged(outDir, expectedJson, nextRec);
-								if (!saved.persisted) {
-									if (saved.latest) stored[id] = structuredClone(saved.latest);
-									else delete stored[id];
-									continue;
-								}
-								stored[id] = structuredClone(nextRec);
-								continue;
-							}
-							if (rec.channelAttachRetryMode === 'post') {
-								try {
-									const attached = await this.attachChannel({
-										outDir,
-										compId: id,
-										channelId: rec.channelId!,
-										channelName: rec.channelName,
-										fetchFn
-									});
-									stored[id] = attached;
-								} catch {
-									const persisted = readBroadcastStateFile(outDir)[id];
-									if (persisted) stored[id] = persisted;
-								}
-								continue;
-							}
-						} catch {
-							// Best-effort background attach recovery
-						}
 						continue;
 					}
 					try {
@@ -1233,49 +1091,23 @@ class ShowrunnerWheelPublishManager {
 						} else if (data.hlsStatus === 'ready') {
 							// Do not reuse an earlier, blocked ready status when this response omits it.
 							nextRec.hlsPercent = 100;
-							if (nextRec.channelAttachStatus === 'deferred_pending_hls' && nextRec.channelId) {
-								nextRec.updatedAt = new Date().toISOString();
-								const saved = await this.persistRecordIfUnchanged(outDir, expectedJson, nextRec);
-								if (!saved.persisted) {
-									if (saved.latest) stored[id] = structuredClone(saved.latest);
-									else delete stored[id];
-									continue;
-								}
-								stored[id] = structuredClone(nextRec);
-								try {
-									const attached = await this.attachChannel({
-										outDir,
-										compId: id,
-										channelId: nextRec.channelId,
-										channelName: nextRec.channelName,
-										fetchFn
-									});
-									stored[id] = attached;
-									continue;
-								} catch (attachErr) {
-									logger.warn('showrunner_wheel_auto_attach_failed', {
-										compId: id,
-										playlistId: nextRec.playlistId,
-										error: attachErr instanceof Error ? attachErr.message : String(attachErr)
-									});
-									// Do NOT fall through and overwrite the failed status persisted by attachChannel
-									// with stale `deferred_pending_hls` (which would retry forever every 30s).
-									const persistedAfterFailure = readBroadcastStateFile(outDir)[id];
-									if (persistedAfterFailure) {
-										stored[id] = persistedAfterFailure;
-									}
-									continue;
-								}
+							if (nextRec.channelAttachStatus === 'deferred_pending_hls' || nextRec.channelAttachStatus === 'failed') {
+								nextRec.channelAttachStatus = 'failed';
+								nextRec.channelAttachRetryable = false;
+								nextRec.channelAttachRetryMode = null;
+								nextRec.phase = 'ready_for_broadcast';
+								nextRec.error = ATTACH_HOLD;
+								nextRec.message = ATTACH_HOLD;
 							} else if (nextRec.channelAttachStatus === 'published' && nextRec.broadcastDid) {
 								nextRec.phase = 'published_to_broadcaster';
 								nextRec.percent = 100;
-								nextRec.message = `HLS ready & live on ${nextRec.channelName || 'broadcaster channel'}.`;
+								nextRec.message = `HLS ready and attached to ${nextRec.channelName || 'broadcaster channel'}.`;
 							} else if (nextRec.phase === 'encoding_hls') {
 								nextRec.phase = 'ready_for_broadcast';
 								nextRec.percent = 100;
-								nextRec.message = 'HLS encoding complete. Ready to attach to a broadcast channel.';
+								nextRec.message = 'HLS ready. Select a channel and confirm attachment.';
 							}
-							nextRec.completedAt = nextRec.completedAt ?? new Date().toISOString();
+							if (nextRec.channelAttachStatus === 'published') nextRec.completedAt ??= new Date().toISOString();
 						}
 						nextRec.updatedAt = new Date().toISOString();
 						const saved = await this.persistRecordIfUnchanged(outDir, expectedJson, nextRec);
@@ -1299,558 +1131,188 @@ class ShowrunnerWheelPublishManager {
 		return stored;
 	}
 
-	private async reconcileFromAirings(args: {
-		baseUrl: string;
-		session: StoredDesktopShowrunnerSession;
-		rec: CompilationBroadcastRecord;
-		channelId: string;
-		fetchFn: typeof fetch;
-	}): Promise<{
-		session: StoredDesktopShowrunnerSession;
-		pubState?: 'not-channel-published' | 'published-never-aired' | 'aired' | string;
-		broadcastDid?: string;
-	}> {
-		let currentSession = args.session;
-		const { baseUrl, rec, channelId, fetchFn } = args;
-		if (!rec.playlistId) return { session: currentSession };
-		const playlistDid = rec.playlistDid ?? rec.playlistId;
-		let pubState: string | undefined;
-		let cursor: string | null = null;
-		const maxPages = 5;
-
-		for (let page = 0; page < maxPages; page += 1) {
-			const qs = new URLSearchParams({ limit: '50' });
-			if (cursor) qs.set('cursor', cursor);
-			const airUrl = `${baseUrl}/api/showrunner/playlists/${encodeURIComponent(rec.playlistId)}/airings?${qs}`;
-			let airRes: Response;
-			let refreshedOn401 = false;
-			try {
-				airRes = await withRetry(
-					async () => {
-						let response = await fetchFn(airUrl, {
-							headers: buildDesktopAuthHeaders(currentSession),
-							redirect: 'error',
-							signal: AbortSignal.timeout(15_000)
-						});
-						currentSession = absorbDesktopSetCookieRotation(response, currentSession);
-						if (response.status === 401 && !refreshedOn401) {
-							refreshedOn401 = true;
-							await response.body?.cancel().catch(() => undefined);
-							const refreshed = await refreshDesktopShowrunnerTokens({
-								session: currentSession,
-								fetchFn
-							});
-							if (refreshed.ok) {
-								assertAttachmentScope(rec, refreshed.session);
-								currentSession = refreshed.session;
-								response = await fetchFn(airUrl, {
-									headers: buildDesktopAuthHeaders(currentSession),
-									redirect: 'error',
-									signal: AbortSignal.timeout(15_000)
-								});
-								currentSession = absorbDesktopSetCookieRotation(response, currentSession);
-							}
-						}
-						if (!response.ok) {
-							const info = classifyHttpStatus(
-								response.status,
-								response.headers.get('retry-after'),
-								airUrl
-							);
-							if (info.disposition === 'transient') {
-								await response.body?.cancel().catch(() => undefined);
-								throw new ClassifiedError(info);
-							}
-						}
-						return response;
-					},
-					{ maxAttempts: 2, baseDelayMs: 500, maxDelayMs: 2_500 }
-				);
-			} catch {
-				return { session: currentSession, pubState };
-			}
-			const airBody = ((await airRes.json().catch(() => null)) ?? {}) as {
-				success?: boolean;
-				data?: {
-					playlistDid?: string;
-					summary?: { publicationState?: string };
-					records?: Array<{ playlistDid?: string; channelId?: string; broadcastDid?: string }>;
-					page?: { nextCursor?: string | null };
-				};
-			};
-			const exactPlaylist =
-				airRes.ok &&
-				airBody.success === true &&
-				samePlaylistRef(airBody.data?.playlistDid, playlistDid);
-			if (!exactPlaylist) {
-				return { session: currentSession, pubState };
-			}
-			const reportedState = airBody.data?.summary?.publicationState;
-			if (typeof reportedState === 'string' && !pubState) {
-				pubState = reportedState;
-			}
-			if (pubState?.startsWith('published') || pubState === 'aired') {
-				const records = airBody.data?.records;
-				const match = (Array.isArray(records) ? records : []).find(
-					(row) =>
-						samePlaylistRef(row?.playlistDid, playlistDid) &&
-						row.channelId === channelId &&
-						typeof row.broadcastDid === 'string' &&
-						parseOcmeWebvhDid(row.broadcastDid)?.entityType === 'broadcast' &&
-						didMatchesPlane(row.broadcastDid, currentSession.plane)
-				)?.broadcastDid;
-				if (match) {
-					return { session: currentSession, pubState, broadcastDid: match };
-				}
-			}
-			const nextCursor = airBody.data?.page?.nextCursor;
-			if (!nextCursor || typeof nextCursor !== 'string') break;
-			cursor = nextCursor;
+	async attachChannel(params: AttachChannelParams): Promise<CompilationBroadcastRecord> {
+		// One local receipt per compilation. Never join a second tab's different target.
+		const key = this.jobKey(params.outDir, params.compId);
+		if (this.attachLocks.has(key) || this.activeJobs.has(key) || this.startingJobs.has(key)) {
+			throw attachmentConflict('This compilation is busy. Refresh its status.');
 		}
-		return { session: currentSession, pubState };
+		this.attachLocks.add(key);
+		try {
+			return await this.attachChannelUnlocked(params);
+		} finally {
+			this.attachLocks.delete(key);
+		}
 	}
 
-	async attachChannel(params: {
-		outDir: string;
-		compId: string;
-		channelId: string;
-		channelName?: string | null;
-		fetchFn?: typeof fetch;
-	}): Promise<CompilationBroadcastRecord> {
-		const lockKey = this.attachKey(params.outDir, params.compId, params.channelId);
-		const inFlight = this.attachLocks.get(lockKey);
-		if (inFlight) {
-			return inFlight;
-		}
-		const op = this.attachChannelUnlocked(params).finally(() => {
-			if (this.attachLocks.get(lockKey) === op) {
-				this.attachLocks.delete(lockKey);
-			}
-		});
-		this.attachLocks.set(lockKey, op);
-		return op;
-	}
-
-	private async attachChannelUnlocked(params: {
-		outDir: string;
-		compId: string;
-		channelId: string;
-		channelName?: string | null;
-		fetchFn?: typeof fetch;
-	}): Promise<CompilationBroadcastRecord> {
-		const fetchFn = params.fetchFn ?? fetch;
-		const stored = readBroadcastStateFile(params.outDir);
-		const rawRec =
-			this.activeJobs.get(this.jobKey(params.outDir, params.compId)) ?? stored[params.compId];
-		if (!rawRec?.playlistId || needsCreateReconciliation(rawRec)) {
+	private async attachChannelUnlocked(params: AttachChannelParams): Promise<CompilationBroadcastRecord> {
+		const { outDir, compId, channelId, broadcasterDid, fetchFn = fetch } = params;
+		const rec = readBroadcastStateFile(outDir, true)[compId];
+		if (!rec?.playlistId || needsCreateReconciliation(rec)) {
 			throw new Error('Register and upload this compilation wheel before attaching a channel.');
 		}
-		const attachIdentity = {
-			compId: params.compId,
-			playlistId: rawRec.playlistId,
-			startedAt: rawRec.startedAt,
-			showrunnerBaseUrl: rawRec.showrunnerBaseUrl
-		};
-		const rec = structuredClone(rawRec);
-		function throwDeletedRecordError(broadcastDid?: string): never {
-			logger.warn('showrunner_wheel_record_deleted', {
-				compId: params.compId,
-				playlistId: rec.playlistId,
-				channelId: params.channelId,
-				...(broadcastDid ? { broadcastDid } : {})
-			});
-			throw Object.assign(
-				new Error(
-					broadcastDid
-						? `Compilation broadcast record was deleted during channel attach (remote broadcast ${broadcastDid} may still exist).`
-						: 'Compilation broadcast record was deleted during channel attach.'
-				),
-				{
-					status: 409,
-					code: 'showrunner_wheel_record_deleted',
-					...(broadcastDid ? { broadcastDid } : {})
-				}
-			);
+		const { session, baseUrl, showrunnerDid, siteDid } = await resolveSession(fetchFn);
+		const expectedBase = normalizeShowrunnerBaseUrl(rec.showrunnerBaseUrl);
+		if (!expectedBase || expectedBase !== normalizeShowrunnerBaseUrl(baseUrl)) {
+			throw new Error(buildSessionMismatchMessage(expectedBase, baseUrl, 'attach this compilation'));
 		}
-		const { session: initialSession, baseUrl } = await resolveSession(fetchFn);
-		const normalizedRecBaseUrl = normalizeShowrunnerBaseUrl(rec.showrunnerBaseUrl);
-		const normalizedActiveBaseUrl = normalizeShowrunnerBaseUrl(baseUrl);
-		if (!normalizedRecBaseUrl || normalizedRecBaseUrl !== normalizedActiveBaseUrl) {
-			const diagnostic = buildSessionMismatchMessage(
-				normalizedRecBaseUrl,
-				normalizedActiveBaseUrl ?? baseUrl,
-				'attach this compilation to a broadcaster channel'
-			);
-			logger.warn(SHOWRUNNER_SESSION_MISMATCH_CODE, {
-				action: 'attach_channel',
-				compId: params.compId,
-				playlistId: rec.playlistId,
-				channelId: params.channelId,
-				recordShowrunnerBaseUrl: rec.showrunnerBaseUrl,
-				activeShowrunnerBaseUrl: baseUrl
-			});
-			throw new Error(diagnostic);
-		}
-		assertAttachmentScope(rec, initialSession);
-		let session = initialSession;
-		const lastAttempt: { preDispatch: boolean; status: number | null } = {
-			preDispatch: false,
-			status: null
-		};
-		const callAddToChannel = async () => {
-			let refreshedOn401 = false;
-			const attachUrl = `${baseUrl}/api/showrunner/playlists/add-to-channel`;
-			type AttachBody = {
-				success?: boolean;
-				code?: string;
-				deferred?: boolean;
-				preDispatch?: boolean;
-				error?: string;
-				message?: string;
-				data?: {
-					playlistId?: string;
-					channelId?: string;
-					broadcast?: { id?: string; broadcastDid?: string; channelId?: string };
-				};
-			};
-			return withRetry(
-				async () => {
-					lastAttempt.preDispatch = false;
-					lastAttempt.status = null;
-					let response = await fetchFn(attachUrl, {
-						method: 'POST',
-						headers: {
-							...buildDesktopAuthHeaders(session),
-							'content-type': 'application/json'
-						},
-						body: JSON.stringify({
-							playlistId: rec.playlistId,
-							channelId: params.channelId
-						}),
-						redirect: 'error',
-						signal: AbortSignal.timeout(30_000)
-					});
-					session = absorbDesktopSetCookieRotation(response, session);
-					if (response.status === 401 && !refreshedOn401) {
-						refreshedOn401 = true;
-						await response.body?.cancel().catch(() => undefined);
-						const refreshed = await refreshDesktopShowrunnerTokens({ session, fetchFn });
-						if (refreshed.ok) {
-							assertAttachmentScope(rec, refreshed.session);
-							session = refreshed.session;
-							response = await fetchFn(attachUrl, {
-								method: 'POST',
-								headers: {
-									...buildDesktopAuthHeaders(session),
-									'content-type': 'application/json'
-								},
-								body: JSON.stringify({
-									playlistId: rec.playlistId,
-									channelId: params.channelId
-								}),
-								redirect: 'error',
-								signal: AbortSignal.timeout(30_000)
-							});
-							session = absorbDesktopSetCookieRotation(response, session);
-						}
-					}
-					const body = ((await response.json().catch(() => null)) ?? {}) as AttachBody;
-					lastAttempt.status = response.status;
-					lastAttempt.preDispatch = body.preDispatch === true;
-					// Never blindly retry ambiguous post-dispatch 502/504 responses. Only retry a
-					// 502/504 inline when Showrunner explicitly guarantees `preDispatch: true`.
-					const safePreDispatch5xx =
-						(response.status === 502 || response.status === 504) && body.preDispatch === true;
-					if (!response.ok && ((response.status !== 502 && response.status !== 504) || safePreDispatch5xx)) {
-						const info = classifyHttpStatus(
-							response.status,
-							response.headers.get('retry-after'),
-							attachUrl
-						);
-						if (info.disposition === 'transient') {
-							const detail = body.error || body.message || '';
-							throw new ClassifiedError({
-								...info,
-								message: detail ? `${info.message}: ${detail}` : info.message
-							});
-						}
-					}
-					return { res: response, body };
-				},
-				{ maxAttempts: 3, baseDelayMs: 800, maxDelayMs: 8_000 }
-			);
-		};
-
-		let res: Response | null = null;
-		let body: {
-			success?: boolean;
-			code?: string;
-			deferred?: boolean;
-			preDispatch?: boolean;
-			error?: string;
-			message?: string;
-			data?: {
-				playlistId?: string;
-				channelId?: string;
-				broadcast?: { id?: string; broadcastDid?: string; channelId?: string };
-			};
-		} = {};
-		let addToChannelThrown: unknown = null;
-		try {
-			({ res, body } = await callAddToChannel());
-		} catch (err) {
-			addToChannelThrown = err;
-		}
-		let confirmedBroadcastDid: string | undefined;
-		let observedRemoteState:
-			| 'not-channel-published'
-			| 'published-never-aired'
-			| 'aired'
-			| null = null;
-
-		const runReconcile = async () => {
-			const reconciled = await this.reconcileFromAirings({
-				baseUrl,
-				session,
-				rec,
-				channelId: params.channelId,
-				fetchFn
-			});
-			session = reconciled.session;
-			if (
-				reconciled.pubState === 'not-channel-published' ||
-				reconciled.pubState === 'published-never-aired' ||
-				reconciled.pubState === 'aired'
-			) {
-				observedRemoteState = reconciled.pubState;
-			}
-			return reconciled;
-		};
-
-		if (res && res.status === 409 && body.code === 'CHANNEL_ATTACHED') {
-			const reconciled = await runReconcile();
-			// A local deferred selection never proves ownership of an older remote intent.
-			if (
-				rec.hlsStatus === 'ready' &&
-				reconciled.pubState === 'not-channel-published' &&
-				rec.attachmentScope === undefined
-			) {
-				try {
-					const rmRes = await fetchFn(`${baseUrl}/api/showrunner/playlists/remove-from-channel`, {
-						method: 'POST',
-						headers: {
-							...buildDesktopAuthHeaders(session),
-							'content-type': 'application/json'
-						},
-						body: JSON.stringify({
-							playlistId: rec.playlistId,
-							channelId: params.channelId
-						}),
-						redirect: 'error',
-						signal: AbortSignal.timeout(15_000)
-					});
-					session = absorbDesktopSetCookieRotation(rmRes, session);
-					if (rmRes.ok) {
-						({ res, body } = await callAddToChannel());
-					}
-				} catch {
-					// Fall through to standard error handling
-				}
-			} else if (reconciled.broadcastDid) {
-				confirmedBroadcastDid = reconciled.broadcastDid;
-			}
+		assertAttachmentScope(rec, session);
+		if (rec.compId !== compId || hasUnresolvedPlaylist(rec) || !rec.attachmentScope || !rec.attachmentActor ||
+			!rec.attachmentGeneration || params.generation !== rec.attachmentGeneration ||
+			!params.verifyCurrent || !params.inputsUnchanged || !rec.planDigest || !rec.masterSha256 || !rec.wheelContentDid ||
+			rec.phase !== 'ready_for_broadcast' || rec.hlsStatus !== 'ready' ||
+			rec.channelAttachStatus !== 'none' || rec.broadcastDid ||
+			!channelId.trim() || channelId !== channelId.trim() || !broadcasterDid ||
+			parseOcmeWebvhDid(broadcasterDid)?.entityType !== 'broadcaster' ||
+			!didMatchesPlane(broadcasterDid, session.plane) ||
+			(rec.attachmentOwner && (rec.attachmentOwner !== broadcasterDid || rec.channelId !== channelId))) {
+			throw attachmentConflict();
 		}
 
-		// MusicVideoShow queues an intent. Core Showrunner returns WHEEL_NOT_READY
-		// before creating an intent. In both cases a pending encode needs a watcher.
-		const pendingHlsStates = new Set(['pending', 'queued', 'encoding', 'processing']);
-		const waitingForHls =
-			res !== null &&
-			res.status === 409 &&
-			body.success === false &&
-			(body.deferred === true ||
-				(body.code === 'WHEEL_NOT_READY' &&
-					typeof rec.hlsStatus === 'string' &&
-					pendingHlsStates.has(rec.hlsStatus.toLowerCase())));
-		if (waitingForHls) {
-			const saved = await this.persistAttachUpdate(params.outDir, attachIdentity, (latest) => {
-				latest.channelId = params.channelId;
-				latest.channelName = params.channelName ?? latest.channelName ?? params.channelId;
-				latest.channelAttachStatus = 'deferred_pending_hls';
-				delete latest.broadcastDid;
-				clearAttachRecoveryFields(latest);
-				latest.phase = 'encoding_hls';
-				latest.error = null;
-				latest.message = `Queued for ${latest.channelName} — auto-publishes when HLS encoding finishes.`;
-				latest.updatedAt = new Date().toISOString();
-			});
-			if (saved.status === 'deleted') {
-				throwDeletedRecordError();
-			}
-			if (saved.status === 'replaced') {
-				return saved.latest;
-			}
-			this.ensureHlsWatcher(params.outDir, fetchFn);
-			return saved.record;
-		}
-
-		// Both Showrunner endpoints echo the saved playlist and channel. Accept either
-		// rec.playlistId OR rec.playlistDid (healed canonical DID) so a valid 200 OK
-		// is never rejected after playlist-DID migration.
-		const broadcast = body.data?.broadcast;
-		const returnedBroadcastDid = broadcast?.broadcastDid;
-		const matchesExpectedPlaylist =
-			samePlaylistRef(body.data?.playlistId, rec.playlistId) ||
-			(Boolean(rec.playlistDid) && samePlaylistRef(body.data?.playlistId, rec.playlistDid));
-		if (
-			res &&
-			res.ok &&
-			body.success === true &&
-			body.deferred === false &&
-			matchesExpectedPlaylist &&
-			body.data?.channelId === params.channelId &&
-			typeof returnedBroadcastDid === 'string' &&
-			broadcast?.id === returnedBroadcastDid &&
-			(broadcast.channelId == null || broadcast.channelId === params.channelId) &&
-			parseOcmeWebvhDid(returnedBroadcastDid)?.entityType === 'broadcast' &&
-			didMatchesPlane(returnedBroadcastDid, session.plane)
-		) {
-			confirmedBroadcastDid = returnedBroadcastDid;
-		}
-		// Auto-reconcile ambiguous / 500 / 502 / 503 / 504 / timeout / unconfirmed replies
-		// against read-only /airings so an upstream receipt lag never strands an operator when
-		// the broadcast is already live on the channel.
-		const ambiguousAttach =
-			!confirmedBroadcastDid &&
-			(addToChannelThrown !== null ||
-				(res !== null &&
-					(res.status === 502 ||
-						res.status === 503 ||
-						res.status === 504 ||
-						res.status === 500 ||
-						(res.ok && body.success !== false))));
-		if (ambiguousAttach) {
-			const reconciled = await runReconcile();
-			if (reconciled.broadcastDid) {
-				confirmedBroadcastDid = reconciled.broadcastDid;
-				logger.info('showrunner_wheel_attach_reconciled_from_airings', {
-					compId: params.compId,
-					playlistId: rec.playlistId,
-					channelId: params.channelId,
-					broadcastDid: confirmedBroadcastDid,
-					priorStatus: res?.status ?? 'thrown'
-				});
-			}
-		}
-		if (!confirmedBroadcastDid) {
-			if (res?.status === 401) {
-				markDesktopSessionNeedsReconnect(session.email, session.plane);
-			}
-			const unconfirmed = Boolean(res?.ok && body.success !== false);
-			const errorCode = unconfirmed
-				? 'attach_channel_unconfirmed'
-				: body.code ||
-					(res?.status === 401 ? 'showrunner_auth_required' : 'attach_channel_failed');
-			const status = res ? (res.ok ? 502 : res.status) : (lastAttempt.status ?? 502);
-
-			const effectiveStatus = res?.status ?? lastAttempt.status;
-			const isPreDispatchRetryable =
-				body.preDispatch === true ||
-				lastAttempt.preDispatch ||
-				effectiveStatus === 408 ||
-				effectiveStatus === 429;
-			const isReconcileOnlyRetryable =
-				!isPreDispatchRetryable &&
-				(ambiguousAttach ||
-					(res?.status === 409 &&
-						(body.code === 'CHANNEL_ATTACHED' || body.code === 'broadcast_receipt_unconfirmed')));
-			const errorMessage = unconfirmed
-				? 'Showrunner did not return a confirmed broadcast DID. Verify the channel attachment before retrying.'
-				: body.error ||
-					body.message ||
-					(addToChannelThrown instanceof Error
-						? addToChannelThrown.message
-						: `add-to-channel HTTP ${res?.status ?? 'network_error'}`);
-
-			const saved = await this.persistAttachUpdate(params.outDir, attachIdentity, (latest) => {
-				const sameChannel = latest.channelId === params.channelId;
-				latest.channelId = params.channelId;
-				latest.channelName =
-					params.channelName ?? (sameChannel ? latest.channelName : undefined) ?? params.channelId;
-				latest.channelAttachStatus = 'failed';
-				delete latest.broadcastDid;
-				latest.channelAttachLastErrorCode = errorCode;
-				latest.channelAttachRemoteState = observedRemoteState;
-				const nextAttempts = (latest.channelAttachAttempts ?? 0) + 1;
-				if (
-					(isPreDispatchRetryable || isReconcileOnlyRetryable) &&
-					nextAttempts < MAX_ATTACH_RECOVERY_ATTEMPTS
-				) {
-					latest.channelAttachRetryable = true;
-					latest.channelAttachRetryMode = isPreDispatchRetryable ? 'post' : 'reconcile_only';
-					latest.channelAttachAttempts = nextAttempts;
-					latest.channelAttachNextRetryAt = nextAttachRetryIso(nextAttempts);
-				} else {
-					latest.channelAttachRetryable = false;
-					latest.channelAttachRetryMode = null;
-					latest.channelAttachNextRetryAt = null;
-				}
-				latest.error = errorMessage;
-				if (latest.hlsStatus === 'ready') {
-					latest.phase = 'ready_for_broadcast';
-					latest.message = `HLS ready, but channel attach failed: ${errorMessage}`;
-				} else if (latest.phase === 'attaching_channel') {
-					latest.phase = 'encoding_hls';
-					latest.message = `Channel attach failed: ${errorMessage}`;
-				}
-				latest.updatedAt = new Date().toISOString();
-			});
-			if (saved.status === 'deleted') {
-				throwDeletedRecordError();
-			}
-			if (
-				saved.status === 'replaced' &&
-				saved.latest.phase === 'published_to_broadcaster' &&
-				samePlaylistRef(saved.latest.playlistId, rec.playlistId)
-			) {
-				return saved.latest;
-			}
-			if (saved.status === 'persisted' && saved.record.channelAttachRetryable) {
-				this.ensureHlsWatcher(params.outDir, fetchFn);
-			}
-			throw Object.assign(new Error(errorMessage), {
-				status,
-				code: errorCode,
-				...(res?.status === 401 ? { needsReconnect: true } : {})
-			});
-		}
-		const saved = await this.persistAttachUpdate(params.outDir, attachIdentity, (latest) => {
-			latest.channelId = params.channelId;
-			latest.channelName = params.channelName ?? latest.channelName ?? params.channelId;
-			latest.error = null;
-			delete latest.attachmentScope;
-			clearAttachRecoveryFields(latest);
-			latest.broadcastDid = confirmedBroadcastDid;
-			latest.channelAttachStatus = 'published';
-			latest.phase = 'published_to_broadcaster';
-			latest.percent = 100;
-			latest.completedAt = latest.completedAt ?? new Date().toISOString();
-			latest.message = `Live on ${latest.channelName} (${confirmedBroadcastDid}) and ready to schedule.`;
-			latest.updatedAt = new Date().toISOString();
+		// Never carry a cached picker, fallback channel, or refreshed 401 across the decision.
+		const channels = await fetchFn(`${baseUrl}/api/showrunner/channels`, {
+			headers: buildDesktopAuthHeaders(session), redirect: 'error', cache: 'no-store',
+			signal: AbortSignal.timeout(15_000)
 		});
-		if (saved.status === 'deleted') {
-			throwDeletedRecordError(confirmedBroadcastDid);
+		const picker = channels.ok ? await channels.json().catch(() => null) as {
+			success?: boolean; source?: string; channels?: Array<BroadcastChannelSummary & { source?: string }>;
+		} | null : null;
+		const matches = Array.isArray(picker?.channels) ? picker.channels.filter(c => c?.id === channelId) : [];
+		const target = matches[0];
+		if (picker?.success !== true || picker.source !== 'registry' || matches.length !== 1 ||
+			!target || target.source === 'fallback' || target.status !== 'active' ||
+			(target.broadcasterDID ?? target.broadcasterDid) !== broadcasterDid ||
+			(target.broadcasterDid && target.broadcasterDid !== broadcasterDid)) {
+			throw attachmentConflict('Could not verify this channel and its owner. Refresh the channel list.');
 		}
-		if (saved.status === 'replaced') {
-			return saved.latest;
+
+		const { fetchShowrunnerBinding, SHOWRUNNER_BINDING_MAX_CACHE_AGE_MS } = await import('./showrunner-binding');
+		const access = await fetchShowrunnerBinding({
+			baseUrl, accessToken: session.accessToken, allowedOrigins: [baseUrl], fetchFn
+		});
+		if (!access.ok || access.binding.membershipStatus !== 'active' ||
+			!['admin', 'showrunner'].includes(access.binding.role ?? '') ||
+			actorKey(access.binding) !== rec.attachmentActor ||
+			access.binding.email.trim().toLowerCase() !== session.email.trim().toLowerCase() ||
+			!session.siteDid?.trim() || access.binding.did !== showrunnerDid || access.binding.siteDid !== siteDid ||
+			!didMatchesPlane(access.binding.did, session.plane) || !didMatchesPlane(siteDid, session.plane)) {
+			throw attachmentConflict('Verify the original operator and Showrunner membership before attaching.');
 		}
-		// Attachment alone cannot prove that a reused compilation slot still
-		// contains the published master. Defer cleanup to the verified sweep.
-		return saved.record;
+		const expected = JSON.stringify(rec);
+		if (!(await params.verifyCurrent(structuredClone(rec))) || !params.inputsUnchanged()) {
+			throw attachmentConflict('The saved compilation has changed. Review the current master.');
+		}
+		const currentSession = () => {
+			const active = readStoredDesktopSession();
+			const age = Date.now() - Date.parse(access.binding.resolvedAt);
+			return Math.abs(age) <= SHOWRUNNER_BINDING_MAX_CACHE_AGE_MS &&
+				active && sessionScope(active) === rec.attachmentScope &&
+				normalizeShowrunnerBaseUrl(active.showrunnerBaseUrl) === expectedBase &&
+				active.accessToken === session.accessToken;
+		};
+		if (!currentSession()) throw attachmentConflict(ACCOUNT_MISMATCH);
+
+		// Persist a non-replayable state BEFORE fetch. Even process death or a failed
+		// receipt write leaves a hold. No watcher can promote it to a receipt.
+		const held = structuredClone(rec);
+		clearAttachRecoveryFields(held);
+		held.channelId = channelId;
+		held.channelName = target.name || channelId;
+		held.attachmentOwner = broadcasterDid;
+		held.channelAttachAttempts = (rec.channelAttachAttempts ?? 0) + 1;
+		held.channelAttachStatus = 'failed';
+		held.channelAttachRetryable = false;
+		held.channelAttachLastErrorCode = 'attach_channel_unconfirmed';
+		held.completedAt = null;
+		held.message = held.error = ATTACH_HOLD;
+		held.updatedAt = new Date().toISOString();
+		try {
+			await writeFile(dispatchMarker(outDir, rec.attachmentGeneration), JSON.stringify({
+				compId, playlistId: rec.playlistId, generation: rec.attachmentGeneration,
+				channelId, broadcasterDid, createdAt: held.updatedAt
+			}), { flag: 'wx', mode: 0o600, flush: true });
+		} catch {
+			throw attachmentConflict();
+		}
+		// Both durable writes yield. Verify the saved compilation and grant again at dispatch.
+		if (!(await this.persistRecordIfUnchanged(outDir, expected, held)).persisted ||
+			!(await params.verifyCurrent(structuredClone(rec))) || !currentSession() ||
+			JSON.stringify(readBroadcastStateFile(outDir, true)[compId]) !== JSON.stringify(held) ||
+			!params.inputsUnchanged()) {
+			throw attachmentConflict();
+		}
+
+		let res: Response;
+		let body: {
+			success?: boolean; deferred?: boolean; preDispatch?: boolean; retryable?: boolean;
+			code?: string; requestId?: string;
+			data?: { playlistId?: string; channelId?: string; broadcasterDid?: string;
+				broadcast?: { id?: string; broadcastDid?: string; channelId?: string } };
+		};
+		try {
+			res = await fetchFn(`${baseUrl}/api/showrunner/playlists/add-to-channel`, {
+				method: 'POST', redirect: 'error', signal: AbortSignal.timeout(30_000),
+				headers: { ...buildDesktopAuthHeaders(session), 'content-type': 'application/json' },
+				body: JSON.stringify({ playlistId: rec.playlistId, channelId })
+			});
+			absorbDesktopSetCookieRotation(res, session);
+			body = (await res.json().catch(() => null)) ?? {};
+		} catch {
+			throw Object.assign(new Error(ATTACH_HOLD), { status: 502, code: 'attach_channel_unconfirmed' });
+		}
+		const next = structuredClone(held);
+		next.updatedAt = new Date().toISOString();
+		const broadcast = body.data?.broadcast;
+		const did = broadcast?.broadcastDid;
+		if (res.status === 200 && body.success === true && body.deferred === false &&
+			body.preDispatch !== true && (samePlaylistRef(body.data?.playlistId, rec.playlistId) ||
+				samePlaylistRef(body.data?.playlistId, rec.playlistDid)) &&
+			body.data?.channelId === channelId && body.data.broadcasterDid === broadcasterDid &&
+			typeof did === 'string' && broadcast?.id === did &&
+			(broadcast.channelId == null || broadcast.channelId === channelId) &&
+			parseOcmeWebvhDid(did)?.entityType === 'broadcast' && didMatchesPlane(did, session.plane)) {
+			clearAttachRecoveryFields(next);
+			next.broadcastDid = did;
+			next.channelAttachStatus = 'published';
+			next.phase = 'published_to_broadcaster';
+			next.percent = 100;
+			next.completedAt = next.updatedAt;
+			next.error = null;
+			next.message = `Attached to ${next.channelName} (${did}).`;
+		} else if ((res.status === 502 || res.status === 504) && body.success === false &&
+			body.preDispatch === true && typeof body.requestId === 'string' && body.requestId.trim() &&
+			body.code !== 'broadcast_receipt_unconfirmed' && body.code !== 'CHANNEL_ATTACHED' &&
+			(body.retryable === undefined || body.retryable === true) &&
+			(body.deferred === undefined || body.deferred === false) && body.data === undefined) {
+			// Only an explicit refusal before dispatch can reopen this exact target.
+			// Rotate the local generation so a queued confirmation cannot replay.
+			next.attachmentGeneration = randomUUID();
+			next.channelAttachStatus = 'none';
+			next.channelAttachLastErrorCode = 'attach_channel_pre_dispatch';
+			next.message = next.error = `Showrunner did not dispatch. Select ${next.channelName} and confirm again.`;
+		} else {
+			if (res.status === 401 && currentSession()) markDesktopSessionNeedsReconnect(session.email, session.plane);
+			throw Object.assign(new Error(ATTACH_HOLD), {
+				status: res.ok ? 502 : res.status, code: 'attach_channel_unconfirmed',
+				...(res.status === 401 ? { needsReconnect: true } : {})
+			});
+		}
+		const saved = await this.persistRecordIfUnchanged(outDir, JSON.stringify(held), next);
+		if (!saved.persisted) {
+			throw Object.assign(new Error('The local receipt changed. Inspect the original operation in Showrunner.'), {
+				status: 409, code: saved.latest ? 'showrunner_wheel_record_replaced' : 'showrunner_wheel_record_deleted',
+				...(next.broadcastDid ? { broadcastDid: next.broadcastDid } : {})
+			});
+		}
+		if (next.error) {
+			throw Object.assign(new Error(next.error), { status: res.status, code: next.channelAttachLastErrorCode });
+		}
+		return next;
 	}
 
 	async startPublish(params: StartWheelPublishParams): Promise<CompilationBroadcastRecord> {
 		const key = this.jobKey(params.outDir, params.compId);
+		if (this.attachLocks.has(key)) throw attachmentConflict();
 		const inFlightStart = this.startingJobs.get(key);
 		if (inFlightStart) {
 			return inFlightStart;
@@ -1893,6 +1355,10 @@ class ShowrunnerWheelPublishManager {
 
 		const now = new Date().toISOString();
 		const prior = readBroadcastStateFile(params.outDir, true)[params.compId];
+		if (prior && (protectsAttachment(prior) ||
+			(prior.attachmentGeneration && existsSync(dispatchMarker(params.outDir, prior.attachmentGeneration))))) {
+			throw attachmentConflict('Inspect the existing channel operation before replacing this wheel.');
+		}
 		const normalizedResolvedBaseUrl = normalizeShowrunnerBaseUrl(resolved.baseUrl);
 		const sameTenantPrior =
 			Boolean(prior) &&
@@ -1904,7 +1370,7 @@ class ShowrunnerWheelPublishManager {
 		const canReusePlaylist = Boolean(samePlan && prior.playlistId && !needsReconciliation);
 
 		// New playlists request approval. Only a live tenant binding can authorize it.
-		// A registered wheel can also be resumed by a Showrunner operator.
+		// The same operator can resume the original playlist with the Showrunner role.
 		// The standalone MCP process cannot load SvelteKit environment modules at startup.
 		const { fetchShowrunnerBinding } = await import('./showrunner-binding');
 		const access = await fetchShowrunnerBinding({
@@ -1921,12 +1387,19 @@ class ShowrunnerWheelPublishManager {
 		const actor = access.binding;
 		if (
 			actor.email.trim().toLowerCase() !== resolved.session.email.trim().toLowerCase() ||
-			!areWebvhDidsEquivalent(actor.did, resolved.showrunnerDid) ||
-			!areWebvhDidsEquivalent(actor.siteDid, resolved.siteDid)
+			!resolved.session.siteDid?.trim() || actor.did !== resolved.showrunnerDid || actor.siteDid !== resolved.siteDid ||
+			!didMatchesPlane(actor.did, resolved.session.plane) || !didMatchesPlane(actor.siteDid, resolved.session.plane)
 		) {
 			throw Object.assign(new Error('Reconnect to the Showrunner account and site used for this wheel.'), {
 				status: 409, code: SHOWRUNNER_SESSION_MISMATCH_CODE, needsReconnect: true
 			});
+		}
+		const scope = sessionScope(resolved.session);
+		const actorId = actorKey(actor);
+		if (prior?.playlistId && !needsReconciliation &&
+			(!sameTenantPrior || prior.compId !== params.compId ||
+				prior.attachmentScope !== scope || prior.attachmentActor !== actorId)) {
+			throw attachmentConflict(ACCOUNT_MISMATCH);
 		}
 		const canResume = canReusePlaylist && Boolean(prior?.playlistDid);
 		if (
@@ -1963,8 +1436,11 @@ class ShowrunnerWheelPublishManager {
 			hlsPercent: null,
 			hlsStageLabel: null,
 			hlsEtaLabel: null,
-			channelId: params.channelId ?? (sameTenantPrior ? prior?.channelId : null) ?? null,
-			channelName: params.channelName ?? (sameTenantPrior ? prior?.channelName : null) ?? null,
+			channelId: params.publishToBroadcaster === true ? params.channelId?.trim() || null : null,
+			channelName: params.publishToBroadcaster === true ? params.channelName ?? null : null,
+			attachmentScope: canReusePlaylist ? prior.attachmentScope : scope,
+			attachmentActor: canReusePlaylist ? prior.attachmentActor : actorId,
+			attachmentGeneration: randomUUID(),
 			channelAttachStatus: 'none',
 			showrunnerBaseUrl: resolved.baseUrl,
 			startedAt: now,
@@ -1977,8 +1453,17 @@ class ShowrunnerWheelPublishManager {
 			showrunnerDid: actor.did.trim(),
 			siteDid: actor.siteDid.trim()
 		};
+		const activeSession = readStoredDesktopSession();
+		if (!activeSession || activeSession.accessToken !== resolved.session.accessToken ||
+			sessionScope(activeSession) !== scope ||
+			normalizeShowrunnerBaseUrl(activeSession.showrunnerBaseUrl) !== normalizedResolvedBaseUrl) {
+			throw attachmentConflict(ACCOUNT_MISMATCH);
+		}
+		if ((prior?.attachmentGeneration && existsSync(dispatchMarker(params.outDir, prior.attachmentGeneration))) ||
+			!(await this.persistRecordIfUnchanged(params.outDir, JSON.stringify(prior), record)).persisted) {
+			throw attachmentConflict();
+		}
 		this.activeJobs.set(jobKey, record);
-		await this.persistRecord(params.outDir, record);
 
 		void this.runPublishPipeline(record, params, activeResolved, fetchFn);
 		return structuredClone(record);
@@ -2595,78 +2080,18 @@ class ShowrunnerWheelPublishManager {
 				throw new Error('Showrunner could not encode this wheel. Check the HLS source before attaching a channel.');
 			}
 			const linkReady = linkedHlsStatus === 'ready' && linked.publicationReadiness?.ready !== false;
-			const linkReadyWithoutAttach = linkReady && params.publishToBroadcaster === false;
 			await touch({
-				phase: linkReadyWithoutAttach ? 'ready_for_broadcast' : 'encoding_hls',
-				percent: linkReadyWithoutAttach ? 100 : 92,
+				phase: linkReady ? 'ready_for_broadcast' : 'encoding_hls',
+				percent: linkReady ? 100 : 92,
 				hlsStatus: linkedHlsStatus,
 				hlsPercent: linkedHlsStatus === 'ready' ? 100 : 0,
 				hlsStageLabel: linkedHlsStatus === 'ready' ? 'Complete' : 'Queued for HLS encoding',
-				message: linkReadyWithoutAttach
-					? 'HLS encoding complete. Ready to attach to a broadcast channel.'
-					: 'Wheel uploaded & linked. HLS broadcast encoding started…',
-				...(linkReadyWithoutAttach ? { completedAt: record.completedAt ?? new Date().toISOString() } : {})
+				message: linkReady
+					? 'HLS ready. Select a channel and confirm attachment.'
+					: 'Wheel uploaded & linked. HLS broadcast encoding started…'
 			});
 			if (!linkReady) {
 				this.ensureHlsWatcher(params.outDir, fetchFn);
-			}
-
-			// ── Stage 6: Attach to Broadcast Channel (deferred publish intent if HLS still encoding) ──
-			if (params.publishToBroadcaster !== false) {
-				let targetChannelId = params.channelId ?? record.channelId ?? null;
-				let targetChannelName = params.channelName ?? record.channelName ?? null;
-				if (!targetChannelId) {
-					await refreshSession(false);
-					const ch = await fetchBroadcastChannels(fetchFn);
-					const chBaseUrl = normalizeShowrunnerBaseUrl(ch.showrunnerBaseUrl);
-					if (ch.ok && (!pinnedBaseUrl || !chBaseUrl || chBaseUrl !== pinnedBaseUrl)) {
-						throw new Error(
-							buildSessionMismatchMessage(
-								pinnedBaseUrl,
-								chBaseUrl ?? '(disconnected)',
-								'resolve broadcaster channels'
-							)
-						);
-					}
-					targetChannelId = ch.defaultChannelId ?? ch.channels[0]?.id ?? null;
-					targetChannelName =
-						ch.channels.find((c) => c.id === targetChannelId)?.name ?? targetChannelName;
-				}
-				if (targetChannelId && !linkReady) {
-					// Save the selected channel locally. The watcher makes the first attachment
-					// only after a fresh, unblocked ready response for this playlist.
-					await touch({
-						channelId: targetChannelId,
-						channelName: targetChannelName,
-						attachmentScope: pinnedScope,
-						channelAttachStatus: 'deferred_pending_hls',
-						message: 'Waiting for the HLS package before adding the show to the selected channel.'
-					});
-				} else if (targetChannelId) {
-					await touch({
-						attachmentScope: pinnedScope,
-						phase: 'attaching_channel',
-						percent: 96,
-						channelId: targetChannelId,
-						channelName: targetChannelName,
-						message: `Attaching to broadcaster channel (${targetChannelName || targetChannelId})…`
-					});
-					await this.attachChannel({
-						outDir: params.outDir,
-						compId: params.compId,
-						channelId: targetChannelId,
-						channelName: targetChannelName,
-						fetchFn
-					});
-				} else if (linkReady) {
-					await touch({
-						phase: 'ready_for_broadcast',
-						percent: 100,
-						completedAt: record.completedAt ?? new Date().toISOString(),
-						message:
-							'HLS encoding complete. No default channel was available — select a channel to attach.'
-					});
-				}
 			}
 
 			logger.info('showrunner_wheel_publish_submitted', {

@@ -163,11 +163,6 @@ if [ -d "${DESKTOP_DIR}/${APP_NAME}" ]; then
 else
 	cp "${DESKTOP_DIR}/${APP_NAME}" "${STAGE}/bin/${APP_NAME}"
 fi
-if [ "${ARCH}" = "aarch64" ]; then
-	node "${REPO_DIR}/scripts/verify-linux-arm64.mjs" --portable "${STAGE}/bin" || \
-		refuse "ms_linux_arm64_layout" "ARM64 bundle failed load layout verification" \
-			"rebuild with a compatible Deno toolchain and test native launch on 4 and 16 KiB systems"
-fi
 # Remove any stray Deno-generated desktop entry from bin/ so only our canonical
 # XDG entry is shipped.
 rm -f "${STAGE}/bin"/com.deno.desktop.*.desktop
@@ -175,6 +170,11 @@ chmod 755 "${STAGE}/bin/${APP_NAME}"
 
 cp -a "${RUNTIME_SRC}" "${STAGE}/StudioRuntime"
 node "${REPO_DIR}/scripts/stage-portable-node.mjs" "${STAGE}/StudioRuntime/node"
+if [ "${ARCH}" = "aarch64" ]; then
+	node "${REPO_DIR}/scripts/verify-linux-arm64.mjs" --portable "${STAGE}/bin" "${STAGE}/StudioRuntime" || \
+		refuse "ms_linux_arm64_layout" "ARM64 bundle failed load layout verification" \
+			"rebuild with a compatible Deno toolchain and test native launch on 4 and 16 KiB systems"
+fi
 
 for doc in LICENSE NOTICE README.md; do
 	if [ -f "${REPO_DIR}/${doc}" ]; then

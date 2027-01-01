@@ -4,8 +4,8 @@
 // A desktop shell can compile successfully on a 4 KiB builder yet fail to load
 // on a 16 KiB machine. Inspect the generated files without executing them.
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { closeSync, lstatSync, openSync, readFileSync, readdirSync, readSync } from 'node:fs';
+import { join, relative } from 'node:path';
 
 const launcher = 'Showrunner-MediaStudio';
 
@@ -79,8 +79,62 @@ function checkPages(segments, page) {
 	}
 }
 
+/** @param {string} path @param {bigint[]} pages */
+function checkFile(path, pages) {
+	const segments = loadSegments(readFileSync(path));
+	for (const page of pages) checkPages(segments, page);
+}
+
+/** @param {string} path */
+function isElf(path) {
+	const bytes = Buffer.alloc(4);
+	const fd = openSync(path, 'r');
+	try {
+		return readSync(fd, bytes, 0, 4, 0) === 4 && bytes.readUInt32BE() === 0x7f454c46;
+	} finally {
+		closeSync(fd);
+	}
+}
+
+// Runtime assembly dereferences links. Check the exact staged Node, native addons
+// and versioned libraries without starting them, including ELF files without suffixes.
+/** @param {string} runtime @param {bigint[]} pages */
+function checkRuntime(runtime, pages) {
+	if (!lstatSync(runtime).isDirectory()) throw new Error('expected a staged runtime directory');
+	const node = join(runtime, 'node');
+	const binary = lstatSync(node);
+	if (!binary.isFile() || !(binary.mode & 0o111)) {
+		throw new Error('missing executable runtime node');
+	}
+	let checked = 0;
+	/** @param {string} folder */
+	function visit(folder) {
+		for (const item of readdirSync(folder, { withFileTypes: true })) {
+			const path = join(folder, item.name);
+			if (item.isDirectory()) {
+				visit(path);
+				continue;
+			}
+			if (!item.isFile()) throw new Error('unexpected runtime link or special file');
+			if (path !== node && !/\.(?:node$|so(?:\.|$))/.test(item.name) && !isElf(path)) continue;
+			try {
+				checkFile(path, pages);
+			} catch (error) {
+				throw new Error(
+					relative(runtime, path) + ': ' + (error instanceof Error ? error.message : String(error)),
+					{ cause: error }
+				);
+			}
+			checked++;
+		}
+	}
+	visit(runtime);
+	console.log('Runtime load layouts passed: ' + checked + ' ELF files');
+}
+
 try {
-	const [, , mode, directory] = process.argv;
+	const [, , mode, directory, runtime] = process.argv;
+	if (process.argv.length > 5 || runtime === '') throw new Error('invalid runtime directory');
 	if (!directory || !['--portable', '--host'].includes(mode)) {
 		throw new Error('expected --portable or --host and a compiled desktop bundle directory');
 	}
@@ -92,10 +146,10 @@ try {
 		throw new Error('unknown Linux ARM64 page size');
 	}
 	for (const name of [launcher, launcher + '.so']) {
-		const segments = loadSegments(readFileSync(join(directory, name)));
-		for (const page of pages) checkPages(segments, page);
+		checkFile(join(directory, name), pages);
 		console.log(name + ' load layout passed for page sizes ' + pages.join(', '));
 	}
+	if (runtime !== undefined) checkRuntime(runtime, pages);
 } catch (error) {
 	console.error('ms_linux_arm64_layout:', error instanceof Error ? error.message : String(error));
 	process.exitCode = 3;
