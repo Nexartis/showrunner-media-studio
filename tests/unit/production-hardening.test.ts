@@ -363,7 +363,7 @@ describe('Production hardening & latency optimizations', () => {
 		expect(sanitizeSmbUrl('smb://nas.local/Share\u0000null')).toBeNull();
 	});
 
-	it('reconciles 502 / unconfirmed channel attach via read-only /airings and supports non-blocking status polls', async () => {
+	it('keeps unconfirmed legacy attachments on hold through non-blocking status polls', async () => {
 		const outDir = join(workDir, 'broadcast-reconcile');
 		mkdirSync(outDir, { recursive: true });
 		const sessionPath = join(workDir, 'desktop-session.json');
@@ -466,19 +466,15 @@ describe('Production hardening & latency optimizations', () => {
 		};
 
 		const mgr = getShowrunnerWheelPublishManager();
-		const reconciled = await mgr.attachChannel({
-			outDir,
-			compId: 'comp-67',
-			channelId,
-			channelName: 'The AI Music and Video Channel',
-			fetchFn: mockFetch
+		await expect(mgr.attachChannel({
+			outDir, compId: 'comp-67', channelId, fetchFn: mockFetch
+		})).rejects.toMatchObject({ code: 'attach_channel_unconfirmed' });
+		const status = await mgr.getStatus(outDir, 'comp-67', {
+			fetchFn: mockFetch, pollRemoteHls: true, nonBlockingPoll: true
 		});
-
-		expect(airingsCalls).toBe(1);
-		expect(reconciled.phase).toBe('published_to_broadcaster');
-		expect(reconciled.channelAttachStatus).toBe('published');
-		expect(reconciled.broadcastDid).toBe(broadcastDid);
-		expect(reconciled.error).toBeNull();
+		expect(airingsCalls).toBe(0);
+		expect(status['comp-67']?.channelAttachStatus).toBe('failed');
+		expect(status['comp-67']?.broadcastDid).toBeUndefined();
 	});
 
 	it('pauses queued downloads when foregroundDeferred is set and resumes when cleared', () => {
@@ -501,7 +497,7 @@ describe('Production hardening & latency optimizations', () => {
 		expect(await workingStorageAvailableCached(6_000)).toBe(true);
 	});
 
-	it('confirms healed playlistDid in 200 OK add-to-channel replies and reconciles retryable attach failures in background', async () => {
+	it('rejects missing legacy consent and never promotes a sibling using airing records', async () => {
 		const outDir = join(workDir, 'broadcast-healed-did');
 		mkdirSync(outDir, { recursive: true });
 		const sessionPath = join(workDir, 'desktop-session.json');
@@ -643,27 +639,15 @@ describe('Production hardening & latency optimizations', () => {
 		};
 
 		const mgr = getShowrunnerWheelPublishManager();
-		const attached = await mgr.attachChannel({
-			outDir,
-			compId: 'comp-70',
-			channelId,
-			channelName: 'The AI Music and Video Channel',
-			fetchFn: mockFetch
-		});
-		expect(attached.phase).toBe('published_to_broadcaster');
-		expect(attached.channelAttachStatus).toBe('published');
-		expect(attached.broadcastDid).toBe(broadcastDid);
-		expect(addPostCalls).toBe(1);
-
-		// Background poll reconciles comp-71 via read-only /airings WITHOUT posting add-to-channel!
+		await expect(mgr.attachChannel({
+			outDir, compId: 'comp-70', channelId, fetchFn: mockFetch
+		})).rejects.toMatchObject({ code: 'attach_channel_unconfirmed' });
 		const status = await mgr.getStatus(outDir, 'comp-71', {
-			pollRemoteHls: true,
-			fetchFn: mockFetch
+			pollRemoteHls: true, fetchFn: mockFetch
 		});
-		expect(addPostCalls).toBe(1);
-		expect(status['comp-71']?.phase).toBe('published_to_broadcaster');
-		expect(status['comp-71']?.channelAttachStatus).toBe('published');
-		expect(status['comp-71']?.broadcastDid).toBe(broadcastDid);
+		expect(addPostCalls).toBe(0);
+		expect(status['comp-71']?.channelAttachStatus).toBe('failed');
+		expect(status['comp-71']?.broadcastDid).toBeUndefined();
 	});
 
 	it('enforces media containment on /station-assets/admit and rejects out-of-boundary, symlink-escape, forbidden, and relative paths', async () => {

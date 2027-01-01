@@ -82,9 +82,30 @@ describe('OAEI 2.0 & Agent OS Overhaul contracts', () => {
 		expect(refineReq).not.toContain('challengersPerRound');
 	});
 
-	it('enforces operator_confirm on destructive/high-impact actions and keeps ready-to-schedule wheel pipeline codrive_safe', async () => {
+	it('refuses agent attachment, inline publication and implicit branded sync paths', async () => {
+		const hub = new AgentOsSessionHub(makeDbPath());
+		try {
+			hub.setDrivingMode('codrive');
+			for (const [name, args] of [
+				['master_broadcast_publish', { compId: 'comp-01', action: 'attach_channel', channelId: 'chosen' }],
+				['master_broadcast_publish', { compId: 'comp-01', publishToBroadcaster: true }],
+				['master_start_render', { comps: ['comp-01'], autoPublish: true }],
+				['master_prepare_delivery_package', { compId: 'comp-01', syncBrandedLibrary: true }]
+			] as const) {
+				const res = await invokeStudioAction(name, args, {
+					hub, agentId: 'test-agent', agentLabel: 'Test Agent', transport: 'http-mcp', runtimeEnv: {}
+				});
+				expect(res).toMatchObject({ ok: false, error: { code: 'invalid_request' } });
+			}
+		} finally {
+			hub.close();
+		}
+	});
+
+	it('enforces operator_confirm on destructive/high-impact actions including uploads to Showrunner', async () => {
 		const registry = getStudioActionRegistry();
 		const mustConfirm = [
+			'master_broadcast_publish',
 			'branding_start_rebrand',
 			'branding_upload_to_showrunner',
 			'compiler_delete_compilation',
@@ -101,11 +122,10 @@ describe('OAEI 2.0 & Agent OS Overhaul contracts', () => {
 			expect(tool, `missing ${name}`).toBeDefined();
 			expect(tool?.authorityTier, `${name} must be operator_confirm`).toBe('operator_confirm');
 		}
-		// Rendering, staging, and publishing a wheel makes it ready to schedule without airing it.
+		// Local rendering and staging do not grant authority to attach a channel.
 		for (const name of [
 			'master_start_render',
-			'master_prepare_delivery_package',
-			'master_broadcast_publish'
+			'master_prepare_delivery_package'
 		]) {
 			const tool = registry.get(name);
 			expect(tool, `missing ${name}`).toBeDefined();

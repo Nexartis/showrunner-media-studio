@@ -4993,7 +4993,7 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 				const labels = await Promise.all(args.comps.map((id) => formatCompDisplayLabel(ctx, id)));
 				return {
 					title: `Start ${args.purpose === 'review' ? 'Review' : 'Broadcast'} Render`,
-					question: `Start FFmpeg render${args.audio ? ' + audio mastering' : ''}${args.video ? ' + video re-encode' : ''}${args.autoPublish ? ' + auto-publish' : ''} for ${labels.join(', ')}?`
+					question: `Start FFmpeg render${args.audio ? ' + audio mastering' : ''}${args.video ? ' + video re-encode' : ''} for ${labels.join(', ')}?`
 				};
 			},
 			schema: z
@@ -5003,9 +5003,7 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 					audio: z.boolean().optional().default(true),
 					video: z.boolean().optional().default(false),
 					target: z.enum(['broadcast', 'publication']).optional().default('broadcast'),
-					autoPublish: z.boolean().optional().default(false),
-					channelId: z.string().max(160).optional(),
-					channelName: z.string().max(160).optional()
+					autoPublish: z.literal(false).default(false)
 				})
 				.strict(),
 			async execute(args, ctx) {
@@ -5039,9 +5037,7 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 							audio: args.audio,
 							video: args.video,
 							target: args.target,
-							autoPublish: args.autoPublish,
-							...(args.channelId ? { channelId: args.channelId } : {}),
-							...(args.channelName ? { channelName: args.channelName } : {})
+							autoPublish: false
 						})
 					});
 				let data: Record<string, any>;
@@ -5081,7 +5077,7 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 			name: 'master_prepare_delivery_package',
 			family: 'master',
 			description:
-				'Build the verified broadcast delivery package (playlist CSV, cues, custody manifest, and optional Showrunner branded library sync) for a mastered compilation. Non-destructive; runs directly in Co-Drive and Autopilot modes.',
+				'Build the verified broadcast delivery package (playlist CSV, cues and custody manifest) for a mastered compilation. Non-destructive; runs directly in Co-Drive and Autopilot modes.',
 			authorityTier: 'codrive_safe',
 			timeoutMs: 600_000,
 			drivesUi: true,
@@ -5094,13 +5090,13 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 				const label = await formatCompDisplayLabel(ctx, args.compId);
 				return {
 					title: `Prepare Delivery Package — ${label}`,
-					question: `Prepare the broadcast delivery package for ${label}${args.syncBrandedLibrary ? ' and sync approved branded clips to Showrunner' : ''}?`
+					question: `Prepare the broadcast delivery package for ${label}?`
 				};
 			},
 			schema: z
 				.object({
 					compId: z.string().regex(/^comp-\d{2}$/u),
-					syncBrandedLibrary: z.boolean().optional().default(true)
+					syncBrandedLibrary: z.literal(false).default(false)
 				})
 				.strict(),
 			async execute(args, ctx) {
@@ -5272,80 +5268,49 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 			name: 'master_broadcast_publish',
 			family: 'master',
 			description:
-				'Upload a mastered compilation wheel to Showrunner, trigger HLS encoding & ready-to-schedule broadcaster registration (`publish`), or attach an already-published wheel to a broadcaster channel (`attach_channel`). Wheels do not air until scheduled by an operator; runs directly in Co-Drive and Autopilot modes.',
-			authorityTier: 'codrive_safe',
+				'Upload a mastered compilation to Showrunner for HLS encoding. Confirm channel attachment separately in Studio.',
+			authorityTier: 'operator_confirm',
 			timeoutMs: 600_000,
 			drivesUi: true,
 			spotlightTarget: (args) => ({
 				target: 'station-master',
 				itemId: args.compId,
-				caption:
-					args.action === 'attach_channel'
-						? `Attaching ${args.compId} to channel`
-						: `Publishing ${args.compId} to broadcast`
+				caption: `Uploading ${args.compId} to Showrunner`
 			}),
 			approvalPrompt: async (args, ctx) => {
 				const label = await formatCompDisplayLabel(ctx, args.compId);
 				return {
-					title:
-						args.action === 'attach_channel'
-							? `Attach ${label} to Channel`
-							: `Publish ${label} to Broadcast`,
-					question:
-						args.action === 'attach_channel'
-							? `Attach published wheel ${label} to broadcaster channel ${args.channelName || args.channelId || '(unspecified)'}?`
-							: `Upload mastered wheel ${label} to Showrunner, encode HLS${args.publishToBroadcaster ? `, and publish to broadcaster${args.channelName ? ` (${args.channelName})` : ''}` : ''}?`
+					title: `Upload ${label} to Showrunner`,
+					question: `Upload mastered wheel ${label} and encode HLS? Choose a channel separately in Studio.`
 				};
 			},
 			schema: z
 				.object({
-					action: z.enum(['publish', 'attach_channel']).default('publish'),
+					action: z.literal('publish').default('publish'),
 					compId: z.string().regex(/^comp-\d{2}$/u),
-					channelId: z.string().max(160).optional(),
-					channelName: z.string().max(160).optional(),
 					description: z.string().max(1000).optional(),
-					publishToBroadcaster: z.boolean().optional().default(true),
-					syncBrandedLibrary: z.boolean().optional().default(true)
+					publishToBroadcaster: z.literal(false).default(false),
+					syncBrandedLibrary: z.literal(false).default(false)
 				})
 				.strict(),
 			async execute(args, ctx) {
-				let data: Record<string, any>;
-				let layer1: string;
-				if (args.action === 'attach_channel') {
-					if (!args.channelId?.trim()) {
-						throw new Error('channelId is required when action is "attach_channel".');
-					}
-					data = await callCompilerEngine(ctx, 'broadcast/attach-channel', {
-						method: 'POST',
-						body: JSON.stringify({
-							compId: args.compId,
-							channelId: args.channelId.trim(),
-							...(args.channelName ? { channelName: args.channelName } : {})
-						})
-					});
-					layer1 = `Attached ${args.compId} to channel ${args.channelName || args.channelId}.`;
-				} else {
-					const [state, plan] = await Promise.all([
-						callCompilerEngine<{ revision: number }>(ctx, 'state'),
-						callCompilerEngine<{ comps?: Array<Record<string, any>> }>(ctx, 'plan')
-					]);
-					const planEntry = (plan.comps ?? []).find((p) => p.compId === args.compId);
-					const expectedDigest = planEntry?.plan?.digest;
-					data = await callCompilerEngine(ctx, 'broadcast/publish', {
-						method: 'POST',
-						body: JSON.stringify({
-							compId: args.compId,
-							revision: state.revision,
-							...(typeof expectedDigest === 'string' ? { expectedDigest } : {}),
-							...(args.description ? { description: args.description } : {}),
-							...(args.channelId ? { channelId: args.channelId } : {}),
-							...(args.channelName ? { channelName: args.channelName } : {}),
-							publishToBroadcaster: args.publishToBroadcaster,
-							syncBrandedLibrary: args.syncBrandedLibrary
-						})
-					});
-					layer1 = `Started broadcast publish pipeline for ${args.compId} (phase=${data.record?.phase ?? 'started'}).`;
-				}
+				const [state, plan] = await Promise.all([
+					callCompilerEngine<{ revision: number }>(ctx, 'state'),
+					callCompilerEngine<{ comps?: Array<Record<string, any>> }>(ctx, 'plan')
+				]);
+				const expectedDigest = plan.comps?.find(p => p.compId === args.compId)?.plan?.digest;
+				const data = await callCompilerEngine(ctx, 'broadcast/publish', {
+					method: 'POST',
+					body: JSON.stringify({
+						compId: args.compId,
+						revision: state.revision,
+						expectedDigest,
+						description: args.description,
+						publishToBroadcaster: false,
+						syncBrandedLibrary: false
+					})
+				});
+				const layer1 = `Started Showrunner upload for ${args.compId}. Confirm a channel in Studio once HLS is ready.`;
 				ctx.hub.dispatchUiCommand({
 					agentId: ctx.agentId,
 					agentLabel: ctx.agentLabel,
