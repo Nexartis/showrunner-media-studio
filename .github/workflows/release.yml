@@ -8,7 +8,19 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag to publish (e.g. v1.0.0); leave blank to run artifact build without publishing'
+        description: 'Release tag to promote (e.g. v1.3.2); leave ALL promotion inputs blank to stage immutable signed artifacts without publishing'
+        required: false
+        type: string
+      staging_run_id:
+        description: 'Pinned immutable staging workflow run ID to promote (required with tag; never rebuilds on promotion)'
+        required: false
+        type: string
+      expected_linux_arm64_sha256:
+        description: 'Required 64-hex SHA-256 of the qualified Linux ARM64 tarball from staging_run_id'
+        required: false
+        type: string
+      expected_linux_x64_sha256:
+        description: 'Required 64-hex SHA-256 of the qualified Linux x64 tarball from staging_run_id'
         required: false
         type: string
 
@@ -23,6 +35,7 @@ jobs:
   verify:
     name: Pre-Release Validation & Compliance
     outputs:
+      mode: ${{ steps.plan.outputs.mode }}
       defer_macos: ${{ steps.plan.outputs.defer_macos }}
     runs-on: ubuntu-latest
     permissions:
@@ -44,11 +57,59 @@ jobs:
       - name: Install FFmpeg
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
 
-      - name: Resolve desktop release platforms
+      - name: Resolve release mode, baseline gate, and desktop platforms
         id: plan
         env:
+          EVENT_NAME: ${{ github.event_name }}
+          CURRENT_RUN_ID: ${{ github.run_id }}
+          INPUT_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || '' }}
+          INPUT_STAGING_RUN_ID: ${{ github.event_name == 'workflow_dispatch' && inputs.staging_run_id || '' }}
+          INPUT_ARM64_SHA256: ${{ github.event_name == 'workflow_dispatch' && inputs.expected_linux_arm64_sha256 || '' }}
+          INPUT_X64_SHA256: ${{ github.event_name == 'workflow_dispatch' && inputs.expected_linux_x64_sha256 || '' }}
           HAS_APPLE_SIGNING: ${{ secrets.APPLE_SIGNING_IDENTITY != '' && secrets.APPLE_NOTARY_PROFILE != '' }}
         run: |
+          set -euo pipefail
+          PKG_VER="$(node -p "require('./package.json').version")"
+
+          # Refuse any staging or promotion at or below protected v1.3.1 baseline.
+          PKG_VER="${PKG_VER}" node --input-type=module -e "
+            import { BASELINE_PROTECTED_VERSION, compareSemver } from './scripts/verify-linux-staging.mjs';
+            const ver = process.env.PKG_VER ?? '';
+            if (compareSemver(ver, BASELINE_PROTECTED_VERSION) <= 0) {
+              console.error('Error: package.json version ' + ver + ' must be strictly greater than protected baseline ' + BASELINE_PROTECTED_VERSION);
+              process.exit(1);
+            }
+          "
+
+          # Determine immutable staging vs promotion mode (fail closed on partial promotion inputs).
+          if [[ "${EVENT_NAME}" == "workflow_dispatch" && ( -n "${INPUT_TAG}" || -n "${INPUT_STAGING_RUN_ID}" || -n "${INPUT_ARM64_SHA256}" || -n "${INPUT_X64_SHA256}" ) ]]; then
+            if [[ -z "${INPUT_TAG}" || -z "${INPUT_STAGING_RUN_ID}" || -z "${INPUT_ARM64_SHA256}" || -z "${INPUT_X64_SHA256}" ]]; then
+              echo "Error: Promotion dispatch requires ALL FOUR inputs: tag, staging_run_id, expected_linux_arm64_sha256, and expected_linux_x64_sha256." >&2
+              exit 1
+            fi
+            if [[ "${INPUT_TAG}" != "v${PKG_VER}" ]]; then
+              echo "Error: Promotion tag ${INPUT_TAG} does not match package.json version (${PKG_VER})." >&2
+              exit 1
+            fi
+            if [[ ! "${INPUT_STAGING_RUN_ID}" =~ ^[1-9][0-9]*$ ]]; then
+              echo "Error: staging_run_id must be a positive integer workflow run ID." >&2
+              exit 1
+            fi
+            if [[ "${INPUT_STAGING_RUN_ID}" == "${CURRENT_RUN_ID}" ]]; then
+              echo "Error: staging_run_id cannot reference the current promotion run." >&2
+              exit 1
+            fi
+            ARM64_NORM="$(printf '%s' "${INPUT_ARM64_SHA256}" | tr '[:upper:]' '[:lower:]')"
+            X64_NORM="$(printf '%s' "${INPUT_X64_SHA256}" | tr '[:upper:]' '[:lower:]')"
+            if [[ ! "${ARM64_NORM}" =~ ^[0-9a-f]{64}$ || ! "${X64_NORM}" =~ ^[0-9a-f]{64}$ ]]; then
+              echo "Error: expected_linux_arm64_sha256 and expected_linux_x64_sha256 must both be 64-character hex SHA-256 digests." >&2
+              exit 1
+            fi
+            echo "mode=promote" >> "$GITHUB_OUTPUT"
+          else
+            echo "mode=stage" >> "$GITHUB_OUTPUT"
+          fi
+
           # Build signed & notarized macOS DMG automatically whenever Apple Developer ID
           # credentials are configured in repository secrets; otherwise defer macOS DMG
           # cleanly so Source ZIP, Linux (x64/arm64), and Windows (x64) ship without blocking.
@@ -58,10 +119,10 @@ jobs:
             echo "defer_macos=true" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Verify release tag matches package.json version
-        if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.tag != '')
+      - name: Verify pushed release tag matches package.json version
+        if: startsWith(github.ref, 'refs/tags/v')
         env:
-          RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+          RELEASE_TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
           TAG_VER="${RELEASE_TAG#v}"
@@ -96,6 +157,7 @@ jobs:
   source-zip:
     name: Source Archive (.zip)
     needs: [verify]
+    if: needs.verify.outputs.mode == 'stage'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -127,11 +189,13 @@ jobs:
             dist/showrunner-media-studio-*-source.zip.sha256
             dist/showrunner-media-studio-source.zip
             dist/showrunner-media-studio-source.zip.sha256
+          retention-days: 30
           if-no-files-found: error
 
   linux-bundle:
     name: Linux / Omarchy Bundle (${{ matrix.arch }})
     needs: [verify]
+    if: needs.verify.outputs.mode == 'stage'
     runs-on: ${{ matrix.runner }}
     permissions:
       contents: read
@@ -236,10 +300,172 @@ jobs:
             dist/linux/showrunner-media-studio-*-linux-${{ matrix.arch }}.tar.gz.sha256
             dist/linux/showrunner-media-studio-linux-${{ matrix.arch }}.tar.gz
             dist/linux/showrunner-media-studio-linux-${{ matrix.arch }}.tar.gz.sha256
+          retention-days: 30
+          if-no-files-found: error
+
+  stage-linux-release:
+    name: Stage Linux Signing & Provenance
+    needs: [verify, linux-bundle]
+    if: needs.verify.outputs.mode == 'stage'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+
+      - name: Download built Linux bundle artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: release-linux-*
+          path: staged-linux
+          merge-multiple: true
+
+      - name: Sign exact Linux bytes, write manifest, and verify against trusted public key
+        env:
+          SOURCE_SHA: ${{ github.sha }}
+          STAGING_RUN_ID: ${{ github.run_id }}
+          LINUX_GPG_PRIVATE_KEY: ${{ secrets.LINUX_GPG_PRIVATE_KEY }}
+          LINUX_GPG_PASSPHRASE: ${{ secrets.LINUX_GPG_PASSPHRASE }}
+          LINUX_GPG_KEY_ID: ${{ secrets.LINUX_GPG_KEY_ID || vars.LINUX_GPG_KEY_ID }}
+          LINUX_GPG_PUBLIC_KEY: ${{ secrets.LINUX_GPG_PUBLIC_KEY || vars.LINUX_GPG_PUBLIC_KEY }}
+          LINUX_MINISIGN_SECRET_KEY: ${{ secrets.LINUX_MINISIGN_SECRET_KEY }}
+          LINUX_MINISIGN_PUBLIC_KEY: ${{ secrets.LINUX_MINISIGN_PUBLIC_KEY || vars.LINUX_MINISIGN_PUBLIC_KEY }}
+          LINUX_MINISIGN_PASSWORD: ${{ secrets.LINUX_MINISIGN_PASSWORD }}
+        run: |
+          set -euo pipefail
+          PKGVER="$(node -p "require('./package.json').version")"
+
+          node scripts/verify-linux-staging.mjs --write-sums staged-linux --version "${PKGVER}"
+
+          STAGE_ARM64_SHA256="$(sha256sum "staged-linux/showrunner-media-studio-linux-arm64.tar.gz" | awk '{print $1}')"
+          STAGE_X64_SHA256="$(sha256sum "staged-linux/showrunner-media-studio-linux-x64.tar.gz" | awk '{print $1}')"
+
+          SIGN_TARGETS=(
+            "staged-linux/showrunner-media-studio-${PKGVER}-linux-arm64.tar.gz"
+            "staged-linux/showrunner-media-studio-linux-arm64.tar.gz"
+            "staged-linux/showrunner-media-studio-${PKGVER}-linux-x64.tar.gz"
+            "staged-linux/showrunner-media-studio-linux-x64.tar.gz"
+            "staged-linux/SHA256SUMS.linux.txt"
+          )
+
+          SIGN_TMP="$(mktemp -d)"
+          chmod 700 "${SIGN_TMP}"
+          trap 'rm -rf "${SIGN_TMP}"' EXIT
+
+          SIGNER_KIND=""
+          SIGNER_ID=""
+          TRUST_ARGS=()
+
+          if [[ -n "${LINUX_GPG_PRIVATE_KEY}" ]]; then
+            if [[ -z "${LINUX_GPG_KEY_ID}" || -z "${LINUX_GPG_PUBLIC_KEY}" ]]; then
+              echo "Error: LINUX_GPG_PRIVATE_KEY requires both LINUX_GPG_KEY_ID and LINUX_GPG_PUBLIC_KEY." >&2
+              exit 1
+            fi
+            export GNUPGHOME="${SIGN_TMP}/gnupg-sign"
+            mkdir -p "${GNUPGHOME}"
+            chmod 700 "${GNUPGHOME}"
+            printf '%s\n' "${LINUX_GPG_PRIVATE_KEY}" | gpg --batch --import >/dev/null
+            PASS_ARGS=()
+            if [[ -n "${LINUX_GPG_PASSPHRASE}" ]]; then
+              PASS_FILE="${SIGN_TMP}/passphrase"
+              umask 077
+              printf '%s' "${LINUX_GPG_PASSPHRASE}" > "${PASS_FILE}"
+              PASS_ARGS=(--pinentry-mode loopback --passphrase-file "${PASS_FILE}")
+            fi
+            for target in "${SIGN_TARGETS[@]}"; do
+              gpg --batch --yes --armor --detach-sign --local-user "${LINUX_GPG_KEY_ID}" "${PASS_ARGS[@]}" --output "${target}.asc" "${target}"
+            done
+            unset GNUPGHOME
+            PUB_FILE="${SIGN_TMP}/trusted-gpg.pub"
+            umask 077
+            printf '%s\n' "${LINUX_GPG_PUBLIC_KEY}" > "${PUB_FILE}"
+            SIGNER_KIND="gpg"
+            SIGNER_ID="${LINUX_GPG_KEY_ID}"
+            TRUST_ARGS=(--gpg-public-key "${PUB_FILE}")
+          elif [[ -n "${LINUX_MINISIGN_SECRET_KEY}" ]]; then
+            if [[ -z "${LINUX_MINISIGN_PUBLIC_KEY}" ]]; then
+              echo "Error: LINUX_MINISIGN_SECRET_KEY requires LINUX_MINISIGN_PUBLIC_KEY." >&2
+              exit 1
+            fi
+            command -v minisign >/dev/null 2>&1 || {
+              echo "Error: LINUX_MINISIGN_SECRET_KEY is configured but minisign is not installed on the runner." >&2
+              exit 1
+            }
+            KEY_FILE="${SIGN_TMP}/minisign.key"
+            PUB_FILE="${SIGN_TMP}/trusted-minisign.pub"
+            umask 077
+            printf '%s\n' "${LINUX_MINISIGN_SECRET_KEY}" > "${KEY_FILE}"
+            printf '%s\n' "${LINUX_MINISIGN_PUBLIC_KEY}" > "${PUB_FILE}"
+            for target in "${SIGN_TARGETS[@]}"; do
+              if [[ -n "${LINUX_MINISIGN_PASSWORD}" ]]; then
+                printf '%s\n' "${LINUX_MINISIGN_PASSWORD}" | minisign -Sm "${target}" -s "${KEY_FILE}" -x "${target}.minisig"
+              else
+                minisign -Sm "${target}" -s "${KEY_FILE}" -x "${target}.minisig" < /dev/null
+              fi
+            done
+            SIGNER_KIND="minisign"
+            TRUST_ARGS=(--minisign-public-key "${PUB_FILE}")
+          else
+            echo "Error: Mandatory Linux detached signing failed — configure managed GPG (LINUX_GPG_PRIVATE_KEY + LINUX_GPG_KEY_ID + LINUX_GPG_PUBLIC_KEY) or Minisign (LINUX_MINISIGN_SECRET_KEY + LINUX_MINISIGN_PUBLIC_KEY) credentials." >&2
+            exit 1
+          fi
+
+          MANIFEST_ARGS=(
+            --write-manifest staged-linux
+            --version "${PKGVER}"
+            --source-sha "${SOURCE_SHA}"
+            --staging-run-id "${STAGING_RUN_ID}"
+            --signer-kind "${SIGNER_KIND}"
+            "${TRUST_ARGS[@]}"
+          )
+          VERIFY_ARGS=(
+            --verify staged-linux
+            --expected-version "${PKGVER}"
+            --expected-source-sha "${SOURCE_SHA}"
+            --expected-staging-run-id "${STAGING_RUN_ID}"
+            --expected-arm64-sha256 "${STAGE_ARM64_SHA256}"
+            --expected-x64-sha256 "${STAGE_X64_SHA256}"
+            "${TRUST_ARGS[@]}"
+          )
+          if [[ -n "${SIGNER_ID}" ]]; then
+            MANIFEST_ARGS+=(--signer-id "${SIGNER_ID}")
+            VERIFY_ARGS+=(--expected-signer-id "${SIGNER_ID}")
+          fi
+
+          node scripts/verify-linux-staging.mjs "${MANIFEST_ARGS[@]}"
+          node scripts/verify-linux-staging.mjs "${VERIFY_ARGS[@]}"
+
+          {
+            echo "### Immutable Linux Staging Complete (v${PKGVER})"
+            echo ""
+            echo "- \`staging_run_id\`: \`${STAGING_RUN_ID}\`"
+            echo "- \`source_sha\`: \`${SOURCE_SHA}\`"
+            echo "- \`signer_kind\`: \`${SIGNER_KIND}\`"
+            echo "- \`expected_linux_arm64_sha256\`: \`${STAGE_ARM64_SHA256}\`"
+            echo "- \`expected_linux_x64_sha256\`: \`${STAGE_X64_SHA256}\`"
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: Attest build provenance for staged Linux bundles
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v3.0.0
+        with:
+          subject-path: 'staged-linux/*'
+
+      - name: Upload staged Linux release bundle
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: staged-linux-release
+          path: staged-linux/*
+          retention-days: 30
           if-no-files-found: error
 
   macos-dmg:
-    if: needs.verify.outputs.defer_macos != 'true'
+    if: needs.verify.outputs.mode == 'stage' && needs.verify.outputs.defer_macos != 'true'
     name: macOS Apple Silicon (.dmg)
     needs: [verify]
     runs-on: macos-15
@@ -283,11 +509,13 @@ jobs:
             dist/macos/showrunner-media-studio-*-macos-arm64.dmg.sha256
             dist/macos/showrunner-media-studio-macos-arm64.dmg
             dist/macos/showrunner-media-studio-macos-arm64.dmg.sha256
+          retention-days: 30
           if-no-files-found: error
 
   windows-bundle:
     name: Windows 11 Bundle (.zip)
     needs: [verify]
+    if: needs.verify.outputs.mode == 'stage'
     runs-on: windows-latest
     permissions:
       contents: read
@@ -352,36 +580,191 @@ jobs:
             dist/windows/showrunner-media-studio-*-win32-x64.zip.sha256
             dist/windows/showrunner-media-studio-win32-x64.zip
             dist/windows/showrunner-media-studio-win32-x64.zip.sha256
+          retention-days: 30
           if-no-files-found: error
 
   publish-release:
-    name: Publish GitHub Release
-    needs: [verify, source-zip, linux-bundle, macos-dmg, windows-bundle]
+    name: Promote Immutable Staged Release
+    needs: [verify]
     if: >-
-      !cancelled() && needs.verify.result == 'success' &&
-      needs.source-zip.result == 'success' && needs.linux-bundle.result == 'success' &&
-      needs.windows-bundle.result == 'success' &&
-      (needs.macos-dmg.result == 'success' ||
-        (needs.verify.outputs.defer_macos == 'true' && needs.macos-dmg.result == 'skipped')) &&
-      (startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.tag != ''))
+      !cancelled() &&
+      needs.verify.result == 'success' &&
+      needs.verify.outputs.mode == 'promote' &&
+      github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      actions: read
       id-token: write
       attestations: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Download all release build artifacts
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+
+      - name: Verify pinned immutable staging run metadata and artifact inventory
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          STAGING_RUN_ID: ${{ inputs.staging_run_id }}
+          CURRENT_RUN_ID: ${{ github.run_id }}
+          EXPECTED_SHA: ${{ github.sha }}
+          DEFER_MACOS: ${{ needs.verify.outputs.defer_macos }}
+        run: |
+          set -euo pipefail
+          RUN_JSON="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${STAGING_RUN_ID}")"
+          ARTIFACTS_JSON="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${STAGING_RUN_ID}/artifacts?per_page=100")"
+
+          RUN_JSON="${RUN_JSON}" ARTIFACTS_JSON="${ARTIFACTS_JSON}" node --input-type=module -e "
+            const run = JSON.parse(process.env.RUN_JSON ?? '{}');
+            const artifactsPayload = JSON.parse(process.env.ARTIFACTS_JSON ?? '{}');
+            const expectedRunId = process.env.STAGING_RUN_ID;
+            const currentRunId = process.env.CURRENT_RUN_ID;
+            const expectedSha = process.env.EXPECTED_SHA;
+            const deferMacos = process.env.DEFER_MACOS === 'true';
+
+            if (String(run.id) !== expectedRunId) {
+              throw new Error('Staging run ID mismatch from GitHub API');
+            }
+            if (String(run.id) === currentRunId) {
+              throw new Error('Promotion cannot consume artifacts from the current run');
+            }
+            if (run.path !== '.github/workflows/release.yml') {
+              throw new Error('Staging run workflow path mismatch: ' + run.path);
+            }
+            if (run.status !== 'completed' || run.conclusion !== 'success') {
+              throw new Error('Staging run is not completed/success: ' + run.status + '/' + run.conclusion);
+            }
+            if (run.head_sha !== expectedSha) {
+              throw new Error('Staging run head_sha (' + run.head_sha + ') does not match promotion commit (' + expectedSha + ')');
+            }
+
+            const activeNames = new Set(
+              (artifactsPayload.artifacts ?? [])
+                .filter((a) => a && a.expired === false)
+                .map((a) => a.name)
+            );
+            for (const required of ['staged-linux-release', 'release-source-zip', 'release-windows-x64']) {
+              if (!activeNames.has(required)) {
+                throw new Error('Pinned staging run ' + expectedRunId + ' is missing unexpired artifact: ' + required);
+              }
+            }
+            if (deferMacos && activeNames.has('release-macos-arm64')) {
+              throw new Error('Pinned staging run contains macOS DMG while defer_macos=true');
+            }
+            if (!deferMacos && !activeNames.has('release-macos-arm64')) {
+              throw new Error('Pinned staging run is missing release-macos-arm64 while defer_macos=false');
+            }
+          "
+
+      - name: Download immutable staged Linux release artifacts
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
+          name: staged-linux-release
+          path: staged-linux-verify
+          run-id: ${{ inputs.staging_run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          repository: ${{ github.repository }}
+
+      - name: Download immutable source ZIP artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-source-zip
           path: release-assets
-          merge-multiple: true
+          run-id: ${{ inputs.staging_run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          repository: ${{ github.repository }}
+
+      - name: Download immutable Windows bundle artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-windows-x64
+          path: release-assets
+          run-id: ${{ inputs.staging_run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          repository: ${{ github.repository }}
+
+      - name: Download immutable macOS DMG artifacts
+        if: needs.verify.outputs.defer_macos != 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-macos-arm64
+          path: release-assets
+          run-id: ${{ inputs.staging_run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          repository: ${{ github.repository }}
+
+      - name: Verify staged Linux signatures, pinned digests, and SLSA provenance
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SOURCE_SHA: ${{ github.sha }}
+          RELEASE_TAG: ${{ inputs.tag }}
+          STAGING_RUN_ID: ${{ inputs.staging_run_id }}
+          EXPECTED_ARM64_SHA256: ${{ inputs.expected_linux_arm64_sha256 }}
+          EXPECTED_X64_SHA256: ${{ inputs.expected_linux_x64_sha256 }}
+          LINUX_GPG_KEY_ID: ${{ secrets.LINUX_GPG_KEY_ID || vars.LINUX_GPG_KEY_ID }}
+          LINUX_GPG_PUBLIC_KEY: ${{ secrets.LINUX_GPG_PUBLIC_KEY || vars.LINUX_GPG_PUBLIC_KEY }}
+          LINUX_MINISIGN_PUBLIC_KEY: ${{ secrets.LINUX_MINISIGN_PUBLIC_KEY || vars.LINUX_MINISIGN_PUBLIC_KEY }}
+        run: |
+          set -euo pipefail
+          PKGVER="${RELEASE_TAG#v}"
+          VERIFY_TMP="$(mktemp -d)"
+          chmod 700 "${VERIFY_TMP}"
+          trap 'rm -rf "${VERIFY_TMP}"' EXIT
+
+          if [[ -L staged-linux-verify/linux-staging-manifest.json || ! -f staged-linux-verify/linux-staging-manifest.json ]]; then
+            echo "Error: staged-linux-verify/linux-staging-manifest.json must be a regular non-symlink file." >&2
+            exit 1
+          fi
+          MANIFEST_SIGNER_KIND="$(node -p "JSON.parse(require('node:fs').readFileSync('staged-linux-verify/linux-staging-manifest.json', 'utf8')).signerKind || ''")"
+          TRUST_ARGS=()
+          if [[ "${MANIFEST_SIGNER_KIND}" == "gpg" ]]; then
+            if [[ -z "${LINUX_GPG_PUBLIC_KEY}" ]]; then
+              echo "Error: Trusted LINUX_GPG_PUBLIC_KEY is required to verify staged GPG signatures." >&2
+              exit 1
+            fi
+            PUB_FILE="${VERIFY_TMP}/trusted-gpg.pub"
+            umask 077
+            printf '%s\n' "${LINUX_GPG_PUBLIC_KEY}" > "${PUB_FILE}"
+            TRUST_ARGS=(--gpg-public-key "${PUB_FILE}")
+            if [[ -n "${LINUX_GPG_KEY_ID}" ]]; then
+              TRUST_ARGS+=(--expected-signer-id "${LINUX_GPG_KEY_ID}")
+            fi
+          elif [[ "${MANIFEST_SIGNER_KIND}" == "minisign" ]]; then
+            if [[ -z "${LINUX_MINISIGN_PUBLIC_KEY}" ]]; then
+              echo "Error: Trusted LINUX_MINISIGN_PUBLIC_KEY is required to verify staged Minisign signatures." >&2
+              exit 1
+            fi
+            PUB_FILE="${VERIFY_TMP}/trusted-minisign.pub"
+            umask 077
+            printf '%s\n' "${LINUX_MINISIGN_PUBLIC_KEY}" > "${PUB_FILE}"
+            TRUST_ARGS=(--minisign-public-key "${PUB_FILE}")
+          else
+            echo "Error: Staged manifest has unsupported or missing signerKind '${MANIFEST_SIGNER_KIND}'." >&2
+            exit 1
+          fi
+
+          node scripts/verify-linux-staging.mjs \
+            --verify staged-linux-verify \
+            --expected-version "${PKGVER}" \
+            --expected-source-sha "${SOURCE_SHA}" \
+            --expected-staging-run-id "${STAGING_RUN_ID}" \
+            --expected-arm64-sha256 "${EXPECTED_ARM64_SHA256}" \
+            --expected-x64-sha256 "${EXPECTED_X64_SHA256}" \
+            --verify-provenance \
+            --provenance-repo "${GITHUB_REPOSITORY}" \
+            --provenance-signer-workflow "${GITHUB_REPOSITORY}/.github/workflows/release.yml" \
+            "${TRUST_ARGS[@]}"
+
+          cp -a staged-linux-verify/. release-assets/
 
       - name: Generate dual-arch PKGBUILD, compute SHA256SUMS.txt, and assemble release notes
         env:
           DEFER_MACOS: ${{ needs.verify.outputs.defer_macos }}
-          RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+          RELEASE_TAG: ${{ inputs.tag }}
+          EXPECTED_ARM64_SHA256: ${{ inputs.expected_linux_arm64_sha256 }}
+          EXPECTED_X64_SHA256: ${{ inputs.expected_linux_x64_sha256 }}
         run: |
           set -euo pipefail
           PKGVER="${RELEASE_TAG#v}"
@@ -410,8 +793,14 @@ jobs:
             done
           )
 
-          ARM64_SHA=$(sha256sum release-assets/showrunner-media-studio-linux-arm64.tar.gz | awk '{print $1}')
-          X64_SHA=$(sha256sum release-assets/showrunner-media-studio-linux-x64.tar.gz | awk '{print $1}')
+          ARM64_SHA="$(sha256sum release-assets/showrunner-media-studio-linux-arm64.tar.gz | awk '{print $1}')"
+          X64_SHA="$(sha256sum release-assets/showrunner-media-studio-linux-x64.tar.gz | awk '{print $1}')"
+          EXPECTED_ARM64_NORM="$(printf '%s' "${EXPECTED_ARM64_SHA256}" | tr '[:upper:]' '[:lower:]')"
+          EXPECTED_X64_NORM="$(printf '%s' "${EXPECTED_X64_SHA256}" | tr '[:upper:]' '[:lower:]')"
+          if [[ "${ARM64_SHA}" != "${EXPECTED_ARM64_NORM}" || "${X64_SHA}" != "${EXPECTED_X64_NORM}" ]]; then
+            echo "Error: Promoted Linux archive digests diverged from pinned expected SHA-256 values." >&2
+            exit 1
+          fi
 
           cat > release-assets/PKGBUILD <<PKGBUILD
           # Maintainer: Nexartis <open-source@nexartis.com>
@@ -471,9 +860,13 @@ jobs:
             emit { print }
           ' CHANGELOG.md > release-notes.md
           if [[ "$DEFER_MACOS" == true ]]; then
-            echo '**macOS** · The Apple Silicon installer will follow after Developer ID signing and Apple notarization.' >> release-notes.md
+            cat >> release-notes.md <<'MACOS_NOTE'
+          **macOS** · The Apple Silicon installer will follow after Developer ID signing and Apple notarization.
+          MACOS_NOTE
           else
-            echo '**macOS** · Open `showrunner-media-studio-macos-arm64.dmg` and drag Studio to Applications.' >> release-notes.md
+            cat >> release-notes.md <<'MACOS_NOTE'
+          **macOS** · Open `showrunner-media-studio-macos-arm64.dmg` and drag Studio to Applications.
+          MACOS_NOTE
           fi
           cat >> release-notes.md <<'NOTES'
 
@@ -507,7 +900,7 @@ jobs:
           ```
           NOTES
 
-      - name: Attest build provenance for release bundles
+      - name: Attest build provenance for promoted release assets
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v3.0.0
         with:
           subject-path: 'release-assets/*'
@@ -515,7 +908,7 @@ jobs:
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3.1.0
         env:
-          RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+          RELEASE_TAG: ${{ inputs.tag }}
         with:
           tag_name: ${{ env.RELEASE_TAG }}
           target_commitish: ${{ github.sha }}
