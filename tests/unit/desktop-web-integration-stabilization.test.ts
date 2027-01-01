@@ -921,7 +921,7 @@ describe('desktop-to-web integration stabilization (2026-12-16)', () => {
 		expect(polls).toBe(1);
 	});
 
-	it('marks encoding_hls failed when job.status is failed and does not overwrite failed auto-attach', async () => {
+	it('reports terminal HLS errors and never dispatches a legacy deferred attachment', async () => {
 		const email = 'hls-fail@musicvideoshow.ai';
 		clearDesktopSessionNeedsReconnect(email);
 		writeFileSync(sessionPath, JSON.stringify(makeSession({ email })));
@@ -1016,12 +1016,13 @@ describe('desktop-to-web integration stabilization (2026-12-16)', () => {
 		expect(status['comp-71']?.error).toContain('ffmpeg exited 137');
 		expect(status['comp-72']?.channelAttachStatus).toBe('failed');
 		expect(status['comp-72']?.phase).toBe('ready_for_broadcast');
-		expect(status['comp-72']?.error).toContain('Not allowed on ch-2');
+		expect(status['comp-72']?.error).toContain('unconfirmed');
+		expect(fetchFn).toHaveBeenCalledTimes(2);
 		// Confirm persisted state did not revert to deferred_pending_hls
 		expect(readBroadcastStateFile(outDir)['comp-72']?.channelAttachStatus).toBe('failed');
 	});
 
-	it('treats 409 CHANNEL_ATTACHED as published for aired target channel only, not other channels', async () => {
+	it('refuses both sibling and aired destinations when attachment scope is absent', async () => {
 		const email = 'aired409@musicvideoshow.ai';
 		clearDesktopSessionNeedsReconnect(email);
 		writeFileSync(sessionPath, JSON.stringify(makeSession({ email })));
@@ -1089,11 +1090,11 @@ describe('desktop-to-web integration stabilization (2026-12-16)', () => {
 		const mgr = getShowrunnerWheelPublishManager();
 		await expect(
 			mgr.attachChannel({ outDir, compId: 'comp-73', channelId: 'ch-2', channelName: 'CH2', fetchFn })
-		).rejects.toThrow('Already attached');
-
-		const ok = await mgr.attachChannel({ outDir, compId: 'comp-73', channelId: 'ch-1', channelName: 'AIMVC', fetchFn });
-		expect(ok.phase).toBe('published_to_broadcaster');
-		expect(ok.channelAttachStatus).toBe('published');
+		).rejects.toMatchObject({ code: 'attach_channel_unconfirmed' });
+		await expect(mgr.attachChannel({ outDir, compId: 'comp-73', channelId: 'ch-1', fetchFn }))
+			.rejects.toMatchObject({ code: 'attach_channel_unconfirmed' });
+		expect(fetchFn).not.toHaveBeenCalled();
+		expect(readBroadcastStateFile(outDir)['comp-73']?.broadcastDid).toBeUndefined();
 	});
 
 	it('normalizes split-sheet/play-record entity aliases, fixes all-1 base58btc decode, and requires dotted domains', () => {

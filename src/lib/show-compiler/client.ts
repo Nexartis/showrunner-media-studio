@@ -385,6 +385,7 @@ export interface BroadcastChannelSummary {
 	id: string;
 	name: string;
 	broadcasterDID: string;
+	broadcasterDid?: string;
 	status: string;
 	createdAt?: string;
 }
@@ -421,6 +422,8 @@ export interface CompilationBroadcastRecord {
 	hlsEtaLabel: string | null;
 	channelId: string | null;
 	channelName: string | null;
+	attachmentGeneration?: string;
+	attachmentOwner?: string;
 	channelAttachStatus: 'none' | 'deferred_pending_hls' | 'published' | 'failed';
 	broadcastDid?: string;
 	channelAttachLastErrorCode?: string | null;
@@ -584,7 +587,14 @@ export const showCompilerApi = {
 			headers: { 'content-type': 'application/json' },
 			body: JSON.stringify(payload)
 		}),
-	attachBroadcastChannel: (payload: { compId: string; channelId: string; channelName?: string | null }) =>
+	attachBroadcastChannel: (payload: {
+		compId: string;
+		revision: number;
+		generation: string;
+		broadcasterDid: string;
+		channelId: string;
+		confirmAttachment: true;
+	}) =>
 		apiJson<{
 			ok: boolean;
 			record?: CompilationBroadcastRecord;
@@ -596,7 +606,8 @@ export const showCompilerApi = {
 			{
 				method: 'POST',
 				headers: { 'content-type': 'application/json' },
-				body: JSON.stringify(payload)
+				body: JSON.stringify(payload),
+				redirect: 'error'
 			}
 		),
 	saveStateUpdates: (revision: number, updates: Array<{ before: CompilationRecord; after: CompilationRecord }>) =>
@@ -998,6 +1009,11 @@ export const showCompilerApi = {
 
 export function stageLocalDelivery(payload: { compId: string; revision: number; expectedDigest?: string }) {
 	return showCompilerApi.prepareDeliveryPackage({ ...payload, syncBrandedLibrary: false });
+}
+
+export function canConfirmAttachment(record: CompilationBroadcastRecord | null | undefined) {
+	return Boolean(record?.attachmentGeneration && record.phase === 'ready_for_broadcast' &&
+		record.hlsStatus === 'ready' && record.channelAttachStatus === 'none' && !record.broadcastDid);
 }
 
 export function deliveryChannelStatus(

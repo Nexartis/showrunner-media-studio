@@ -1346,9 +1346,7 @@
 					: pubCurrent && pub?.phase === 'failed'
 						? 'Publish failed'
 						: pubCurrent && pub?.channelAttachStatus === 'failed'
-							? pub?.channelAttachRetryable
-								? 'Reconciling attach…'
-								: 'Attach failed'
+							? 'Attachment needs review'
 							: pubCurrent && pub?.phase === 'published_to_broadcaster'
 								? 'On Broadcaster'
 								: pubCurrent && pub?.phase === 'encoding_hls'
@@ -1935,7 +1933,7 @@
 					if (
 						rec.phase === 'published_to_broadcaster' ||
 						rec.phase === 'failed' ||
-						(rec.phase === 'ready_for_broadcast' && !rec.channelAttachRetryable)
+						rec.phase === 'ready_for_broadcast'
 					) {
 						clearInterval(timer);
 						pollTimers.delete(pollKey);
@@ -1987,7 +1985,7 @@
 					if (res.data?.status === 'complete') {
 						setStatus(
 							autoPublish
-								? 'Render complete — autonomous broadcast publish started.'
+								? 'Render complete. Showrunner upload started.'
 								: 'Render job complete.',
 							'ok'
 						);
@@ -2929,7 +2927,8 @@
 				expectedDigest: digest,
 				channelId: opts.channelId,
 				channelName: opts.channelName,
-				publishToBroadcaster: opts.publishToBroadcaster
+				publishToBroadcaster: false,
+				syncBrandedLibrary: false
 			});
 			if (!res.ok || !res.data.record) {
 				setStatus(res.data.message ?? res.data.error ?? 'Broadcast publish refused.', 'error');
@@ -2945,12 +2944,17 @@
 
 	async function handleAttachChannel(
 		compId: string,
-		channelId: string,
-		channelName: string | null
+		channel: BroadcastChannelSummary,
+		generation: string
 	) {
+		if (busy || dirtyIds.has(compId) || broadcastRecords[compId]?.attachmentGeneration !== generation) return;
 		busy = true;
 		try {
-			const res = await showCompilerApi.attachBroadcastChannel({ compId, channelId, channelName });
+			const res = await showCompilerApi.attachBroadcastChannel({
+				compId, revision, generation, channelId: channel.id,
+				broadcasterDid: channel.broadcasterDID ?? channel.broadcasterDid ?? '',
+				confirmAttachment: true
+			});
 			if (!res.ok || !res.data.record) {
 				if (res.status === 401 || res.data?.needsReconnect) {
 					onRefreshConnection?.();
@@ -2963,10 +2967,10 @@
 				return;
 			}
 			broadcastRecords = { ...broadcastRecords, [compId]: res.data.record };
-			if (res.data.record.channelAttachStatus === 'deferred_pending_hls') {
-				startBroadcastPoll(compId);
-			}
 			setStatus(res.data.record.message, 'ok');
+		} catch {
+			setStatus('Attachment unconfirmed. Inspect Showrunner before making changes.', 'error');
+			await loadBroadcastState(false);
 		} finally {
 			busy = false;
 		}
@@ -3133,7 +3137,7 @@
 			}
 			setStatus(
 				opts.autoPublish
-					? `Approved & started autonomous render → master → HLS → channel publish (${opts.comps.join(', ')}).`
+					? `Started rendering and upload for HLS encoding (${opts.comps.join(', ')}).`
 					: `Started ${opts.purpose} render (${opts.comps.join(', ')}).`,
 				'ok'
 			);
@@ -3172,9 +3176,7 @@
 					rec &&
 					(rec.phase === 'uploading_wheel' ||
 						rec.phase === 'encoding_hls' ||
-						rec.phase === 'attaching_channel' ||
-						rec.channelAttachStatus === 'deferred_pending_hls' ||
-						rec.channelAttachRetryable)
+						rec.phase === 'attaching_channel')
 				) {
 					startBroadcastPoll(compId);
 				}
@@ -5028,38 +5030,7 @@
 									{:else if activePubCurrent && activePub?.phase === 'uploading_wheel'}
 										<span class="chip info tabular">Uploading {activePub.percent}%</span>
 									{:else if activePubCurrent && activePub?.phase === 'ready_for_broadcast' && activePub.channelAttachStatus === 'failed'}
-										<span
-											class={activePub.channelAttachRetryable ? 'chip warn' : 'chip danger'}
-											title={activePub.error ?? 'Channel attach failed'}
-										>
-											{activePub.channelAttachRetryable
-												? 'Reconciling attach…'
-												: activePub.channelAttachRemoteState === 'published-never-aired'
-													? 'Awaiting receipt'
-													: 'Attach failed'}
-										</span>
-										<button
-											type="button"
-											class="btn-mini"
-											disabled={busy}
-											onclick={() => {
-												const chId = activePub.channelId || defaultChannelId;
-												if (chId) {
-													void handleAttachChannel(
-														activeComp.id,
-														chId,
-														activePub.channelName ||
-															broadcastChannels.find((c) => c.id === chId)?.name ||
-															null
-													);
-												} else {
-													void openPlaylistModal(activeComp.id, true);
-												}
-											}}
-											title="Reconcile with Showrunner /airings and retry channel attachment without re-uploading"
-										>
-											Reconcile &amp; Retry Attach
-										</button>
+										<span class="chip danger" title={activePub.error ?? ''}>Attachment needs review</span>
 									{:else if activePubCurrent && activePub?.phase === 'ready_for_broadcast'}
 										<span class="chip ok">HLS Ready</span>
 									{:else if activeSummary?.broadcastMaster?.profileCurrent && activeSummary?.matchesRender}

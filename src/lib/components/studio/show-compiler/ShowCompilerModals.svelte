@@ -13,6 +13,7 @@
 	} from '$lib/show-compiler/client';
 	import {
 		formatDuration,
+		canConfirmAttachment,
 		hydrateCompilationRecord,
 		showCompilerApi
 	} from '$lib/show-compiler/client';
@@ -79,8 +80,8 @@
 		onRefreshBroadcastStatus?: (compId: string) => Promise<void>;
 		onAttachChannel?: (
 			compId: string,
-			channelId: string,
-			channelName: string | null
+			channel: BroadcastChannelSummary,
+			generation: string
 		) => Promise<void>;
 		onResolveConflict: (keepLocal: boolean) => Promise<void>;
 	}
@@ -122,8 +123,14 @@
 	let videoReencode = $state(false);
 	let audioMaster = $state(true);
 	let masterTarget = $state<'broadcast' | 'publication'>('broadcast');
-	let selectedChannelId = $state('');
-	let autoPublishToChannel = $state(false);
+	let selectedChannel = $state<BroadcastChannelSummary | null>(null);
+	let selectedGeneration = $state('');
+	const currentChoice = $derived(modal?.kind === 'playlist' &&
+		broadcastRecords[modal.data.compId]?.attachmentGeneration === selectedGeneration &&
+		selectedChannel && broadcastChannels.some(ch => ch.id === selectedChannel?.id &&
+			(ch.broadcasterDID ?? ch.broadcasterDid) === (selectedChannel.broadcasterDID ?? selectedChannel.broadcasterDid))
+			? selectedChannel : null);
+	let uploadAfterRender = $state(false);
 	let queueNowMs = $state(Date.now());
 
 	// Auto-poll Render Queue and tick elapsed clock while any render job is actively running
@@ -216,10 +223,9 @@
 			queueMicrotask(() => toRestore.focus());
 		}
 
-		if (modal?.kind === 'playlist') {
-			const existing = broadcastRecords[modal.data.compId];
-			selectedChannelId = existing?.channelId || defaultChannelId || broadcastChannels[0]?.id || '';
-		} else if (modal?.kind === 'render') {
+		selectedChannel = null;
+		uploadAfterRender = false;
+		if (modal?.kind === 'render') {
 			videoReencode = false;
 			audioMaster = true;
 			masterTarget = 'broadcast';
@@ -529,30 +535,13 @@
 							<label class="check-row">
 								<input
 									type="checkbox"
-									bind:checked={autoPublishToChannel}
+									bind:checked={uploadAfterRender}
 									onchange={() => {
-										if (autoPublishToChannel) audioMaster = true;
+										if (uploadAfterRender) audioMaster = true;
 									}}
 								/>
-								<span>
-									Auto-publish to {broadcastChannels.find(
-										(c) =>
-											c.id === (selectedChannelId || defaultChannelId || broadcastChannels[0]?.id)
-									)?.name || 'Broadcaster Channel'} (register → upload → HLS → attach channel)
-								</span>
+								<span>Upload to Showrunner after rendering. Confirm a channel separately after HLS encoding.</span>
 							</label>
-							{#if autoPublishToChannel && broadcastChannels.length > 0}
-								<label class="target-select">
-									<span>Target broadcaster channel</span>
-									<select bind:value={selectedChannelId}>
-										{#each broadcastChannels as ch (ch.id)}
-											<option value={ch.id}>
-												{ch.name}{ch.id === defaultChannelId ? ' (Default)' : ''}
-											</option>
-										{/each}
-									</select>
-								</label>
-							{/if}
 						{/if}
 					{/if}
 					{#if statusMessage}<p class="status-note" role="status">{statusMessage}</p>{/if}
@@ -573,14 +562,10 @@
 							class="btn-primary"
 							disabled={busy || selectedRenderComps.length === 0}
 							onclick={() => {
-								const chosenChannelId =
-									selectedChannelId || defaultChannelId || broadcastChannels[0]?.id || null;
-								const chosenChannelName =
-									broadcastChannels.find((c) => c.id === chosenChannelId)?.name ?? null;
 								const shouldAutoPublish =
 									modal.purpose === 'broadcast' &&
 									masterTarget === 'broadcast' &&
-									autoPublishToChannel;
+									uploadAfterRender;
 								void onStartRender({
 									comps: selectedRenderComps,
 									purpose: modal.purpose,
@@ -588,8 +573,8 @@
 									video: modal.purpose === 'broadcast' && videoReencode,
 									target: modal.purpose === 'broadcast' ? masterTarget : 'broadcast',
 									autoPublish: shouldAutoPublish,
-									channelId: shouldAutoPublish ? chosenChannelId : null,
-									channelName: shouldAutoPublish ? chosenChannelName : null
+									channelId: null,
+									channelName: null
 								});
 							}}
 						>
@@ -597,8 +582,8 @@
 								? 'Starting…'
 								: modal.purpose === 'broadcast' &&
 									  masterTarget === 'broadcast' &&
-									  autoPublishToChannel
-									? `Approve, Render & Publish (${selectedRenderComps.length})`
+									  uploadAfterRender
+									? `Approve, Render & Upload (${selectedRenderComps.length})`
 									: `Start ${modal.purpose} render (${selectedRenderComps.length})`}
 						</button>
 					</div>
@@ -711,19 +696,12 @@
 					{#if modal.data.wheel}
 						{@const pubRec = broadcastRecords[modal.data.compId]}
 						{@const pubMatchesMaster = Boolean(
-							pubRec && pubRec.masterSha256 === modal.data.wheel.sha256
+							pubRec && pubRec.planDigest === modal.data.planDigest && pubRec.masterSha256 === modal.data.wheel.sha256
 						)}
 						{@const attachFailed = Boolean(
 							pubMatchesMaster && pubRec?.channelAttachStatus === 'failed'
 						)}
-						{@const attachRetryable = Boolean(attachFailed && pubRec?.channelAttachRetryable)}
-						{@const hlsReadyNeedsAttach = Boolean(
-							pubMatchesMaster &&
-							pubRec?.playlistId &&
-							pubRec?.hlsStatus === 'ready' &&
-							pubRec?.channelAttachStatus !== 'published'
-						)}
-						{@const attachTargetChannelId = selectedChannelId || pubRec?.channelId || ''}
+						{@const hlsReadyNeedsAttach = pubMatchesMaster && canConfirmAttachment(pubRec)}
 						<div class="wheel-box">
 							<div class="broadcast-pipeline-header">
 								<strong>End-to-End Broadcast Delivery</strong>
@@ -735,14 +713,10 @@
 											: attachFailed || pubRec.phase === 'failed'
 												? 'failed'
 												: pubRec.phase === 'ready_for_broadcast'
-													? 'complete'
+													? 'pending'
 													: ''}
 									>
-										{attachRetryable
-											? 'Reconciling attach…'
-											: attachFailed
-												? 'Attach failed'
-												: formatPublishPhase(pubRec.phase)}
+										{attachFailed ? 'Attachment needs review' : formatPublishPhase(pubRec.phase)}
 									</span>
 								{:else}
 									<span class="badge">Master ready for upload</span>
@@ -777,14 +751,7 @@
 										pubMatchesMaster && pubRec?.channelAttachStatus === 'published'
 									)}
 								>
-									6. Broadcaster {pubMatchesMaster &&
-									pubRec?.channelAttachStatus === 'deferred_pending_hls'
-										? '(queued)'
-										: attachRetryable
-											? '(reconciling)'
-											: attachFailed
-												? '(failed)'
-												: ''}
+									6. Broadcaster {attachFailed ? '(held)' : ''}
 								</span>
 							</div>
 							{#if pubRec && pubMatchesMaster}
@@ -796,10 +763,7 @@
 											: ''}{/if}
 								</p>
 								{#if pubRec.error}
-									<p class="error-note" role={attachRetryable ? 'status' : 'alert'}>
-										{pubRec.error}{#if attachRetryable}
-											Studio is reconciling automatically in the background — no re-upload needed.{/if}
-									</p>
+									<p class="error-note" role="alert">{pubRec.error}</p>
 								{/if}
 								{#if pubRec.playlistDid || pubRec.wheelContentDid}
 									<div class="meta-line">
@@ -809,75 +773,47 @@
 									</div>
 								{/if}
 							{/if}
-							<div class="broadcast-controls">
-								<label class="target-select">
-									<span>Broadcaster channel</span>
-									<select bind:value={selectedChannelId}>
-										{#if broadcastChannels.length === 0}
-											<option value="">Default Showrunner channel</option>
-										{:else}
+							{#if hlsReadyNeedsAttach}
+								<div class="broadcast-controls">
+									<label class="target-select">
+										<span>Broadcaster channel</span>
+										<select value={currentChoice?.id ?? ''}
+											onchange={event => {
+												selectedChannel = broadcastChannels.find(c => c.id === event.currentTarget.value) ?? null;
+												selectedGeneration = pubRec.attachmentGeneration ?? '';
+											}}>
+											<option value="">Select a channel</option>
 											{#each broadcastChannels as ch (ch.id)}
-												<option value={ch.id}>
+												<option value={ch.id} disabled={Boolean(pubRec.attachmentOwner && ch.id !== pubRec.channelId)}>
 													{ch.name}{ch.id === defaultChannelId ? ' (Default)' : ''}
 												</option>
 											{/each}
-										{/if}
-									</select>
-								</label>
-								<label class="check-row">
-									<input type="checkbox" bind:checked={autoPublishToChannel} />
-									<span>Make available to broadcaster automatically once HLS encodes</span>
-								</label>
-							</div>
+										</select>
+									</label>
+								</div>
+							{:else if pubMatchesMaster && pubRec.phase === 'ready_for_broadcast'}
+								<p class="spec-note">Inspect the original operation in Showrunner before making changes.</p>
+							{/if}
 							<div class="dialog-actions left">
-								{#if hlsReadyNeedsAttach && attachTargetChannelId && onAttachChannel}
-									<button
-										type="button"
-										class="btn-primary"
-										disabled={busy}
+								{#if hlsReadyNeedsAttach && onAttachChannel}
+									<button type="button" class="btn-primary" disabled={busy || !currentChoice}
 										onclick={() => {
-											const ch = broadcastChannels.find((c) => c.id === attachTargetChannelId);
-											void onAttachChannel?.(
-												modal.data.compId,
-												attachTargetChannelId,
-												ch?.name ?? pubRec?.channelName ?? null
-											);
+											if (!currentChoice || !pubRec.attachmentGeneration) return;
+											void onAttachChannel?.(modal.data.compId, currentChoice, pubRec.attachmentGeneration);
+											selectedChannel = null;
 										}}
 									>
-										{attachFailed ? 'Reconcile & Retry Channel Attach' : 'Attach Channel Now'}
+										{currentChoice ? `Attach to ${currentChoice.name}` : 'Select a channel'}
 									</button>
 								{/if}
-								{#if onPublishToBroadcast}
-									<button
-										type="button"
-										class={hlsReadyNeedsAttach ? 'btn-ghost' : 'btn-primary'}
-										disabled={busy ||
-											Boolean(
-												pubMatchesMaster &&
-												pubRec &&
-												![
-													'failed',
-													'ready_for_broadcast',
-													'published_to_broadcaster',
-													'encoding_hls',
-													'idle'
-												].includes(pubRec.phase)
-											)}
-										onclick={() => {
-											const ch = broadcastChannels.find((c) => c.id === selectedChannelId);
-											void onPublishToBroadcast?.({
-												compId: modal.data.compId,
-												channelId: selectedChannelId || null,
-												channelName: ch?.name ?? null,
-												publishToBroadcaster: autoPublishToChannel
-											});
-										}}
+								{#if onPublishToBroadcast && (!pubMatchesMaster || ['failed', 'idle'].includes(pubRec.phase))}
+									<button type="button" class="btn-primary" disabled={busy}
+										onclick={() => void onPublishToBroadcast?.({
+											compId: modal.data.compId, channelId: null, channelName: null,
+											publishToBroadcaster: false
+										})}
 									>
-										{pubMatchesMaster && pubRec?.playlistId
-											? 'Re-sync / Upload Wheel'
-											: autoPublishToChannel
-												? 'Register, Upload & Send to Broadcaster'
-												: 'Upload to Showrunner'}
+										Upload to Showrunner
 									</button>
 								{/if}
 								{#if pubMatchesMaster && pubRec?.playlistId && onRefreshBroadcastStatus}
@@ -888,23 +824,6 @@
 										onclick={() => void onRefreshBroadcastStatus?.(modal.data.compId)}
 									>
 										Refresh HLS status
-									</button>
-								{/if}
-								{#if !hlsReadyNeedsAttach && pubMatchesMaster && pubRec?.playlistId && attachTargetChannelId && pubRec.channelAttachStatus !== 'published' && onAttachChannel}
-									<button
-										type="button"
-										class="btn-ghost"
-										disabled={busy}
-										onclick={() => {
-											const ch = broadcastChannels.find((c) => c.id === attachTargetChannelId);
-											void onAttachChannel?.(
-												modal.data.compId,
-												attachTargetChannelId,
-												ch?.name ?? pubRec?.channelName ?? null
-											);
-										}}
-									>
-										Attach channel now
 									</button>
 								{/if}
 							</div>
