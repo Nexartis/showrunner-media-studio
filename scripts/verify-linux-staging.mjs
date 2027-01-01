@@ -384,10 +384,11 @@ function normalizeGpgSignerId(value) {
  */
 function verifyGpgDetachedSignatures({ entries, gpgPublicKeyMaterial, expectedSignerId = '' }) {
 	const normalizedExpected = expectedSignerId ? normalizeGpgSignerId(expectedSignerId) : '';
-	const workDir = mkdtempSync(join(tmpdir(), 'linux-staging-gpg-'));
+	const gpgTmpBase = process.platform === 'darwin' ? '/tmp' : tmpdir();
+	const workDir = mkdtempSync(join(gpgTmpBase, 'lsg-'));
 	try {
 		chmodSync(workDir, 0o700);
-		const gnupgHome = join(workDir, 'gnupg');
+		const gnupgHome = join(workDir, 'h');
 		mkdirSync(gnupgHome, { mode: 0o700 });
 		chmodSync(gnupgHome, 0o700);
 		const pubKeyFile = join(workDir, 'trusted-public-key.asc');

@@ -67,9 +67,9 @@ function sha256(bytes: Buffer | string): string {
 }
 
 function createGpgKeypair(parentDir: string, label: string): GpgFixture {
-	const dir = mkdtempSync(join(parentDir, `gpg-${label}-`));
+	const dir = mkdtempSync(join(parentDir, `g-`));
 	chmodSync(dir, 0o700);
-	const gnupgHome = join(dir, 'gnupg');
+	const gnupgHome = join(dir, 'h');
 	mkdirSync(gnupgHome, { mode: 0o700 });
 	const env = { ...process.env, GNUPGHOME: gnupgHome, LC_ALL: 'C' };
 
@@ -248,7 +248,9 @@ function seedSignedMinisignBundle(
 }
 
 beforeAll(() => {
-	cryptoFixturesRoot = mkdtempSync(join(tmpdir(), 'linux-staging-keys-'));
+	// Keep ephemeral GNUPGHOME paths well under macOS's 104-byte Unix socket limit.
+	const keyTmpBase = process.platform === 'darwin' ? '/tmp' : tmpdir();
+	cryptoFixturesRoot = mkdtempSync(join(keyTmpBase, 'lsk-'));
 	trustedGpg = createGpgKeypair(cryptoFixturesRoot, 'trusted-signer');
 	attackerGpg = createGpgKeypair(cryptoFixturesRoot, 'attacker-signer');
 	trustedMinisign = createMinisignKeypair(cryptoFixturesRoot, 'trusted');
