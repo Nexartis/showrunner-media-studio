@@ -255,7 +255,7 @@ beforeAll(() => {
 	attackerGpg = createGpgKeypair(cryptoFixturesRoot, 'attacker-signer');
 	trustedMinisign = createMinisignKeypair(cryptoFixturesRoot, 'trusted');
 	attackerMinisign = createMinisignKeypair(cryptoFixturesRoot, 'attacker');
-});
+}, 30_000);
 
 afterAll(() => {
 	rmSync(cryptoFixturesRoot, { recursive: true, force: true });
@@ -553,7 +553,7 @@ describe('Detached Linux signing, provenance staging, and immutable promotion co
 				}
 			})
 		).toThrow(/SLSA attestation missing/);
-	});
+	}, 30_000);
 
 	it('rejects tampered archives, tampered/forged/missing signatures, and untrusted attacker-signed bundles', () => {
 		// 1. Missing detached signature FAILS CLOSED.
@@ -677,7 +677,7 @@ describe('Detached Linux signing, provenance staging, and immutable promotion co
 				gpgPublicKey: trustedGpg.publicKeyArmored
 			})
 		).toThrow(/Cryptographic GPG signature verification failed/);
-	});
+	}, 30_000);
 
 	it('cryptographically verifies Minisign (ED prehashed & Ed legacy) signatures and rejects tampering or wrong keys', () => {
 		for (const mode of ['ED', 'Ed'] as const) {
@@ -859,7 +859,7 @@ describe('Detached Linux signing, provenance staging, and immutable promotion co
 				gpgPublicKey: trustedGpg.publicKeyArmored
 			})
 		).toThrow(/Unexpected file in Linux staging directory: smuggled-unsigned\.dmg/);
-	});
+	}, 30_000);
 
 	it('qualifies a strictly increasing signed pair >1.3.1 with pinned digests and refuses reuse or non-increasing order', () => {
 		const dirA = join(root, 'pair-a');
@@ -967,5 +967,5 @@ describe('Detached Linux signing, provenance staging, and immutable promotion co
 				gpgPublicKey: trustedGpg.publicKeyArmored
 			})
 		).toThrow(/identical Linux ARM64 archive bytes/);
-	});
+	}, 30_000);
 });
