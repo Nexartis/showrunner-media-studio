@@ -46,6 +46,7 @@ import {
 	resolveExaApiKey
 } from './research-validation';
 import { getShowrunnerDownloadManager } from './showrunner-downloads';
+import { getAgentOsHub } from './agent-os/session-hub';
 import {
 	fetchUnifiedMultiSourceCatalog,
 	isAlreadyBrandedSubmission,
@@ -552,7 +553,89 @@ export class ShowrunnerAutopilot {
 		permanentCooldownMs: 12 * 60 * 60_000
 	});
 	private readonly observedBrandJobs = new Set<string>();
-	private readonly autopilotBootMs = Date.now();
+	private readonly brandHistoryHydrationWindowMs = 12 * 60 * 60_000;
+	private observeRebrandJobOutcome(job: ReturnType<typeof listRebrandJobs>[number]): void {
+		if (
+			(job.status !== 'failed' &&
+				job.status !== 'completed_with_errors' &&
+				job.status !== 'completed') ||
+			this.observedBrandJobs.has(job.id)
+		) {
+			return;
+		}
+		this.observedBrandJobs.add(job.id);
+		const finishedMs = Date.parse(job.completedAt ?? job.startedAt);
+		if (!Number.isFinite(finishedMs)) return;
+		if (Date.now() - finishedMs > this.brandHistoryHydrationWindowMs) return;
+
+		const PERMANENT_BRAND_ERR_RE =
+			/(corrupt_or_missing_input|branding_picture_clock_mismatch|branding_audio_clock_mismatch|branding_duration_mismatch|branding_source_.*_unknown|branding_picture_missing)/i;
+		let observedAnyEntry = false;
+		try {
+			if (job.resultsPath && existsSync(job.resultsPath)) {
+				const parsed = JSON.parse(readFileSync(job.resultsPath, 'utf8')) as {
+					results?: Array<{
+						sourceSha256?: string;
+						title?: string;
+						status?: string;
+						error?: string;
+						reason?: string;
+					}>;
+				};
+				for (const entry of parsed.results ?? []) {
+					if (!entry?.sourceSha256) continue;
+					observedAnyEntry = true;
+					if (entry.status === 'branded' || entry.status === 'already_branded') {
+						this.brandCooldown.recordSuccess(entry.sourceSha256);
+					} else if (entry.status === 'failed') {
+						const errText = String(entry.error ?? entry.reason ?? job.error ?? 'branding_failed');
+						const prevFailures = this.brandCooldown.getState(entry.sourceSha256)?.failures ?? 0;
+						const isPermanent =
+							PERMANENT_BRAND_ERR_RE.test(errText) || prevFailures + 1 >= 3;
+						const state = this.brandCooldown.recordFailure(
+							entry.sourceSha256,
+							isPermanent ? 'permanent' : 'transient',
+							errText.slice(0, 200),
+							finishedMs
+						);
+						if (isPermanent && this.brandCooldown.isCoolingDown(entry.sourceSha256)) {
+							const label = entry.title?.trim() || entry.sourceSha256.slice(0, 12);
+							this.record(
+								'error',
+								`Quarantined auto-branding for "${label}" (${state.failures} failure(s): ${errText.slice(0, 120)}).`
+							);
+						}
+					}
+				}
+			}
+		} catch {
+			// ignore unreadable historical job results
+		}
+
+		// Fallback: if a job failed before writing per-item results.json, apply cooldown to manifest items
+		if (!observedAnyEntry && job.status === 'failed' && job.manifestPath && existsSync(job.manifestPath)) {
+			try {
+				const manifest = JSON.parse(readFileSync(job.manifestPath, 'utf8')) as Array<{
+					sourceSha256?: string;
+					title?: string;
+				}>;
+				const errText = String(job.error ?? 'branding_failed');
+				for (const item of manifest) {
+					if (!item?.sourceSha256) continue;
+					const prevFailures = this.brandCooldown.getState(item.sourceSha256)?.failures ?? 0;
+					const isPermanent = PERMANENT_BRAND_ERR_RE.test(errText) || prevFailures + 1 >= 3;
+					this.brandCooldown.recordFailure(
+						item.sourceSha256,
+						isPermanent ? 'permanent' : 'transient',
+						errText.slice(0, 200),
+						finishedMs
+					);
+				}
+			} catch {
+				// ignore unreadable manifest
+			}
+		}
+	}
 	private lastPollAt: string | null = null;
 	private nextPollAt: string | null = null;
 	private lastError: string | null = null;
@@ -684,12 +767,23 @@ export class ShowrunnerAutopilot {
 		}
 		if (!this.unsubRebrands) {
 			this.unsubRebrands = onRebrandJobCompleted((job) => {
+				this.observeRebrandJobOutcome(job);
 				if (job.status === 'completed' || job.status === 'completed_with_errors') {
 					const succeeded =
 						job.completed ?? (job.status === 'completed' ? (job.itemCount ?? 0) : 0);
 					if (succeeded > 0) {
 						this.stats.videosBranded += succeeded;
 						this.markKnowledgeGraphDirty();
+						try {
+							getAgentOsHub().dispatchUiCommand({
+								agentId: 'autopilot',
+								agentLabel: 'Auto-Pilot',
+								type: 'refresh_station',
+								payload: { station: 'branding' }
+							});
+						} catch {
+							// Best-effort live UI invalidation
+						}
 					}
 					this.record(
 						'brand',
@@ -1743,43 +1837,9 @@ export class ShowrunnerAutopilot {
 				);
 			}
 			const jobs = listRebrandJobs();
-			for (const job of jobs) {
-				if (
-					(job.status === 'failed' ||
-						job.status === 'completed_with_errors' ||
-						job.status === 'completed') &&
-					!this.observedBrandJobs.has(job.id)
-				) {
-					this.observedBrandJobs.add(job.id);
-					const finishedMs = Date.parse(job.completedAt ?? job.startedAt);
-					if (!Number.isFinite(finishedMs) || finishedMs < this.autopilotBootMs) continue;
-					try {
-						if (job.resultsPath && existsSync(job.resultsPath)) {
-							const parsed = JSON.parse(readFileSync(job.resultsPath, 'utf8')) as {
-								results?: Array<{ sourceSha256?: string; status?: string; error?: string }>;
-							};
-							for (const entry of parsed.results ?? []) {
-								if (!entry?.sourceSha256) continue;
-								if (entry.status === 'branded' || entry.status === 'already_branded') {
-									this.brandCooldown.recordSuccess(entry.sourceSha256);
-								} else if (entry.status === 'failed') {
-									const errText = String(entry.error ?? 'branding_failed');
-									const isPermanent =
-										/(corrupt_or_missing_input|branding_picture_clock_mismatch|branding_audio_clock_mismatch|branding_duration_mismatch|branding_source_.*_unknown|branding_picture_missing)/i.test(
-											errText
-										);
-									this.brandCooldown.recordFailure(
-										entry.sourceSha256,
-										isPermanent ? 'permanent' : 'transient',
-										errText.slice(0, 200)
-									);
-								}
-							}
-						}
-					} catch {
-						// ignore unreadable historical job results
-					}
-				}
+			// Process jobs oldest-to-newest so a newer successful brand clears an older failure cooldown.
+			for (const job of [...jobs].reverse()) {
+				this.observeRebrandJobOutcome(job);
 			}
 			const hasRunningRebrand = jobs.some((job) => job.status === 'running');
 			if (!safeCodriveOnly && this.effectiveAutoBrand() && !hasRunningRebrand) {

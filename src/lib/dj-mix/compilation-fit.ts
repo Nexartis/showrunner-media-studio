@@ -83,7 +83,7 @@ const inputSchema = z.object({
 	worldPremiereBumperIds: z.array(z.string()).optional(),
 	endBumperId: z.string().optional(),
 	broadcast: z.object({
-		showId: z.string().regex(/^comp-\d{2}$/u),
+		showId: z.string().regex(/^comp-\d{2,6}$/u),
 		items: z
 			.array(
 				z.object({

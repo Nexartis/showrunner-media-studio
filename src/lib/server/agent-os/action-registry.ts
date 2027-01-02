@@ -2112,7 +2112,7 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 					action: z.enum(['start', 'cancel']).default('start'),
 					sourceShas: z.array(z.string().regex(/^[a-f0-9]{64}$/u)).max(500).optional(),
 					autoApprove: z.boolean().optional().default(true),
-					compId: z.string().regex(/^comp-\d{2}$/u).optional(),
+					compId: z.string().regex(/^comp-\d{2,6}$/u).optional(),
 					trigger: z.enum(['manual', 'broadcast-delivery']).optional().default('manual')
 				})
 				.strict(),
@@ -2497,7 +2497,7 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 				caption: `Syncing ${args.compId} to SIGNAL issue`
 			}),
 			schema: z.object({
-				compId: z.string().regex(/^comp-\d{2}$/u),
+				compId: z.string().regex(/^comp-\d{2,6}$/u),
 				broadcastDate: z.string().max(64).optional(),
 				autoResearch: z.boolean().optional().default(true),
 				depth: z.enum(['standard', 'deep', 'exhaustive']).optional().default('deep'),
@@ -2913,7 +2913,7 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 				'Inspect saved Show Compiler compilations, running order cues, runtime, delivery readiness, and active transition templates.',
 			authorityTier: 'read',
 			schema: z.object({
-				compId: z.string().regex(/^comp-\d{2}$/u).optional()
+				compId: z.string().regex(/^comp-\d{2,6}$/u).optional()
 			}),
 			async execute(args, ctx) {
 				const [state, plan] = await Promise.all([
@@ -3113,7 +3113,7 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 			authorityTier: 'codrive_safe',
 			timeoutMs: 300_000,
 			schema: z.object({
-				compId: z.string().regex(/^comp-\d{2}$/u).optional(),
+				compId: z.string().regex(/^comp-\d{2,6}$/u).optional(),
 				ids: z.array(z.string().min(1)).max(40).optional(),
 				limit: z.number().int().min(1).max(40).optional().default(16),
 				force: z.boolean().optional().default(false)
@@ -3440,7 +3440,7 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 				'Inspect adjacent clip endings, openings, energy shifts, and bumper roles in a compilation to recommend consistent broadcast transition templates (e.g., Dramatic Breath for dramatic endings, Tight Bumper Snap, Gentle Linger hold-frame, Clean Hard Cut) with clear rationales to suggest to the operator in chat.',
 			authorityTier: 'read',
 			schema: z.object({
-				compId: z.string().regex(/^comp-\d{2}$/u)
+				compId: z.string().regex(/^comp-\d{2,6}$/u)
 			}),
 			async execute(args, ctx) {
 				const data = await callCompilerEngine(
@@ -3467,7 +3467,7 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 				caption: `Updating transitions on ${args.compId}`
 			}),
 			schema: z.object({
-				compId: z.string().regex(/^comp-\d{2}$/u),
+				compId: z.string().regex(/^comp-\d{2,6}$/u),
 				defaultTransitionTemplate: z.enum(BROADCAST_TRANSITION_TEMPLATE_IDS).optional(),
 				applyAllSuggested: z.boolean().optional().default(false),
 				applyAll: z
@@ -3694,7 +3694,7 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 				'Run the non-blocking Programming Intelligence & Compilation Analytics Service across the active show or entire night lineup: returns live energy/BPM curves, loudness profile, freshness/premiere ratios, mood/genre/theme diversity, artist spacing, cross-show overlaps, and curator-kept advisory choices. Never blocks curator workflows.',
 			authorityTier: 'read',
 			schema: z.object({
-				compId: z.string().regex(/^comp-\d{2}$/u).optional()
+				compId: z.string().regex(/^comp-\d{2,6}$/u).optional()
 			}),
 			async execute(args, ctx) {
 				const qs = args.compId ? `?compId=${encodeURIComponent(args.compId)}` : '';
@@ -3722,11 +3722,11 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 				operation: z.enum(['create', 'rename', 'reorder', 'move_cue', 'set_target']),
 				title: z.string().trim().min(1).max(200).optional(),
 				targetMinutes: z.number().int().min(5).max(180).optional(),
-				compId: z.string().regex(/^comp-\d{2}$/u).optional(),
-				order: z.array(z.string().regex(/^comp-\d{2}$/u)).optional(),
-				fromCompId: z.string().regex(/^comp-\d{2}$/u).optional(),
+				compId: z.string().regex(/^comp-\d{2,6}$/u).optional(),
+				order: z.array(z.string().regex(/^comp-\d{2,6}$/u)).optional(),
+				fromCompId: z.string().regex(/^comp-\d{2,6}$/u).optional(),
 				fromIndex: z.number().int().nonnegative().optional(),
-				toCompId: z.string().regex(/^comp-\d{2}$/u).optional(),
+				toCompId: z.string().regex(/^comp-\d{2,6}$/u).optional(),
 				toIndex: z.number().int().nonnegative().optional()
 			}),
 			async execute(args, ctx) {
@@ -3849,7 +3849,7 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 			},
 			schema: z
 				.object({
-					compId: z.string().regex(/^comp-\d{2}$/u)
+					compId: z.string().regex(/^comp-\d{2,6}$/u)
 				})
 				.strict(),
 			async execute(args, ctx) {
@@ -3868,6 +3868,151 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 				return {
 					layer1: `Deleted compilation ${args.compId} (revision ${data.revision ?? state.revision}).`,
 					data
+				};
+			}
+		}),
+
+		makeAction({
+			name: 'compiler_clear_published_wheels',
+			family: 'compiler',
+			description:
+				'Clear all Show Compiler compilations that are already verified live (`published_to_broadcaster`) in one atomic batch with a single operator confirmation.',
+			authorityTier: 'operator_confirm',
+			alwaysConfirm: true,
+			drivesUi: true,
+			spotlightTarget: () => ({
+				target: 'station-compiler',
+				caption: 'Clearing published wheels from lineup'
+			}),
+			approvalPrompt: async (args, ctx) => {
+				const state = await callCompilerEngine<{
+					comps?: Array<{ id: string; title?: string; name?: string }>;
+				}>(ctx, 'state');
+				const status = await callCompilerEngine<{
+					records?: Record<string, { phase?: string; title?: string }>;
+				}>(ctx, 'broadcast/status?poll=0');
+				const records = status.records ?? {};
+				const published = (state.comps ?? []).filter((comp) => {
+					if (args.compIds && args.compIds.length > 0 && !args.compIds.includes(comp.id)) {
+						return false;
+					}
+					return records[comp.id]?.phase === 'published_to_broadcaster';
+				});
+				if (published.length === 0) {
+					return {
+						title: 'Clear published compilations',
+						question: 'No live published compilations are currently eligible to clear.'
+					};
+				}
+				const labels = published
+					.map((c) => `${c.title || c.name || c.id} (${c.id})`)
+					.join(', ');
+				return {
+					title: `Clear ${published.length} live compilation(s)`,
+					question: `Remove ${published.length} already-live compilation(s) from the Show Compiler workspace: ${labels}? (They remain live on the channel and in broadcast history.)`
+				};
+			},
+			schema: z
+				.object({
+					compIds: z.array(z.string().regex(/^comp-\d{2,6}$/u)).max(50).optional()
+				})
+				.strict(),
+			async execute(args, ctx) {
+				const status = await callCompilerEngine<{
+					records?: Record<string, { phase?: string }>;
+				}>(ctx, 'broadcast/status?poll=0');
+				const records = status.records ?? {};
+				const cleared: string[] = [];
+				const skipped: Array<{ compId: string; reason: string }> = [];
+				const state = await callCompilerEngine<{
+					revision: number;
+					comps?: Array<{ id: string; title?: string; name?: string }>;
+				}>(ctx, 'state');
+				const targets = (state.comps ?? []).filter((comp) => {
+					if (args.compIds && args.compIds.length > 0 && !args.compIds.includes(comp.id)) {
+						return false;
+					}
+					if (records[comp.id]?.phase !== 'published_to_broadcaster') {
+						if (args.compIds && args.compIds.includes(comp.id)) {
+							skipped.push({
+								compId: comp.id,
+								reason: `phase is ${records[comp.id]?.phase ?? 'unpublished'}, not published_to_broadcaster`
+							});
+						}
+						return false;
+					}
+					return true;
+				});
+				let latestRevision = state.revision;
+				for (const target of targets) {
+					const del = await callCompilerEngine<{ revision?: number }>(
+						ctx,
+						`compilations?compId=${encodeURIComponent(target.id)}&revision=${latestRevision}`,
+						{ method: 'DELETE' }
+					);
+					if (typeof del.revision === 'number') latestRevision = del.revision;
+					cleared.push(target.id);
+				}
+				if (cleared.length > 0) {
+					ctx.hub.dispatchUiCommand({
+						agentId: ctx.agentId,
+						agentLabel: ctx.agentLabel,
+						type: 'refresh_station',
+						payload: { station: 'compiler' }
+					});
+				}
+				return {
+					layer1:
+						cleared.length > 0
+							? `Cleared ${cleared.length} live published compilation(s) (${cleared.join(', ')}) at revision ${latestRevision}.`
+							: 'No published_to_broadcaster compilations found to clear.',
+					data: { cleared, skipped, revision: latestRevision }
+				};
+			}
+		}),
+
+		makeAction({
+			name: 'studio_editorial_policy',
+			family: 'settings',
+			description:
+				'Read or update persistent Show Compiler editorial curation rules (excludePremieres, noHolidayBumpers, bumperTheme, noDuplicateCreators, zeroPlaysOnly, recencyPriorityDays, notes).',
+			authorityTier: 'codrive_safe',
+			schema: z
+				.object({
+					action: z.enum(['get', 'update']).default('get'),
+					excludePremieres: z.boolean().optional(),
+					noHolidayBumpers: z.boolean().optional(),
+					bumperTheme: z.enum(['standard', 'holiday', 'premiere', 'none']).optional(),
+					noDuplicateCreators: z.boolean().optional(),
+					zeroPlaysOnly: z.boolean().optional(),
+					recencyPriorityDays: z.number().int().min(1).max(90).optional(),
+					notes: z.string().max(1000).optional()
+				})
+				.strict(),
+			async execute(args, ctx) {
+				if (args.action === 'update') {
+					const policy = ctx.hub.updateEditorialPolicy({
+						...(args.excludePremieres !== undefined ? { excludePremieres: args.excludePremieres } : {}),
+						...(args.noHolidayBumpers !== undefined ? { noHolidayBumpers: args.noHolidayBumpers } : {}),
+						...(args.bumperTheme !== undefined ? { bumperTheme: args.bumperTheme } : {}),
+						...(args.noDuplicateCreators !== undefined
+							? { noDuplicateCreators: args.noDuplicateCreators }
+							: {}),
+						...(args.zeroPlaysOnly !== undefined ? { zeroPlaysOnly: args.zeroPlaysOnly } : {}),
+						...(args.recencyPriorityDays !== undefined
+							? { recencyPriorityDays: args.recencyPriorityDays }
+							: {}),
+						...(args.notes !== undefined ? { notes: args.notes } : {})
+					});
+					return {
+						layer1: `Updated editorial policy (excludePremieres=${policy.excludePremieres}, noHolidayBumpers=${policy.noHolidayBumpers}, bumperTheme=${policy.bumperTheme}, zeroPlaysOnly=${policy.zeroPlaysOnly}).`,
+						data: { policy }
+					};
+				}
+				const policy = ctx.hub.getEditorialPolicy();
+				return {
+					layer1: `Active editorial policy: excludePremieres=${policy.excludePremieres}, noHolidayBumpers=${policy.noHolidayBumpers}, bumperTheme=${policy.bumperTheme}, noDuplicateCreators=${policy.noDuplicateCreators}, zeroPlaysOnly=${policy.zeroPlaysOnly}.`,
+					data: { policy }
 				};
 			}
 		}),
@@ -3919,7 +4064,7 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 				caption: `Editing running order (${args.operation})`
 			}),
 			schema: z.object({
-				compId: z.string().regex(/^comp-\d{2}$/u),
+				compId: z.string().regex(/^comp-\d{2,6}$/u),
 				operation: z.enum(['insert', 'remove', 'move', 'replace', 'set_bookends', 'set_order']),
 				itemId: z.string().min(1).max(1024).optional(),
 				kind: z.enum(['clip', 'bumper']).optional(),
@@ -4178,7 +4323,7 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 				caption: args.keep ? 'Keeping advisory choice' : 'Clearing advisory disposition'
 			}),
 			schema: z.object({
-				compId: z.string().regex(/^comp-\d{2}$/u),
+				compId: z.string().regex(/^comp-\d{2,6}$/u),
 				insightId: z.string().trim().min(1).max(240),
 				keep: z.boolean().optional().default(true),
 				reason: z.string().max(240).optional()
@@ -4369,7 +4514,7 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 				'Check live end-to-end broadcast readiness, available broadcaster channels, Showrunner playlist registration, RIC wheel upload, HLS encoding percentage, and channel attachment status.',
 			authorityTier: 'read',
 			schema: z.object({
-				compId: z.string().regex(/^comp-\d{2}$/u).optional(),
+				compId: z.string().regex(/^comp-\d{2,6}$/u).optional(),
 				pollRemoteHls: z.boolean().optional().default(true)
 			}),
 			async execute(args, ctx) {
@@ -4499,7 +4644,7 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 				requiredFormats: z.record(z.string(), z.number().int().min(1).max(12)).optional(),
 				mustIncludeIds: z.array(z.string().max(240)).max(40).optional(),
 				hideSourceLocations: z.boolean().optional(),
-				excludeCompIds: z.union([z.literal('all_existing'), z.array(z.string().regex(/^comp-\d{2}$/u))]).optional(),
+				excludeCompIds: z.union([z.literal('all_existing'), z.array(z.string().regex(/^comp-\d{2,6}$/u))]).optional(),
 				includeRemoteCandidates: z.boolean().optional().default(true),
 				limit: z.number().int().min(1).max(200).optional().default(60)
 			}),
@@ -4600,7 +4745,7 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 			}),
 			schema: z.object({
 				mode: z.enum(['preview', 'create', 'apply']).optional().default('preview'),
-				compId: z.string().regex(/^comp-\d{2}$/u).optional().describe('Required when mode is apply'),
+				compId: z.string().regex(/^comp-\d{2,6}$/u).optional().describe('Required when mode is apply'),
 				title: z.string().max(180).optional(),
 				concept: z.string().min(4).max(1000).describe('Creative brief, mood, narrative angle, or show theme'),
 				role: z.string().max(120).optional(),
@@ -4622,7 +4767,7 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 				restedMinDays: z.number().int().min(7).max(365).optional().default(30),
 				includeRemoteCandidates: z.boolean().optional().default(true),
 				maxPerArtist: z.number().int().min(1).max(3).optional().default(1),
-				excludeCompIds: z.array(z.string().regex(/^comp-\d{2}$/u)).optional(),
+				excludeCompIds: z.array(z.string().regex(/^comp-\d{2,6}$/u)).optional(),
 				preferredThemes: z.array(z.string().max(48)).optional(),
 				preferredMoods: z.array(z.string().max(48)).optional(),
 				onlyPlayableOnDisk: z.boolean().optional(),
@@ -4697,7 +4842,7 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 				mode: z.enum(['preview', 'create', 'apply']).optional().default('preview'),
 				compId: z
 					.string()
-					.regex(/^comp-\d{2}$/u)
+					.regex(/^comp-\d{2,6}$/u)
 					.optional()
 					.describe('Existing compilation ID to polish to V4 (required for mode=apply)'),
 				title: z.string().max(180).optional(),
@@ -4724,7 +4869,7 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 				preferFresh: z.boolean().optional().default(true),
 				restedMinDays: z.number().int().min(7).max(365).optional().default(30),
 				maxPerArtist: z.number().int().min(1).max(3).optional().default(1),
-				excludeCompIds: z.array(z.string().regex(/^comp-\d{2}$/u)).optional(),
+				excludeCompIds: z.array(z.string().regex(/^comp-\d{2,6}$/u)).optional(),
 				onlyPlayableOnDisk: z.boolean().optional(),
 				requireApproved: z.boolean().optional(),
 				requireDeepAnalyzed: z.boolean().optional(),
@@ -4795,7 +4940,7 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 				caption: 'Pulling remote clips to local intake'
 			}),
 			schema: z.object({
-				compId: z.string().regex(/^comp-\d{2}$/u).optional(),
+				compId: z.string().regex(/^comp-\d{2,6}$/u).optional(),
 				contentDids: z.array(z.string().min(4).max(240)).optional()
 			}),
 			async execute(args, ctx) {
@@ -4826,7 +4971,7 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 				'Inspect broadcast render & mastering plan (`GET /plan`), optionally run a dry-run render preflight (`POST /render` with `dryRun: true`) and fetch the registered Showrunner playlist JSON (`GET /showrunner-playlist?format=json`).',
 			authorityTier: 'read',
 			schema: z.object({
-				compId: z.string().regex(/^comp-\d{2}$/u).optional(),
+				compId: z.string().regex(/^comp-\d{2,6}$/u).optional(),
 				includeDryRun: z.boolean().optional().default(false),
 				includeShowrunnerPlaylist: z.boolean().optional().default(false),
 				purpose: z.enum(['broadcast', 'review']).optional().default('broadcast'),
@@ -4998,7 +5143,7 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 			},
 			schema: z
 				.object({
-					comps: z.array(z.string().regex(/^comp-\d{2}$/u)).min(1).max(20),
+					comps: z.array(z.string().regex(/^comp-\d{2,6}$/u)).min(1).max(20),
 					purpose: z.enum(['broadcast', 'review']).optional().default('broadcast'),
 					audio: z.boolean().optional().default(true),
 					video: z.boolean().optional().default(false),
@@ -5095,7 +5240,7 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 			},
 			schema: z
 				.object({
-					compId: z.string().regex(/^comp-\d{2}$/u),
+					compId: z.string().regex(/^comp-\d{2,6}$/u),
 					syncBrandedLibrary: z.literal(false).default(false)
 				})
 				.strict(),
@@ -5140,7 +5285,7 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 			drivesUi: false,
 			schema: z
 				.object({
-					comps: z.array(z.string().regex(/^comp-\d{2}$/u)).min(1).max(20),
+					comps: z.array(z.string().regex(/^comp-\d{2,6}$/u)).min(1).max(20),
 					destinationDir: z.string().trim().min(1).max(512),
 					preferMastered: z.boolean().optional().default(true),
 					target: z.enum(['broadcast', 'publication']).optional().default('broadcast'),
@@ -5287,7 +5432,7 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 			schema: z
 				.object({
 					action: z.literal('publish').default('publish'),
-					compId: z.string().regex(/^comp-\d{2}$/u),
+					compId: z.string().regex(/^comp-\d{2,6}$/u),
 					description: z.string().max(1000).optional(),
 					publishToBroadcaster: z.literal(false).default(false),
 					syncBrandedLibrary: z.literal(false).default(false)
@@ -5814,7 +5959,7 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 				caption: `Preparing broadcast checklist for ${args.compId}`
 			}),
 			schema: z.object({
-				compId: z.string().regex(/^comp-\d{2}$/u),
+				compId: z.string().regex(/^comp-\d{2,6}$/u),
 				syncLocal: z.boolean().optional().default(true),
 				analyzeMissing: z.boolean().optional().default(true),
 				applySuggestedTransitions: z.boolean().optional().default(false),

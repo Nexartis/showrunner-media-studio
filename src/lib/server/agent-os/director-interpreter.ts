@@ -27,9 +27,9 @@ export interface CoDriveMessageResult {
 }
 
 function extractCompId(msg: string, telemetryCompId?: string | null): string | undefined {
-	const match = msg.match(/\b(comp-\d{2})\b/i);
+	const match = msg.match(/\b(comp-\d{2,6})\b/i);
 	if (match) return match[1].toLowerCase();
-	if (telemetryCompId && /^comp-\d{2}$/u.test(telemetryCompId)) {
+	if (telemetryCompId && /^comp-\d{2,6}$/u.test(telemetryCompId)) {
 		return telemetryCompId;
 	}
 	return undefined;
@@ -55,14 +55,14 @@ async function resolveActiveCompId(
 	const inspected = await invokeStudioAction('compiler_inspect_show', {}, ctx);
 	if (!inspected.ok || !inspected.result) return undefined;
 	const data = inspected.result as Record<string, unknown>;
-	if (typeof data.activeCompId === 'string' && /^comp-\d{2}$/u.test(data.activeCompId)) {
+	if (typeof data.activeCompId === 'string' && /^comp-\d{2,6}$/u.test(data.activeCompId)) {
 		return data.activeCompId;
 	}
 	const comps = Array.isArray(data.compilations) ? data.compilations : [];
 	for (const comp of comps) {
 		if (comp && typeof comp === 'object') {
 			const id = (comp as { id?: unknown; compId?: unknown }).id ?? (comp as { compId?: unknown }).compId;
-			if (typeof id === 'string' && /^comp-\d{2}$/u.test(id)) return id;
+			if (typeof id === 'string' && /^comp-\d{2,6}$/u.test(id)) return id;
 		}
 	}
 	return undefined;

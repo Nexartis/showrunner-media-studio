@@ -267,6 +267,28 @@ const DEFAULT_TELEMETRY = (): OperatorTelemetrySnapshot => ({
 	updatedAt: new Date().toISOString()
 });
 
+export interface EditorialPolicy {
+	excludePremieres: boolean;
+	noHolidayBumpers: boolean;
+	bumperTheme: 'standard' | 'holiday' | 'premiere' | 'none';
+	noDuplicateCreators: boolean;
+	zeroPlaysOnly: boolean;
+	recencyPriorityDays: number;
+	notes: string;
+	updatedAt: string;
+}
+
+export const DEFAULT_EDITORIAL_POLICY = (): EditorialPolicy => ({
+	excludePremieres: true,
+	noHolidayBumpers: true,
+	bumperTheme: 'standard',
+	noDuplicateCreators: true,
+	zeroPlaysOnly: true,
+	recencyPriorityDays: 7,
+	notes: '',
+	updatedAt: new Date().toISOString()
+});
+
 export class AgentOsSessionHub {
 	private db: Database.Database | null = null;
 	private seq = 1;
@@ -276,6 +298,7 @@ export class AgentOsSessionHub {
 	private wheelHeldUntilMs: number | null = null;
 	private wheelHoldTimer: ReturnType<typeof setTimeout> | null = null;
 	private signalsEnabled = true;
+	private editorialPolicy: EditorialPolicy = DEFAULT_EDITORIAL_POLICY();
 	private telemetry: OperatorTelemetrySnapshot = DEFAULT_TELEMETRY();
 	private recentGestures: OperatorGestureEvent[] = [];
 	private agents = new Map<string, AgentSessionPresence>();
@@ -408,6 +431,46 @@ export class AgentOsSessionHub {
 						...this.telemetry,
 						signalsEnabled: parsed,
 						...(parsed ? {} : { pointer: null })
+					};
+				} else if (row.key === 'editorialPolicy' && parsed && typeof parsed === 'object') {
+					const raw = parsed as Partial<EditorialPolicy>;
+					const theme =
+						raw.bumperTheme === 'standard' ||
+						raw.bumperTheme === 'holiday' ||
+						raw.bumperTheme === 'premiere' ||
+						raw.bumperTheme === 'none'
+							? raw.bumperTheme
+							: this.editorialPolicy.bumperTheme;
+					this.editorialPolicy = {
+						excludePremieres:
+							typeof raw.excludePremieres === 'boolean'
+								? raw.excludePremieres
+								: this.editorialPolicy.excludePremieres,
+						noHolidayBumpers:
+							typeof raw.noHolidayBumpers === 'boolean'
+								? raw.noHolidayBumpers
+								: this.editorialPolicy.noHolidayBumpers,
+						bumperTheme: theme,
+						noDuplicateCreators:
+							typeof raw.noDuplicateCreators === 'boolean'
+								? raw.noDuplicateCreators
+								: this.editorialPolicy.noDuplicateCreators,
+						zeroPlaysOnly:
+							typeof raw.zeroPlaysOnly === 'boolean'
+								? raw.zeroPlaysOnly
+								: this.editorialPolicy.zeroPlaysOnly,
+						recencyPriorityDays:
+							typeof raw.recencyPriorityDays === 'number' &&
+							Number.isFinite(raw.recencyPriorityDays) &&
+							raw.recencyPriorityDays >= 1 &&
+							raw.recencyPriorityDays <= 90
+								? Math.round(raw.recencyPriorityDays)
+								: this.editorialPolicy.recencyPriorityDays,
+						notes: typeof raw.notes === 'string' ? raw.notes.slice(0, 1000) : this.editorialPolicy.notes,
+						updatedAt:
+							typeof raw.updatedAt === 'string' && raw.updatedAt
+								? raw.updatedAt
+								: this.editorialPolicy.updatedAt
 					};
 				}
 			}
@@ -963,6 +1026,42 @@ export class AgentOsSessionHub {
 		};
 		this.broadcast({ type: 'mode', data: this.getDrivingState() });
 		this.broadcast({ type: 'telemetry', data: this.telemetry });
+	}
+
+	getEditorialPolicy(): EditorialPolicy {
+		this.ensureDb();
+		return { ...this.editorialPolicy };
+	}
+
+	updateEditorialPolicy(patch: Partial<Omit<EditorialPolicy, 'updatedAt'>>): EditorialPolicy {
+		this.ensureDb();
+		const next: EditorialPolicy = {
+			...this.editorialPolicy,
+			...(typeof patch.excludePremieres === 'boolean' ? { excludePremieres: patch.excludePremieres } : {}),
+			...(typeof patch.noHolidayBumpers === 'boolean' ? { noHolidayBumpers: patch.noHolidayBumpers } : {}),
+			...(patch.bumperTheme === 'standard' ||
+			patch.bumperTheme === 'holiday' ||
+			patch.bumperTheme === 'premiere' ||
+			patch.bumperTheme === 'none'
+				? { bumperTheme: patch.bumperTheme }
+				: {}),
+			...(typeof patch.noDuplicateCreators === 'boolean'
+				? { noDuplicateCreators: patch.noDuplicateCreators }
+				: {}),
+			...(typeof patch.zeroPlaysOnly === 'boolean' ? { zeroPlaysOnly: patch.zeroPlaysOnly } : {}),
+			...(typeof patch.recencyPriorityDays === 'number' &&
+			Number.isFinite(patch.recencyPriorityDays)
+				? { recencyPriorityDays: Math.min(90, Math.max(1, Math.round(patch.recencyPriorityDays))) }
+				: {}),
+			...(typeof patch.notes === 'string' ? { notes: patch.notes.slice(0, 1000) } : {}),
+			updatedAt: new Date().toISOString()
+		};
+		if (next.noHolidayBumpers && next.bumperTheme === 'holiday') {
+			next.bumperTheme = 'standard';
+		}
+		this.editorialPolicy = next;
+		this.persistStateKey('editorialPolicy', next);
+		return { ...next };
 	}
 
 	/**

@@ -6,12 +6,25 @@
 	let { children }: { children: Snippet } = $props();
 
 	onMount(() => {
+		const onKeyDown = (event: KeyboardEvent) => {
+			if ((event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === 'r') {
+				event.preventDefault();
+				window.location.reload();
+			}
+		};
+		window.addEventListener('keydown', onKeyDown);
+
 		const boot = document.getElementById('studio-boot');
-		if (!boot) return;
-		requestAnimationFrame(() => {
-			boot.classList.add('is-leaving');
-			window.setTimeout(() => boot.remove(), 420);
-		});
+		if (boot) {
+			requestAnimationFrame(() => {
+				boot.classList.add('is-leaving');
+				window.setTimeout(() => boot.remove(), 420);
+			});
+		}
+
+		return () => {
+			window.removeEventListener('keydown', onKeyDown);
+		};
 	});
 </script>
 

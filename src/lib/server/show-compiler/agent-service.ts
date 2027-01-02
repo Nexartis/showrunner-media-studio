@@ -12,7 +12,7 @@ import type { ShowCompilerEngine } from './engine.ts';
 
 export type ShowCompilerActionName = keyof typeof SHOW_COMPILER_ACTION_SCHEMAS;
 
-const compIdSchema = z.string().regex(/^comp-\d{2}$/u);
+const compIdSchema = z.string().regex(/^comp-\d{2,6}$/u);
 
 export class ShowCompilerAgentError extends Error {
 	readonly code: string;
