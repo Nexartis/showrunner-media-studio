@@ -446,6 +446,35 @@ export function openBrandingReviewStore(path = resolveBrandingDatabasePath()) {
 			const updatedAt = write.immediate();
 			return updatedAt ? getRecord(input.sourceSha256) : null;
 		},
+		/**
+		 * Atomically promotes a `needs_correction` review to `pending` (Needs Review)
+		 * after a verified re-brand completes. Never alters `approved`, `held`, or
+		 * handle-less rows, and preserves all operator-edited label fields intact.
+		 */
+		promoteNeedsCorrectionToPending(sourceSha256: string): BrandingReviewRecord | null {
+			const write = db.transaction((): string | null => {
+				const current = db
+					.prepare('SELECT decision, handle, updated_at FROM branding_reviews WHERE source_sha256 = ?')
+					.get(sourceSha256) as { decision: string; handle: string; updated_at: string } | undefined;
+				if (!current || current.decision !== 'needs_correction' || !current.handle.trim()) {
+					return null;
+				}
+				const updated_at = nextUpdatedAt(current.updated_at);
+				const result = db
+					.prepare(
+						`UPDATE branding_reviews SET decision = 'pending', updated_at = @updated_at
+						 WHERE source_sha256 = @source_sha256 AND decision = 'needs_correction' AND updated_at = @expected_updated_at`
+					)
+					.run({
+						source_sha256: sourceSha256,
+						updated_at,
+						expected_updated_at: current.updated_at
+					});
+				return result.changes === 1 ? updated_at : null;
+			});
+			const updatedAt = write.immediate();
+			return updatedAt ? getRecord(sourceSha256) : null;
+		},
 		close(): void {
 			db.close();
 		}

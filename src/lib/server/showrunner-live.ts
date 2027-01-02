@@ -77,6 +77,8 @@ interface LiveAssignment {
 	assignedTo?: string | null;
 	status?: string;
 	brandedMediaDid?: string | null;
+	createdAt?: string | number | null;
+	updatedAt?: string | number | null;
 }
 
 interface BaseResolution {
@@ -611,7 +613,8 @@ export async function fetchLiveShowrunnerCommand(
 		);
 		const PAGE_SIZE = 200;
 		const MAX_EXTRA_PAGES = 2;
-		const MAX_EXTRA_ASSIGNMENT_PAGES = 10;
+		const MAX_EXTRA_ASSIGNMENT_PAGES = 25;
+		const ASSIGNMENT_HORIZON_BUFFER_MS = 48 * 60 * 60 * 1000;
 		let partialPagination = false;
 		let assignmentsIncomplete =
 			assignmentsForbiddenOnly ||
@@ -619,9 +622,20 @@ export async function fetchLiveShowrunnerCommand(
 			!assignmentBody.success ||
 			!Array.isArray(assignmentBody.data);
 
-		// Run content/list and assignments extra-page pagination concurrently within the
-		// shared wall-clock budget. If page 0 succeeded and a later page times out or
-		// exceeds the budget, return partial results cleanly rather than failing the whole load.
+		const parseTimestampMs = (value: string | number | null | undefined): number | null => {
+			if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
+				return value > 1e12 ? value : value * 1000;
+			}
+			if (typeof value === 'string' && value.trim()) {
+				const parsed = Date.parse(value);
+				return Number.isFinite(parsed) ? parsed : null;
+			}
+			return null;
+		};
+
+		// Paginate recent content first (at most 2 extra pages = 600 newest items) so
+		// assignment pagination knows the exact DID set and time horizon it needs to cover
+		// rather than scanning every historical assignment row on large Showrunners (8,000+).
 		const paginateContents = async () => {
 			if ((contentBody.data?.length ?? 0) < PAGE_SIZE) return;
 			for (let page = 1; page <= MAX_EXTRA_PAGES; page += 1) {
@@ -672,9 +686,52 @@ export async function fetchLiveShowrunnerCommand(
 			}
 		};
 
+		await paginateContents();
+
+		const requiredContentKeys = new Set<string>();
+		let oldestContentMs: number | null = null;
+		for (const row of allContents) {
+			if (!row.did) continue;
+			if (row.surfaceClass && row.surfaceClass !== 'personal_upload') continue;
+			if (row.derivedFrom) continue;
+			if (BRANDED_SUFFIX_RE.test(row.title ?? '')) continue;
+			const key = didEquivalenceKey(row.did);
+			if (key) requiredContentKeys.add(key);
+			const ts = parseTimestampMs(row.createdAt);
+			if (ts !== null && (oldestContentMs === null || ts < oldestContentMs)) {
+				oldestContentMs = ts;
+			}
+		}
+
+		const allRequiredContentsCovered = (): boolean => {
+			if (requiredContentKeys.size === 0) return true;
+			for (const key of requiredContentKeys) {
+				if (!seenAssignmentDids.has(key)) return false;
+			}
+			return true;
+		};
+
+		const pagePassedContentHorizon = (rows: LiveAssignment[]): boolean => {
+			if (oldestContentMs === null || rows.length === 0) return false;
+			let oldestRowMs: number | null = null;
+			for (const row of rows) {
+				const ts = parseTimestampMs(row.createdAt);
+				if (ts !== null && (oldestRowMs === null || ts < oldestRowMs)) {
+					oldestRowMs = ts;
+				}
+			}
+			return oldestRowMs !== null && oldestRowMs < oldestContentMs - ASSIGNMENT_HORIZON_BUFFER_MS;
+		};
+
 		const paginateAssignments = async () => {
 			if (assignmentsIncomplete) return;
-			if ((assignmentBody.data?.length ?? 0) < PAGE_SIZE) return;
+			const page0Rows = assignmentBody.data ?? [];
+			if (page0Rows.length < PAGE_SIZE) return;
+			// Stop before fetching extra pages if page 0 already resolved every fetched
+			// content item or already extends past the oldest fetched content timestamp.
+			if (allRequiredContentsCovered() || pagePassedContentHorizon(page0Rows)) {
+				return;
+			}
 			let completedAllPages = false;
 			// Fetch in bounded 2-page batches to cut sequential latency in half while stopping early.
 			for (let page = 1; page <= MAX_EXTRA_ASSIGNMENT_PAGES; page += 2) {
@@ -738,7 +795,12 @@ export async function fetchLiveShowrunnerCommand(
 						allAssignments.push(row);
 						added += 1;
 					}
-					if (res.rows.length < PAGE_SIZE || added === 0) {
+					if (
+						res.rows.length < PAGE_SIZE ||
+						added === 0 ||
+						allRequiredContentsCovered() ||
+						pagePassedContentHorizon(res.rows)
+					) {
 						completedAllPages = true;
 						stop = true;
 						break;
@@ -752,7 +814,7 @@ export async function fetchLiveShowrunnerCommand(
 			}
 		};
 
-		await Promise.all([paginateContents(), paginateAssignments()]);
+		await paginateAssignments();
 
 		return {
 			source: 'live',

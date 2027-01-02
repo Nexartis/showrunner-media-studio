@@ -217,6 +217,34 @@ export function onRebrandJobCompleted(listener: (job: RebrandJob) => void): () =
 	};
 }
 
+function promoteRebrandedCorrections(resultsPath: string): number {
+	if (!existsSync(resultsPath)) return 0;
+	let promoted = 0;
+	let store: ReturnType<typeof openBrandingReviewStore> | null = null;
+	try {
+		const parsed = JSON.parse(readFileSync(resultsPath, 'utf8')) as {
+			results?: Array<{ sourceSha256?: string; status?: string }>;
+		};
+		const shas = (parsed.results ?? [])
+			.filter(
+				(entry) =>
+					typeof entry?.sourceSha256 === 'string' &&
+					(entry.status === 'branded' || entry.status === 'already_branded')
+			)
+			.map((entry) => entry.sourceSha256!);
+		if (shas.length === 0) return 0;
+		store = openBrandingReviewStore();
+		for (const sha of shas) {
+			if (store.promoteNeedsCorrectionToPending(sha)) promoted += 1;
+		}
+	} catch {
+		// Non-fatal: never block job completion notifications
+	} finally {
+		store?.close();
+	}
+	return promoted;
+}
+
 function notifyRebrandJobCompleted(jobId: string): void {
 	invalidateBrandingReviewsCache();
 	let snapshot: RebrandJob;
@@ -2143,6 +2171,10 @@ export function startRebrandJob(
 				{ status: 'completed', completedAt: new Date().toISOString() },
 				true
 			);
+			const promoted = promoteRebrandedCorrections(resultsPath);
+			if (promoted > 0) {
+				logger.info('branding_needs_correction_auto_promoted', { jobId: id, promoted });
+			}
 			notifyRebrandJobCompleted(id);
 			return;
 		}

@@ -693,6 +693,8 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 		}
 	}
 
+	const MAX_COMPILATION_NUMBER = 999_999;
+
 	function nextCompilationNumber(comps: Array<{ id?: string }>): number {
 		const publishedIds = Object.keys(readBroadcastStateFile(OUT, true));
 		const numbers = [...comps.map((c) => (typeof c?.id === 'string' ? c.id : '')), ...publishedIds]
@@ -1689,7 +1691,7 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 	}
 
 	function compDraftPath(compId: string, review = false): string | null {
-		if (!/^comp-\d{2}$/u.test(compId)) return null;
+		if (!/^comp-\d{2,6}$/u.test(compId)) return null;
 		const root = review ? join(OUT, 'review-renders') : OUT;
 		return join(root, compId, `dj-sets-${compId}-v2.mp4`);
 	}
@@ -1914,7 +1916,7 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 	}
 
 	function normalizeComp(comp: any, catalog: any, { preview = false } = {}) {
-		if (!comp || !/^comp-\d{2}$/u.test(comp.id) || typeof comp.name !== 'string') {
+		if (!comp || !/^comp-\d{2,6}$/u.test(comp.id) || typeof comp.name !== 'string') {
 			throw new Error('invalid_comp');
 		}
 		const targetFrames = comp.targetMinutes === undefined ? undefined : targetFramesForMinutes(comp.targetMinutes);
@@ -2328,13 +2330,13 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 				return { status: 409, body: { ok: false, error: 'state_revision_mismatch', revision: current.revision } };
 			}
 			const number = nextCompilationNumber(current.comps);
-			if (number > 99) {
+			if (number > MAX_COMPILATION_NUMBER) {
 				return {
 					status: 409,
 					body: {
 						ok: false,
 						error: 'compilation_capacity_exhausted',
-						message: 'This lineup has reached its 99-compilation limit.'
+						message: `This lineup has reached its ${MAX_COMPILATION_NUMBER}-compilation limit.`
 					}
 				};
 			}
@@ -2357,7 +2359,7 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 
 	function deleteCompilation(compId: string, expectedRevision: number) {
 		return queueStateWrite(async () => {
-			if (!/^comp-\d{2}$/u.test(compId) || !Number.isSafeInteger(expectedRevision)) {
+			if (!/^comp-\d{2,6}$/u.test(compId) || !Number.isSafeInteger(expectedRevision)) {
 				return { status: 400, body: { ok: false, error: 'invalid_comp_or_revision' } };
 			}
 			const running = await activeRender(compId);
@@ -2407,8 +2409,8 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 		return queueStateWrite(async () => {
 			const { fromCompId, fromIndex, toCompId, toIndex, revision: expectedRevision } = body ?? {};
 			if (
-				!/^comp-\d{2}$/u.test(fromCompId ?? '') ||
-				!/^comp-\d{2}$/u.test(toCompId ?? '') ||
+				!/^comp-\d{2,6}$/u.test(fromCompId ?? '') ||
+				!/^comp-\d{2,6}$/u.test(toCompId ?? '') ||
 				fromCompId === toCompId ||
 				!Number.isInteger(fromIndex) ||
 				fromIndex < 0 ||
@@ -4499,7 +4501,7 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 				const compId = typeof body?.compId === 'string' ? body.compId.trim() : '';
 				const insightId = typeof body?.insightId === 'string' ? body.insightId.trim() : '';
 				const keep = body?.keep !== false;
-				if (!/^comp-\d{2}$/u.test(compId) || !insightId || insightId.length > 240) {
+				if (!/^comp-\d{2,6}$/u.test(compId) || !insightId || insightId.length > 240) {
 					return jsonResponse(400, { ok: false, error: 'invalid_advisory_disposition' });
 				}
 				const outcome = await queueStateWrite(async () => {
@@ -5035,7 +5037,7 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 
 					if (mode === 'create') {
 						const number = nextCompilationNumber(nextComps);
-						if (number > 99) throw new Error('compilation_capacity_exhausted');
+						if (number > MAX_COMPILATION_NUMBER) throw new Error('compilation_capacity_exhausted');
 						compId = `comp-${String(number).padStart(2, '0')}`;
 						const candidate = normalizeComp(
 							{
@@ -5249,7 +5251,7 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 
 					if (mode === 'create') {
 						const number = nextCompilationNumber(nextComps);
-						if (number > 99) throw new Error('compilation_capacity_exhausted');
+						if (number > MAX_COMPILATION_NUMBER) throw new Error('compilation_capacity_exhausted');
 						compId = `comp-${String(number).padStart(2, '0')}`;
 						const candidate = normalizeComp(
 							{
@@ -5316,7 +5318,7 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 					return jsonResponse(400, { ok: false, error: 'invalid_json' });
 				}
 				const toPull: RemotePendingItem[] = [];
-				if (typeof body?.compId === 'string' && /^comp-\d{2}$/u.test(body.compId) && existsSync(STATE_FILE)) {
+				if (typeof body?.compId === 'string' && /^comp-\d{2,6}$/u.test(body.compId) && existsSync(STATE_FILE)) {
 					const state = await readJson(STATE_FILE);
 					const comp = (state.comps ?? []).find((c: any) => c.id === body.compId);
 					if (!comp) return jsonResponse(404, { ok: false, error: 'comp_not_found' });
@@ -5756,7 +5758,7 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 			if (normalized === '/transition-suggestions' && method === 'GET') {
 				await ensureInitialized();
 				const compId = url.searchParams.get('compId') ?? '';
-				if (!/^comp-\d{2}$/u.test(compId)) {
+				if (!/^comp-\d{2,6}$/u.test(compId)) {
 					return jsonResponse(400, { ok: false, error: 'invalid_comp_id' });
 				}
 				const [state, inputs] = await Promise.all([readJson(STATE_FILE), programmingInputs()]);
@@ -5897,7 +5899,7 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 				}
 				const compId = typeof body?.compId === 'string' ? body.compId : '';
 				const revision = Number(body?.revision);
-				if (!/^comp-\d{2}$/u.test(compId) || !Number.isSafeInteger(revision)) {
+				if (!/^comp-\d{2,6}$/u.test(compId) || !Number.isSafeInteger(revision)) {
 					return jsonResponse(400, { ok: false, error: 'broadcast_publish_request_invalid' });
 				}
 				if (APPROVAL_PENDING) return jsonResponse(409, { ok: false, error: 'running_order_approval_pending' });
@@ -6025,7 +6027,7 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 				}
 				const compId = typeof body?.compId === 'string' ? body.compId : '';
 				const channelId = typeof body?.channelId === 'string' ? body.channelId.trim() : '';
-				if (!/^comp-\d{2}$/u.test(compId) || !channelId || body.channelId !== channelId ||
+				if (!/^comp-\d{2,6}$/u.test(compId) || !channelId || body.channelId !== channelId ||
 					body.confirmAttachment !== true || !Number.isSafeInteger(body.revision) ||
 					typeof body.generation !== 'string' || !body.generation ||
 					typeof body.broadcasterDid !== 'string' || !body.broadcasterDid) {
@@ -6316,7 +6318,7 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 				const digest = url.searchParams.get('digest');
 				const format = url.searchParams.get('format') ?? 'json';
 				if (
-					!/^comp-\d{2}$/u.test(compId ?? '') ||
+					!/^comp-\d{2,6}$/u.test(compId ?? '') ||
 					!/^\d+$/u.test(revision ?? '') ||
 					!/^[a-f0-9]{64}$/u.test(digest ?? '') ||
 					!['json', 'csv'].includes(format)
@@ -6397,7 +6399,7 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 				} catch {
 					return jsonResponse(400, { ok: false, error: 'invalid_json' });
 				}
-				if (!/^comp-\d{2}$/u.test(body?.compId) || !Number.isSafeInteger(body?.revision)) {
+				if (!/^comp-\d{2,6}$/u.test(body?.compId) || !Number.isSafeInteger(body?.revision)) {
 					return jsonResponse(400, { ok: false, error: 'delivery_package_request_invalid' });
 				}
 				const { compId, revision, expectedDigest } = body;

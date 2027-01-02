@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 import { z } from 'zod';
 
-const compId = z.string().regex(/^comp-\d{2}$/u);
+const compId = z.string().regex(/^comp-\d{2,6}$/u);
 const revision = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 const digest = z.string().regex(/^[a-f0-9]{64}$/u);
 const mediaId = z.string().min(1).max(4096);

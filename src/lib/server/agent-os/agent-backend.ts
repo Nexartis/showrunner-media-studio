@@ -569,7 +569,7 @@ const FAMILY_INTENT_PATTERNS: ReadonlyArray<{ family: string; pattern: RegExp }>
 	{
 		family: 'compiler',
 		pattern:
-			/\b(comp-\d{2}|compil|lineup|concept|architect|transition|fade|bumper|catalog|pacing|flow|schedule|rested|unplayed|remote clip|night|running order|advisory|correction|external drive)\b/i
+			/\b(comp-\d{2,6}|compil|lineup|concept|architect|transition|fade|bumper|catalog|pacing|flow|schedule|rested|unplayed|remote clip|night|running order|advisory|correction|external drive)\b/i
 	},
 	{
 		family: 'self_dev',

@@ -38,6 +38,7 @@ import {
 	type StoredDesktopShowrunnerSession
 } from './local-showrunner-session';
 import { logger } from './logger';
+import { getBroadcastHistory } from './showrunner-broadcast-history';
 import { ClassifiedError, classifyHttpStatus, parseRetryAfterMs, withRetry } from './resilience';
 import { PLANE_HOSTS } from './studio-env';
 import {
@@ -671,6 +672,29 @@ class ShowrunnerWheelPublishManager {
 	private hlsPollInFlight = new Set<string>();
 	private lastNonBlockingPollAt = new Map<string, number>();
 	private uploadFinishedListeners = new Set<() => void>();
+	private activeUploadTitle: string | null = null;
+	private uploadQueueWaiters: Array<() => void> = [];
+
+	private async acquireUploadSlot(
+		title: string,
+		onQueued?: (activeTitle: string) => Promise<void> | void
+	): Promise<() => void> {
+		while (this.activeUploadTitle !== null) {
+			if (onQueued) await onQueued(this.activeUploadTitle);
+			await new Promise<void>((resolve) => {
+				this.uploadQueueWaiters.push(resolve);
+			});
+		}
+		this.activeUploadTitle = title;
+		let released = false;
+		return () => {
+			if (released) return;
+			released = true;
+			this.activeUploadTitle = null;
+			const next = this.uploadQueueWaiters.shift();
+			if (next) next();
+		};
+	}
 
 	private jobKey(outDir: string, compId: string): string {
 		return `${outDir}::${compId}`;
@@ -707,6 +731,12 @@ class ShowrunnerWheelPublishManager {
 				// Listener failure never affects upload completion
 			}
 		}
+	}
+
+	private triggerPostPublishHistorySync(outDir: string): void {
+		void getBroadcastHistory({ outDir, forceRefresh: true }).catch(() => {
+			// Best-effort refresh so Show Compiler's play counts stay current after live publish
+		});
 	}
 
 	getPersistedRecords(outDir: string): Record<string, CompilationBroadcastRecord> {
@@ -1102,6 +1132,7 @@ class ShowrunnerWheelPublishManager {
 								nextRec.phase = 'published_to_broadcaster';
 								nextRec.percent = 100;
 								nextRec.message = `HLS ready and attached to ${nextRec.channelName || 'broadcaster channel'}.`;
+								this.triggerPostPublishHistorySync(outDir);
 							} else if (nextRec.phase === 'encoding_hls') {
 								nextRec.phase = 'ready_for_broadcast';
 								nextRec.percent = 100;
@@ -1279,6 +1310,7 @@ class ShowrunnerWheelPublishManager {
 			next.completedAt = next.updatedAt;
 			next.error = null;
 			next.message = `Attached to ${next.channelName} (${did}).`;
+			this.triggerPostPublishHistorySync(outDir);
 		} else if ((res.status === 502 || res.status === 504) && body.success === false &&
 			body.preDispatch === true && typeof body.requestId === 'string' && body.requestId.trim() &&
 			body.code !== 'broadcast_receipt_unconfirmed' && body.code !== 'CHANNEL_ATTACHED' &&
@@ -1734,42 +1766,57 @@ class ShowrunnerWheelPublishManager {
 					: null;
 			const thumbnailBase64 = await extractPosterDataUrl(params.masterPath, durationSeconds);
 
-			// ── Stage 3: Upload mastered wheel via local UploadPipeline ──
-			await touch({
-				phase: 'uploading_wheel',
-				percent: 24,
-				message: `Uploading broadcast wheel (${(st.size / 1_048_576).toFixed(0)} MB) to RIC Gateway…`
+			// ── Stage 3: Upload mastered wheel via local UploadPipeline (serialized 1-at-a-time) ──
+			const releaseUploadSlot = await this.acquireUploadSlot(params.title, async (holder) => {
+				await touch({
+					phase: 'probing_master',
+					percent: 22,
+					message: `Queued for solo upload (waiting for "${holder}" to finish uploading)…`
+				});
 			});
-			await refreshSession(false);
-			if (durationSeconds === null) {
-				throw new Error(
-					'Could not probe broadcast master MP4 duration (ffprobe returned no valid duration). Aborting before upload because RIC Gateway requires durationSeconds > 0.'
-				);
-			}
-			if (!record.playlistDid) {
-				throw new Error(
-					`Showrunner playlist (${record.playlistId ?? 'unknown'}) has no Registry playlistDid. Sync or repair the playlist on Showrunner before uploading the wheel (required for X-Upload-Derived-From).`
-				);
-			}
-			if (
-				parseOcmeWebvhDid(record.playlistDid)?.entityType !== 'playlist' ||
-				!didMatchesPlane(record.playlistDid, session.plane) ||
-				(record.playlistId?.startsWith('did:') && !areWebvhDidsEquivalent(record.playlistId, record.playlistDid))
-			) {
-				throw new Error('The registered playlist does not match this upload. Check the Showrunner account and playlist.');
-			}
-			if (needsSessionDidHydration(session)) {
-				const hydrated = await hydrateLegacyDesktopSessionDid({ session, fetchFn });
-				if (hydrated) {
-					assertPinnedTenant(hydrated, 'hydrate_did_pre_gateway');
-					session = hydrated;
-					if (hydrated.showrunnerDid?.trim()) showrunnerDid = hydrated.showrunnerDid.trim();
-					if (hydrated.siteDid?.trim()) siteDid = hydrated.siteDid.trim();
-				}
-			}
+			let uploadedContentDid = '';
+			let uploadedStorageKey = '';
+			let uploadedIsDuplicate = false;
+			let uploaded!: Awaited<ReturnType<UploadPipeline['start']>['complete']>;
+			let file!: ReturnType<typeof ricDiskSource>;
 			const fileName = basename(params.masterPath);
+			let pipeline!: UploadPipeline;
+			let gatewayFetch!: typeof fetch;
+			try {
+				await touch({
+					phase: 'uploading_wheel',
+					percent: 24,
+					message: `Uploading broadcast wheel (${(st.size / 1_048_576).toFixed(0)} MB) to RIC Gateway…`
+				});
+				await refreshSession(false);
+				if (durationSeconds === null) {
+					throw new Error(
+						'Could not probe broadcast master MP4 duration (ffprobe returned no valid duration). Aborting before upload because RIC Gateway requires durationSeconds > 0.'
+					);
+				}
+				if (!record.playlistDid) {
+					throw new Error(
+						`Showrunner playlist (${record.playlistId ?? 'unknown'}) has no Registry playlistDid. Sync or repair the playlist on Showrunner before uploading the wheel (required for X-Upload-Derived-From).`
+					);
+				}
+				if (
+					parseOcmeWebvhDid(record.playlistDid)?.entityType !== 'playlist' ||
+					!didMatchesPlane(record.playlistDid, session.plane) ||
+					(record.playlistId?.startsWith('did:') && !areWebvhDidsEquivalent(record.playlistId, record.playlistDid))
+				) {
+					throw new Error('The registered playlist does not match this upload. Check the Showrunner account and playlist.');
+				}
+				if (needsSessionDidHydration(session)) {
+					const hydrated = await hydrateLegacyDesktopSessionDid({ session, fetchFn });
+					if (hydrated) {
+						assertPinnedTenant(hydrated, 'hydrate_did_pre_gateway');
+						session = hydrated;
+						if (hydrated.showrunnerDid?.trim()) showrunnerDid = hydrated.showrunnerDid.trim();
+						if (hydrated.siteDid?.trim()) siteDid = hydrated.siteDid.trim();
+					}
+				}
 
-			const gatewayFetch: typeof fetch = async (resource, init = {}) => {
+				gatewayFetch = async (resource, init = {}) => {
 				// Proactively refresh only when expiring within 300s (without burning
 				// single-use refresh tokens on every request), while asserting on every
 				// gateway call that the desktop session has not switched Showrunner tenants.
@@ -1861,34 +1908,38 @@ class ShowrunnerWheelPublishManager {
 				return res;
 			};
 
-			const pipeline = new UploadPipeline({
-				gatewayUrl,
-				accessToken: session.accessToken,
-				fetchFn: gatewayFetch,
-				persistence: 'none',
-				uploadCorrelationId: `studio-wheel-${params.compId}-${params.masterSha256.slice(0, 16)}`,
-				onPipelineProgress: (evt) => {
-					const mapped = Math.min(78, Math.max(24, Math.round(24 + evt.percent * 54)));
-					record.percent = mapped;
-					record.message = `Uploading broadcast wheel (${Math.round(evt.percent * 100)}%)…`;
-					record.updatedAt = new Date().toISOString();
-				}
-			});
+				pipeline = new UploadPipeline({
+					gatewayUrl,
+					accessToken: session.accessToken,
+					fetchFn: gatewayFetch,
+					persistence: 'none',
+					uploadCorrelationId: `studio-wheel-${params.compId}-${params.masterSha256.slice(0, 16)}`,
+					onPipelineProgress: (evt) => {
+						const mapped = Math.min(78, Math.max(24, Math.round(24 + evt.percent * 54)));
+						record.percent = mapped;
+						record.message = `Uploading broadcast wheel (${Math.round(evt.percent * 100)}%)…`;
+						record.updatedAt = new Date().toISOString();
+					}
+				});
 
-			const file = ricDiskSource(params.masterPath, fileName, 'video/mp4', params.masterSha256);
-			const handle = pipeline.start(file, {
-				title: params.title,
-				filename: fileName,
-				mimeType: 'video/mp4',
-				fileSize: file.size,
-				...(durationSeconds && durationSeconds > 0 ? { durationSeconds } : {}),
-				...(thumbnailBase64 ? { thumbnailBase64 } : {})
-			});
-			const uploaded = await handle.complete;
-			const uploadedContentDid = uploaded.contentDid?.trim() || '';
-			const uploadedStorageKey = uploaded.storageKey?.trim() || '';
-			if (!uploadedContentDid || !uploadedStorageKey) {
-				throw new Error('RIC Gateway upload completed without contentDid or storageKey.');
+				file = ricDiskSource(params.masterPath, fileName, 'video/mp4', params.masterSha256);
+				const handle = pipeline.start(file, {
+					title: params.title,
+					filename: fileName,
+					mimeType: 'video/mp4',
+					fileSize: file.size,
+					...(durationSeconds && durationSeconds > 0 ? { durationSeconds } : {}),
+					...(thumbnailBase64 ? { thumbnailBase64 } : {})
+				});
+				uploaded = await handle.complete;
+				uploadedContentDid = uploaded.contentDid?.trim() || '';
+				uploadedStorageKey = uploaded.storageKey?.trim() || '';
+				uploadedIsDuplicate = Boolean(uploaded.isDuplicate);
+				if (!uploadedContentDid || !uploadedStorageKey) {
+					throw new Error('RIC Gateway upload completed without contentDid or storageKey.');
+				}
+			} finally {
+				releaseUploadSlot();
 			}
 
 			// ── Stage 4: Publish wheel asset in OCME Registry ──
@@ -1937,7 +1988,7 @@ class ShowrunnerWheelPublishManager {
 					logger.info('showrunner_wheel_publish_already_registered', {
 						compId: params.compId,
 						contentDid: uploadedContentDid,
-						isDuplicate: Boolean(uploaded.isDuplicate)
+						isDuplicate: uploadedIsDuplicate
 					});
 					published = { contentDid: uploadedContentDid, mediaDid: null };
 				} else if (isDeterministic4xx) {
